@@ -2903,9 +2903,21 @@ end
 """
     assemble_excitation(mesh, rwg, excitation;
                         quad_order=3,
+                        formulation=:efie,
+                        cfie_alpha=0.5,
+                        eta0=376.730313668,
                         max_exact_bytes=536_870_912)
 
 Assemble RHS vector v for given excitation.
+
+With the default `formulation=:efie`, `v_m = -<f_m, E^inc>`. For closed PEC
+surfaces, `formulation=:mfie` returns `v_m = -<f_m, n̂ × H^inc>` (outward
+normal `n̂`) and `formulation=:cfie` returns
+`α v^EFIE + (1-α) η v^MFIE` with `α = cfie_alpha` and `η = eta0`; these
+match [`assemble_Z_mfie`](@ref) and [`assemble_Z_cfie`](@ref). The MFIE and
+CFIE right-hand sides need the incident magnetic field, which is available
+for plane waves, Hertzian dipoles, loops, and `MultiExcitation` combinations
+of them (see [`incident_magnetic_field`](@ref)).
 
 `max_exact_bytes` bounds the retained high-precision accumulator used only
 when a `MultiExcitation` needs overflow, underflow, or cancellation recovery.
@@ -2914,10 +2926,19 @@ function assemble_excitation(mesh::TriMesh, rwg::RWGData,
                              excitation::AbstractExcitation;
                              quad_order::Int=3,
                              quad_cache::Union{Nothing,ExcitationQuadCache}=nothing,
+                             formulation::Symbol=:efie,
+                             cfie_alpha::Real=0.5,
+                             eta0=376.730313668,
                              max_exact_bytes::Integer=
                                  _DEFAULT_MAX_MULTI_EXACT_BYTES)
     _validate_mesh_rwg_pair(mesh, rwg)
     _validate_excitation_model(excitation)
+    if formulation !== :efie
+        return _assemble_pec_rhs(
+            mesh, rwg, excitation, formulation, cfie_alpha, eta0;
+            quad_order=quad_order, quad_cache=quad_cache,
+            max_exact_bytes=max_exact_bytes)
+    end
     exact_byte_limit =
         _validated_resource_limit("max_exact_bytes", max_exact_bytes)
     # Dispatch to specialized implementations. `quad_cache`, when provided,
@@ -2958,15 +2979,23 @@ end
 """
     assemble_multiple_excitations(mesh, rwg, excitations;
                                   quad_order=3,
+                                  formulation=:efie,
+                                  cfie_alpha=0.5,
+                                  eta0=376.730313668,
                                   max_output_bytes=Sys.free_memory(),
                                   max_work_bytes=536_870_912,
                                   max_terms=200_000_000)
 
 Assemble RHS matrix V where each column corresponds to an excitation.
+`formulation`, `cfie_alpha`, and `eta0` select the EFIE, MFIE, or CFIE
+right-hand side as in [`assemble_excitation`](@ref).
 """
 function assemble_multiple_excitations(mesh::TriMesh, rwg::RWGData,
                                        excitations::Vector{<:AbstractExcitation};
                                        quad_order::Int=3,
+                                       formulation::Symbol=:efie,
+                                       cfie_alpha::Real=0.5,
+                                       eta0=376.730313668,
                                        max_output_bytes::Integer=_default_max_dense_payload_bytes(),
                                        max_work_bytes::Integer=
                                            _DEFAULT_MAX_EXCITATION_WORK_BYTES,
@@ -3020,6 +3049,9 @@ function assemble_multiple_excitations(mesh::TriMesh, rwg::RWGData,
         V[:, m] .= assemble_excitation(mesh, rwg, excitations[m];
                                        quad_order=quad_order,
                                        quad_cache=quad_cache,
+                                       formulation=formulation,
+                                       cfie_alpha=cfie_alpha,
+                                       eta0=eta0,
                                        max_exact_bytes=available_exact_bytes)
     end
     return V

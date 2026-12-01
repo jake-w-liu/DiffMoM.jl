@@ -918,11 +918,12 @@ function build_nearfield_preconditioner(A_aca::ACAOperator;
     N = A_aca.N
     perm = A_aca.tree.perm   # tree-order → original index
 
-    # Jacobi needs only the exact EFIE diagonal available through the ACA
-    # operator's assembly cache, so no sparse matrix is materialized.
+    # Jacobi needs only the exact diagonal available through the ACA
+    # operator's assembly cache (EFIE, MFIE, or CFIE), so no sparse matrix is
+    # materialized.
     if factorization == :diag
         return _build_diagonal_preconditioner_data(
-            (i, _) -> efie_entry(A_aca, i, i), N, Inf)
+            (i, _) -> _aca_kernel_entry(A_aca, i, i), N, Inf)
     end
 
     # Dense blocks tile the near field without overlap. Fill the CSC arrays

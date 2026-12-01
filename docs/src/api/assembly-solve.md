@@ -194,6 +194,40 @@ resource decision.
 
 ---
 
+## MFIE and CFIE Assembly (Closed PEC Surfaces)
+
+### `assemble_Z_mfie(mesh, rwg, k; quad_order=3, near_quad_order=7, singular_quad_points=8, mesh_precheck=true, area_tol_rel=1e-12, max_output_bytes=Sys.free_memory(), max_cache_bytes=Sys.free_memory())`
+
+Dense MFIE matrix `Z^M_mn = -(1/2)<f_m, f_n> + <f_m, n̂ × PV∫∇G × f_n dS'>`
+for a closed surface with outward normal `n̂`. Together with
+`assemble_excitation(...; formulation=:mfie)` it gives `Z^M I = v^M`, which is
+`-1` times the textbook MFIE `J/2 - n̂ × K[J] = n̂ × H^inc` and has the same
+scattered-field orientation as the EFIE. The outward normal of each closed
+component is determined from its enclosed volume.
+
+| Parameter | Default | Description |
+|-----------|---------|-------------|
+| `quad_order` | `3` | Product rule for triangle pairs without a common vertex. |
+| `near_quad_order` | `7` | Inner rule for the bounded remainder `∇G - ∇(1/4πR)` on triangle pairs sharing a vertex or an edge. |
+| `singular_quad_points` | `8` | Gauss points per direction of the outer rule on those pairs, graded toward the shared edge or vertex. |
+
+### `assemble_Z_cfie(mesh, rwg, k; alpha=0.5, eta0=376.730313668, kwargs...)`
+
+Dense CFIE matrix `α Z^E + (1-α) η Z^M` with `α ∈ [0, 1]`; `α = 1` and `α = 0`
+reproduce the EFIE and `η` times the MFIE exactly. Only one `N x N` matrix is
+allocated. Use `assemble_excitation(...; formulation=:cfie, cfie_alpha=alpha)`
+for the matching right-hand side.
+
+### `assemble_Z_pec(mesh, rwg, k; formulation=:efie, cfie_alpha=0.5, kwargs...)`
+
+Single entry point that dispatches to `assemble_Z_efie`, `assemble_Z_mfie`, or
+`assemble_Z_cfie`. `build_aca_operator`, `build_mlfma_operator`, and
+`solve_scattering` accept the same `formulation` and `cfie_alpha` keywords.
+See [PEC MFIE and CFIE](../formulations/07-pec-mfie-cfie.md) for the
+formulation, conventions, and validation.
+
+---
+
 ## Matrix-Free EFIE Operators
 
 For problems where the dense N x N matrix would exceed available memory, or when only matrix-vector products are needed (GMRES, ACA), the matrix-free EFIE operators provide the same physics without allocating the full matrix. See [types.md](types.md) for the type definitions.

@@ -277,9 +277,11 @@ end
     ACAOperator{TC} <: AbstractMatrix{ComplexF64}
 
 H-matrix operator assembled via ACA. `mul!` and `getindex` represent the same
-compressed matrix; `efie_entry` evaluates an uncompressed EFIE entry on demand.
+compressed matrix. The cache selects the compressed PEC operator (EFIE, MFIE,
+or CFIE); for an EFIE cache, `efie_entry` evaluates an uncompressed entry on
+demand.
 """
-struct ACAOperator{TC<:EFIEApplyCache} <: AbstractMatrix{ComplexF64}
+struct ACAOperator{TC<:_PECKernelCache} <: AbstractMatrix{ComplexF64}
     cache::TC
     tree::ClusterTree
     dense_blocks::Vector{DenseBlock}
@@ -296,7 +298,7 @@ ACAOperator{TC}(
         dense_blocks::Vector{DenseBlock},
         lowrank_blocks::Vector{LowRankBlock},
         N::Int,
-        workspace::ACAWorkspace) where {TC<:EFIEApplyCache} =
+        workspace::ACAWorkspace) where {TC<:_PECKernelCache} =
     ACAOperator{TC}(
         cache, tree, dense_blocks, lowrank_blocks, N, workspace,
         _aca_blocks_have_extreme_factor(dense_blocks, lowrank_blocks))
@@ -307,7 +309,7 @@ ACAOperator(
         dense_blocks::Vector{DenseBlock},
         lowrank_blocks::Vector{LowRankBlock},
         N::Int,
-        workspace::ACAWorkspace) where {TC<:EFIEApplyCache} =
+        workspace::ACAWorkspace) where {TC<:_PECKernelCache} =
     ACAOperator{TC}(
         cache, tree, dense_blocks, lowrank_blocks, N, workspace)
 
@@ -408,14 +410,22 @@ end
 Base.adjoint(A::ACAOperator) = ACAAdjointOperator{typeof(A)}(A)
 Base.adjoint(A::ACAAdjointOperator) = A.op
 
-function efie_entry(A::ACAOperator, i::Int, j::Int)
+function efie_entry(A::ACAOperator{<:EFIEApplyCache}, i::Int, j::Int)
     checkbounds(A, i, j)
     return _efie_entry(A.cache, i, j)
 end
 
-function efie_entry(A::ACAAdjointOperator, i::Int, j::Int)
+function efie_entry(
+        A::ACAAdjointOperator{<:ACAOperator{<:EFIEApplyCache}}, i::Int, j::Int)
     checkbounds(A, i, j)
     return conj(_efie_entry(A.op.cache, j, i))
+end
+
+# Uncompressed entry of the operator represented by an ACA H-matrix, for any
+# PEC formulation (EFIE, MFIE, CFIE).
+function _aca_kernel_entry(A::ACAOperator, i::Int, j::Int)
+    checkbounds(A, i, j)
+    return _pec_kernel_entry(A.cache, i, j)
 end
 
 # ─── ACA low-rank approximation ──────────────────────────────────
@@ -539,7 +549,7 @@ using partially-pivoted Adaptive Cross Approximation.
 Returns `(U, V)` where the approximation is `U * V'`, with
 `U` of size `(m, k)` and `V` of size `(n, k)`.
 """
-function aca_lowrank(cache::EFIEApplyCache,
+function aca_lowrank(cache::_PECKernelCache,
                      row_indices::AbstractVector{Int},
                      col_indices::AbstractVector{Int};
                      tol::Float64=1e-6,
@@ -566,8 +576,9 @@ function aca_lowrank(cache::EFIEApplyCache,
     _enforce_payload_limit(
         planned_bytes, max_output_bytes,
         "ACA low-rank factors", "max_output_bytes")
+    nedges = _pec_cache_rwg(cache).nedges
     for indices in (row_indices,col_indices), index in indices
-        1<=index<=cache.rwg.nedges || throw(BoundsError(1:cache.rwg.nedges,index))
+        1<=index<=nedges || throw(BoundsError(1:nedges,index))
     end
 
     U_cols = Vector{Vector{ComplexF64}}()
@@ -600,7 +611,7 @@ function aca_lowrank(cache::EFIEApplyCache,
         while true
             ri = row_indices[pivot_row]
             @inbounds for jj in 1:n
-                row_vec[jj] = _efie_entry(cache, ri, col_indices[jj])
+                row_vec[jj] = _pec_kernel_entry(cache, ri, col_indices[jj])
             end
             for prev in eachindex(U_cols)
                 u_val = U_cols[prev][pivot_row]
@@ -647,7 +658,7 @@ function aca_lowrank(cache::EFIEApplyCache,
         cj = col_indices[pivot_col]
         col_vec = Vector{ComplexF64}(undef, m)
         @inbounds for ii in 1:m
-            col_vec[ii] = _efie_entry(cache, row_indices[ii], cj)
+            col_vec[ii] = _pec_kernel_entry(cache, row_indices[ii], cj)
         end
 
         for prev in eachindex(U_cols)
@@ -892,6 +903,46 @@ function _fill_dense_block_batched!(
     end
 end
 
+# Dense near-field blocks of the MFIE: every triangle-pair block is evaluated
+# once per ACA block. The Green-cache controls apply to the EFIE fill only.
+function _fill_dense_block_batched!(
+        data::Matrix{ComplexF64}, cache::MFIEApplyCache,
+        row_indices::Vector{Int}, col_indices::Vector{Int};
+        max_green_cache_bytes::Integer=
+            _DEFAULT_MAX_ACA_GREEN_WORKSPACE_BYTES,
+        max_green_cache_entries::Int=
+            _DEFAULT_MAX_ACA_GREEN_CACHE_ENTRIES)
+    return _fill_mfie_block!(data, cache, row_indices, col_indices)
+end
+
+# Dense near-field blocks of the CFIE: α (EFIE block) + (1-α) η (MFIE block).
+function _fill_dense_block_batched!(
+        data::Matrix{ComplexF64}, cache::CFIEApplyCache,
+        row_indices::Vector{Int}, col_indices::Vector{Int};
+        max_green_cache_bytes::Integer=
+            _DEFAULT_MAX_ACA_GREEN_WORKSPACE_BYTES,
+        max_green_cache_entries::Int=
+            _DEFAULT_MAX_ACA_GREEN_CACHE_ENTRIES)
+    if iszero(cache.efie_weight)
+        fill!(data, zero(ComplexF64))
+    else
+        _fill_dense_block_batched!(
+            data, cache.efie, row_indices, col_indices;
+            max_green_cache_bytes=max_green_cache_bytes,
+            max_green_cache_entries=max_green_cache_entries)
+        isone(cache.efie_weight) || rmul!(data, cache.efie_weight)
+    end
+    if !iszero(cache.mfie_weight)
+        mfie_block = similar(data)
+        _fill_mfie_block!(mfie_block, cache.mfie, row_indices, col_indices)
+        data .+= cache.mfie_weight .* mfie_block
+    end
+    all(isfinite, data) ||
+        throw(OverflowError(
+            "CFIE near-field block is outside the representable ComplexF64 range"))
+    return data
+end
+
 # ─── Two-phase parallel block assembly ───────────────────────────
 #
 # Phase 1 (serial): Enumerate all block tasks into a flat array.
@@ -982,7 +1033,8 @@ end
 """
     build_aca_operator(mesh, rwg, k; kwargs...)
 
-Build an H-matrix EFIE operator using Adaptive Cross Approximation.
+Build an H-matrix operator for the PEC EFIE (default), MFIE, or CFIE using
+Adaptive Cross Approximation.
 
 Near-field blocks (inadmissible) are stored dense; far-field blocks
 (admissible) are compressed to low-rank form via partially-pivoted ACA.
@@ -1000,6 +1052,13 @@ Dense blocks use triangle-pair batched Green's function evaluation for
 - `max_rank=50`: maximum rank for low-rank blocks
 - `quad_order=3`: quadrature order for EFIE entries
 - `eta0=376.730313668`: free-space impedance
+- `formulation=:efie`: compressed operator, `:efie`, `:mfie`, or `:cfie`
+  (the MFIE and CFIE require a closed surface; see [`assemble_Z_pec`](@ref))
+- `cfie_alpha=0.5`: CFIE weight `α` in `α Z^E + (1-α) η Z^M`
+- `near_quad_order=7`: MFIE inner rule for the bounded kernel remainder on
+  triangle pairs sharing a vertex or an edge
+- `singular_quad_points=8`: MFIE Gauss points per direction of the graded
+  rule on triangle pairs sharing a vertex or an edge
 - `max_block_tasks=2_000_000`: block-enumeration limit
 - `max_storage_bytes=Sys.free_memory()`: raw persistent block-payload limit,
   including any dense replacement of a failed low-rank block
@@ -1029,8 +1088,14 @@ function build_aca_operator(mesh::TriMesh, rwg::RWGData, k;
                             max_green_cache_bytes::Integer=
                                 _DEFAULT_MAX_ACA_GREEN_WORKSPACE_BYTES,
                             max_green_cache_entries::Int=
-                                _DEFAULT_MAX_ACA_GREEN_CACHE_ENTRIES)
+                                _DEFAULT_MAX_ACA_GREEN_CACHE_ENTRIES,
+                            formulation::Symbol=:efie,
+                            cfie_alpha::Real=_DEFAULT_CFIE_ALPHA,
+                            near_quad_order::Int=7,
+                            singular_quad_points::Int=8)
     _validate_mesh_rwg_pair(mesh, rwg)
+    _validated_pec_formulation(formulation)
+    formulation === :cfie && _validated_cfie_alpha(cfie_alpha)
     _validate_aca_options(aca_tol, max_rank)
     leaf_size >= 1 ||
         throw(ArgumentError(
@@ -1063,20 +1128,40 @@ function build_aca_operator(mesh::TriMesh, rwg::RWGData, k;
             "one ACA Green matrix requires $green_matrix_bytes raw bytes, " *
             "exceeding max_green_cache_bytes=$green_cache_limit"))
     if mesh_precheck
+        closed = formulation !== :efie
         assert_mesh_quality(mesh;
-            allow_boundary=allow_boundary,
-            require_closed=require_closed,
+            allow_boundary=allow_boundary && !closed,
+            require_closed=require_closed || closed,
             area_tol_rel=area_tol_rel,
         )
     end
 
     N = rwg.nedges
-    cache = _build_efie_cache(
-        mesh, rwg, k;
-        quad_order=quad_order,
-        eta0=eta0,
-        max_cache_bytes=max_cache_bytes,
-        max_adjacency_pairs=max_adjacency_pairs)
+    cache = if formulation === :efie
+        _build_efie_cache(
+            mesh, rwg, k;
+            quad_order=quad_order,
+            eta0=eta0,
+            max_cache_bytes=max_cache_bytes,
+            max_adjacency_pairs=max_adjacency_pairs)
+    elseif formulation === :mfie
+        _build_mfie_cache(
+            mesh, rwg, k;
+            quad_order=quad_order,
+            near_quad_order=near_quad_order,
+            max_cache_bytes=max_cache_bytes,
+            singular_quad_points=singular_quad_points)
+    else
+        _build_cfie_cache(
+            mesh, rwg, k;
+            alpha=cfie_alpha,
+            eta0=eta0,
+            quad_order=quad_order,
+            near_quad_order=near_quad_order,
+            max_cache_bytes=max_cache_bytes,
+            max_adjacency_pairs=max_adjacency_pairs,
+            singular_quad_points=singular_quad_points)
+    end
 
     centers = rwg_centers(mesh, rwg)
     tree = build_cluster_tree(centers; leaf_size=leaf_size)

@@ -233,6 +233,22 @@ Supported quadrature orders are 1, 3, 4, and 7. Port and delta-gap models do not
 use surface quadrature. The function validates that `mesh` and `rwg` match and
 that the returned vector is finite.
 
+For closed PEC surfaces, `formulation=:mfie` returns
+`v_m = -<f_m, n̂ × H^inc>` and `formulation=:cfie` returns
+`cfie_alpha * v^EFIE + (1 - cfie_alpha) * eta0 * v^MFIE`, matching
+`assemble_Z_mfie` and `assemble_Z_cfie`. These need the incident magnetic
+field, which [`incident_magnetic_field`](@ref) provides for plane waves,
+electric and magnetic dipoles, loops, and weighted combinations of them.
+
+### `incident_magnetic_field`
+
+```julia
+H = incident_magnetic_field(source, r; eta0=376.730313668)
+```
+
+Returns the magnetic field paired with the source's electric field by
+`∇ × E = -iωμ₀ H` (`H = k̂ × E/η` for a plane wave).
+
 ### `assemble_multiple_excitations`
 
 ```julia

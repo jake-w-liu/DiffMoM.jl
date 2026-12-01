@@ -3,11 +3,11 @@
 `DiffMoM.jl` is a Julia package for Method-of-Moments electromagnetic
 simulation and differentiable inverse design.
 
-DiffMoM includes surface EFIE MoM for PEC and impedance
-surfaces, 2D volume integral equation tools, 3D DDA/VIE-style material
-scattering, dielectric surface integral equations, physical-optics/PTD
-approximations, periodic EFIE utilities, topology optimization helpers, and
-analytical/external validation workflows.
+DiffMoM includes surface EFIE MoM for PEC and impedance surfaces, MFIE and
+CFIE for closed PEC bodies, 2D volume integral equation tools, 3D
+DDA/VIE-style material scattering, dielectric surface integral equations,
+physical-optics/PTD approximations, periodic EFIE utilities, topology
+optimization helpers, and analytical/external validation workflows.
 
 It also ships a shielded multilayer planar-circuit solver aimed at
 Sonnet/RFIC-style problems: native `.son` project ingestion, fabrication
@@ -78,6 +78,13 @@ exc = make_plane_wave(Vec3(0.0, 0.0, -k), 1.0, Vec3(1.0, 0.0, 0.0))
 result = solve_scattering(mesh, freq, exc; method=:auto, verbose=true)
 ```
 
+Closed PEC bodies can use the combined-field integral equation, which avoids
+interior resonances:
+
+```julia
+result = solve_scattering(closed_mesh, freq, exc; formulation=:cfie, cfie_alpha=0.5)
+```
+
 3D electric DDA/VIE-style material scattering:
 
 ```julia
@@ -134,6 +141,7 @@ res = solve_sonnet_conformal("coupon.son", 10e9;
 ## Implemented Capabilities
 
 - Surface EFIE with RWG basis functions, triangle quadrature, singular/near-singular handling, impedance loading, and periodic EFIE corrections.
+- MFIE and CFIE (`α·EFIE + (1−α)·η·MFIE`) for closed PEC surfaces, free of interior resonances in the CFIE case, through dense assembly, ACA, MLFMA, and `solve_scattering(...; formulation=:cfie)`.
 - Excitations for plane waves, dipoles, loops, monopoles, delta gaps, ports, pattern feeds, and multiple-source assembly.
 - Dense direct solves, dense GMRES, matrix-free EFIE operators, ACA H-matrix operators, MLFMA operators, near-field sparse preconditioning, and adjoint GMRES.
 - Mesh generation and I/O for rectangular/circular/parabolic surfaces plus OBJ, STL, and Gmsh MSH import/export, repair, coarsening, refinement, and resolution checks.

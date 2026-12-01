@@ -30,7 +30,7 @@ using SparseArrays: SparseArrays,
                     nzrange,
                     rowvals,
                     sparse
-using StaticArrays: @SMatrix, MVector, SMatrix, SVector
+using StaticArrays: @SMatrix, MMatrix, MVector, SMatrix, SVector
 using Random: Random
 using Krylov: Krylov
 using SpecialFunctions: besselh,
@@ -63,8 +63,10 @@ include("basis/PeriodicGreens.jl")
 # Assembly
 include("assembly/SingularIntegrals.jl")
 include("assembly/EFIE.jl")
+include("assembly/MFIE.jl")
 include("assembly/Impedance.jl")
 include("assembly/Excitation.jl")
+include("assembly/MFIEExcitation.jl")
 include("assembly/CompositeOperator.jl")
 include("assembly/SpatialPatches.jl")
 include("assembly/PeriodicEFIE.jl")

@@ -1637,6 +1637,8 @@ end
     ScatteringResult
 
 Result from `solve_scattering`, containing the solution and metadata.
+`formulation` records the solved PEC integral equation (`:efie`, `:mfie`, or
+`:cfie`); the RWG coefficients `I_coeffs` have the same meaning for all three.
 """
 struct ScatteringResult
     I_coeffs::Vector{ComplexF64}
@@ -1649,4 +1651,13 @@ struct ScatteringResult
     gmres_residual::Float64
     mesh_report::NamedTuple
     warnings::Vector{String}
+    formulation::Symbol
 end
+
+# Positional constructor of the EFIE-only result layout.
+ScatteringResult(I_coeffs, method, N, assembly_time_s, solve_time_s,
+                 preconditioner_time_s, gmres_iters, gmres_residual,
+                 mesh_report, warnings) =
+    ScatteringResult(I_coeffs, method, N, assembly_time_s, solve_time_s,
+                     preconditioner_time_s, gmres_iters, gmres_residual,
+                     mesh_report, warnings, :efie)

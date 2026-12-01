@@ -189,7 +189,8 @@ end
 function _estimated_mlfma_setup_bytes(
     octree::Octree,
     orders::Vector{Int},
-    N::Int,
+    N::Int;
+    separate_receive_patterns::Bool=false,
 )
     length(orders) == octree.nLevels - 1 ||
         throw(ArgumentError(
@@ -228,8 +229,9 @@ function _estimated_mlfma_setup_bytes(
         total += BigInt(128) * nboxes * npts[index]
     end
 
-    # Four ComplexF64 radiation-pattern components per leaf sample and BF.
-    total += BigInt(64) * npts[end] * N
+    # Four ComplexF64 radiation-pattern components per leaf sample and BF,
+    # plus a second (receive) array for the MFIE and CFIE.
+    total += BigInt(separate_receive_patterns ? 128 : 64) * npts[end] * N
     # One bit per output row marks an exceptional near/far cancellation.
     total += cld(BigInt(N), 8)
 
@@ -261,12 +263,15 @@ function _validate_mlfma_setup_resources(
     octree::Octree,
     orders::Vector{Int},
     N::Int,
-    max_setup_bytes::Int,
+    max_setup_bytes::Int;
+    separate_receive_patterns::Bool=false,
 )
     max_setup_bytes >= 1 ||
         throw(ArgumentError(
             "build_mlfma_operator: max_setup_bytes must be positive, got $max_setup_bytes"))
-    estimated_bytes = _estimated_mlfma_setup_bytes(octree, orders, N)
+    estimated_bytes = _estimated_mlfma_setup_bytes(
+        octree, orders, N;
+        separate_receive_patterns=separate_receive_patterns)
     estimated_bytes <= max_setup_bytes || begin
         estimated_gib = round(Float64(estimated_bytes) / 2.0^30; digits=3)
         limit_gib = round(max_setup_bytes / 2.0^30; digits=3)
@@ -1031,6 +1036,75 @@ function compute_bf_radiation_patterns(mesh::TriMesh, rwg::RWGData, k::Float64,
     return patterns
 end
 
+"""
+    _mlfma_receive_patterns(mesh, rwg, k, octree, sampling, bf_patterns,
+                            formulation, cfie_alpha, eta0; quad_order=3)
+
+Receive patterns for the leaf disaggregation of the MFIE and CFIE. With the
+plane-wave expansion used by the EFIE operator,
+`∇_r G → -ik k̂ G`, the far part of `<f_m, n̂ × ∫ ∇G × f_n dS'>` is
+`(-k²/16π²) Σ_q w_q T_q conj(Q_m)·S_n` with
+`Q_m(k̂) = [∫ (f_m × n̂) exp(+ik k̂·(r - r_c)) dS] × k̂`. Because `η` times this
+prefactor equals the EFIE prefactor `-k²η/16π²`, the operator keeps the EFIE
+prefactor and uses receive patterns
+`[α S_m + (1-α) Q_m ; α D_m/k]` for the CFIE and `[Q_m/η ; 0]` for the MFIE.
+The EFIE receives with its radiation patterns.
+"""
+function _mlfma_receive_patterns(mesh::TriMesh, rwg::RWGData, k::Float64,
+                                 octree::Octree, sampling::SphereSampling,
+                                 bf_patterns::Array{ComplexF64,3},
+                                 formulation::Symbol, cfie_alpha::Float64,
+                                 eta0::Float64;
+                                 quad_order::Int=3)
+    formulation === :efie && return bf_patterns
+    normals = _closed_surface_outward_normals(mesh, rwg)
+    N = rwg.nedges
+    npts = sampling.npts
+    rx = zeros(ComplexF64, 4, npts, N)
+    xi, wq = tri_quad_rule(quad_order)
+    Nq = length(wq)
+    leaf_level = octree.levels[octree.nLevels]
+    alpha = formulation === :cfie ? cfie_alpha : 0.0
+    mfie_scale = formulation === :cfie ? (1.0 - alpha) : inv(eta0)
+    P = Vector{CVec3}(undef, npts)
+    for box in leaf_level.boxes
+        r_c = box.center
+        for n_perm in box.bf_range
+            m = octree.perm[n_perm]
+            fill!(P, zero(CVec3))
+            for t in (rwg.tplus[m], rwg.tminus[m])
+                A = triangle_area(mesh, t)
+                pts = tri_quad_points(mesh, t, xi)
+                normal = normals[t]
+                for qq in 1:Nq
+                    rp = pts[qq]
+                    tangential = cross(eval_rwg(rwg, m, rp, t), normal) *
+                                 (wq[qq] * 2 * A)
+                    dr = rp - r_c
+                    @inbounds for q in 1:npts
+                        kh = Vec3(sampling.khat[1, q], sampling.khat[2, q],
+                                  sampling.khat[3, q])
+                        P[q] += exp(im * k * dot(kh, dr)) * tangential
+                    end
+                end
+            end
+            @inbounds for q in 1:npts
+                kh = Vec3(sampling.khat[1, q], sampling.khat[2, q],
+                          sampling.khat[3, q])
+                Q = cross(P[q], kh)
+                for c in 1:3
+                    rx[c, q, m] = alpha * bf_patterns[c, q, m] +
+                                  mfie_scale * Q[c]
+                end
+                rx[4, q, m] = alpha * bf_patterns[4, q, m]
+            end
+        end
+    end
+    all(isfinite, rx) ||
+        throw(OverflowError("MLFMA receive patterns are non-finite"))
+    return rx
+end
+
 # ─── Near-field sparse matrix ───────────────────────────────────
 
 """
@@ -1053,18 +1127,42 @@ function assemble_mlfma_nearfield(octree::Octree, mesh::TriMesh, rwg::RWGData, k
                                    max_cache_bytes::Integer=
                                        _default_max_dense_payload_bytes(),
                                    max_adjacency_pairs::Integer=
-                                       _DEFAULT_MAX_EFIE_ADJACENCY_PAIRS)
+                                       _DEFAULT_MAX_EFIE_ADJACENCY_PAIRS,
+                                   formulation::Symbol=:efie,
+                                   cfie_alpha::Real=_DEFAULT_CFIE_ALPHA,
+                                   near_quad_order::Int=7,
+                                   singular_quad_points::Int=8)
     _validate_mesh_rwg_pair(mesh, rwg)
+    _validated_pec_formulation(formulation)
     N = rwg.nedges
     entry_count = _validate_mlfma_nearfield_resources(
         octree, max_nearfield_entries, max_nearfield_bytes,
         "assemble_mlfma_nearfield")
-    cache = _build_efie_cache(
-        mesh, rwg, k;
-        quad_order=quad_order,
-        eta0=eta0,
-        max_cache_bytes=max_cache_bytes,
-        max_adjacency_pairs=max_adjacency_pairs)
+    cache = if formulation === :efie
+        _build_efie_cache(
+            mesh, rwg, k;
+            quad_order=quad_order,
+            eta0=eta0,
+            max_cache_bytes=max_cache_bytes,
+            max_adjacency_pairs=max_adjacency_pairs)
+    elseif formulation === :mfie
+        _build_mfie_cache(
+            mesh, rwg, k;
+            quad_order=quad_order,
+            near_quad_order=near_quad_order,
+            singular_quad_points=singular_quad_points,
+            max_cache_bytes=max_cache_bytes)
+    else
+        _build_cfie_cache(
+            mesh, rwg, k;
+            alpha=cfie_alpha,
+            eta0=eta0,
+            quad_order=quad_order,
+            near_quad_order=near_quad_order,
+            singular_quad_points=singular_quad_points,
+            max_cache_bytes=max_cache_bytes,
+            max_adjacency_pairs=max_adjacency_pairs)
+    end
     leaf_level = octree.levels[octree.nLevels]
 
     # Direct column-major CSC assembly — no triplet intermediate. Neighbor
@@ -1091,21 +1189,45 @@ function assemble_mlfma_nearfield(octree::Octree, mesh::TriMesh, rwg::RWGData, k
     nzval = Vector{ComplexF64}(undef, entry_count)
     cursor = copy(colptr)
 
-    for box in leaf_level.boxes
-        for n_perm in box.bf_range
-            n = octree.perm[n_perm]
-            position = cursor[n]
+    if cache isa EFIEApplyCache
+        for box in leaf_level.boxes
+            for n_perm in box.bf_range
+                n = octree.perm[n_perm]
+                position = cursor[n]
+                for nbr_id in box.neighbors
+                    nbr_box = leaf_level.boxes[nbr_id]
+                    # Emit Z[m, n] for m ∈ nbr_box into column n
+                    for m_perm in nbr_box.bf_range
+                        m = octree.perm[m_perm]
+                        rowval[position] = m
+                        nzval[position] = _efie_entry(cache, m, n)
+                        position += 1
+                    end
+                end
+                cursor[n] = position
+            end
+        end
+    else
+        # MFIE/CFIE: fill each (neighbor box, box) block at once so every
+        # triangle-pair block is evaluated once per box pair. Columns receive
+        # the same neighbor-box order as the EFIE path.
+        for box in leaf_level.boxes
+            columns = [octree.perm[n_perm] for n_perm in box.bf_range]
             for nbr_id in box.neighbors
-                nbr_box = leaf_level.boxes[nbr_id]
-                # Emit Z[m, n] for m ∈ nbr_box into column n
-                for m_perm in nbr_box.bf_range
-                    m = octree.perm[m_perm]
-                    rowval[position] = m
-                    nzval[position] = _efie_entry(cache, m, n)
-                    position += 1
+                rows = [octree.perm[m_perm]
+                        for m_perm in leaf_level.boxes[nbr_id].bf_range]
+                block = Matrix{ComplexF64}(undef, length(rows), length(columns))
+                _fill_dense_block_batched!(block, cache, rows, columns)
+                for (jj, n) in enumerate(columns)
+                    position = cursor[n]
+                    for (ii, m) in enumerate(rows)
+                        rowval[position] = m
+                        nzval[position] = block[ii, jj]
+                        position += 1
+                    end
+                    cursor[n] = position
                 end
             end
-            cursor[n] = position
         end
     end
     view(cursor, 1:N) == view(colptr, 2:N + 1) ||
@@ -1653,7 +1775,36 @@ struct MLFMAOperator <: AbstractMatrix{ComplexF64}
     workspace::MLFMAWorkspace               # pre-allocated buffers for mul!
     max_matvec_scratch_bytes::Int
     max_exact_combine_work::Int
+    rx_patterns::Array{ComplexF64,3}         # (4, npts_leaf, N) leaf receive patterns; the EFIE shares bf_patterns
+    formulation::Symbol                      # :efie, :mfie, or :cfie
 end
+
+# EFIE layout without explicit receive patterns: the operator receives with
+# its radiation patterns.
+MLFMAOperator(
+    octree::Octree,
+    Z_near::SparseMatrixCSC{ComplexF64,Int},
+    k::Float64,
+    eta0::Float64,
+    prefactor::ComplexF64,
+    samplings::Vector{SphereSampling},
+    trans_factors::Vector{Dict{NTuple{3,Int},Vector{ComplexF64}}},
+    trans_plans::Vector{TranslationPlan},
+    bf_patterns::Array{ComplexF64,3},
+    interp_theta::Vector{Matrix{Float64}},
+    interp_phi::Vector{Matrix{Float64}},
+    agg_filters::Vector{Vector{Matrix{Float64}}},
+    disagg_filters::Vector{Vector{Matrix{Float64}}},
+    N::Int,
+    workspace::MLFMAWorkspace,
+    max_matvec_scratch_bytes::Int,
+    max_exact_combine_work::Int,
+) = MLFMAOperator(
+    octree, Z_near, k, eta0, prefactor, samplings, trans_factors,
+    trans_plans, bf_patterns, interp_theta, interp_phi, agg_filters,
+    disagg_filters, N, workspace, max_matvec_scratch_bytes,
+    max_exact_combine_work, bf_patterns, :efie,
+)
 
 # Preserve the public positional constructor that existed before the bounded
 # exceptional-matvec resource controls became fields on the operator.
@@ -1717,7 +1868,11 @@ end
 """
     build_mlfma_operator(mesh, rwg, k; kwargs...)
 
-Build an MLFMA operator for the EFIE system.
+Build an MLFMA operator for the PEC EFIE (default), MFIE, or CFIE system.
+The MFIE and CFIE use the same octree, translations, and radiation
+(aggregation) patterns as the EFIE; only the leaf receive patterns and the
+near-field entries change (see [`assemble_Z_pec`](@ref)). They require a
+closed surface and store a second leaf-pattern array.
 
 # Arguments
 - `leaf_lambda=0.25`: leaf box edge length in wavelengths
@@ -1734,6 +1889,9 @@ Build an MLFMA operator for the EFIE system.
 - `max_exact_combine_work=2_000_000`: exact exponent-band and cancelled-row
   linearity-recovery work limit
 - `verbose=false`: print progress
+- `formulation=:efie`: `:efie`, `:mfie`, or `:cfie`
+- `cfie_alpha=0.5`: CFIE weight `α` in `α Z^E + (1-α) η Z^M`
+- `near_quad_order=7`, `singular_quad_points=8`: MFIE near-field rules
 """
 function build_mlfma_operator(mesh::TriMesh, rwg::RWGData, k::Float64;
                                leaf_lambda::Float64=0.25,
@@ -1756,8 +1914,16 @@ function build_mlfma_operator(mesh::TriMesh, rwg::RWGData, k::Float64;
                                    _DEFAULT_MAX_MLFMA_MATVEC_SCRATCH_BYTES,
                                max_exact_combine_work::Int=
                                    _DEFAULT_MAX_MLFMA_EXACT_COMBINE_WORK,
-                               verbose::Bool=false)
+                               verbose::Bool=false,
+                               formulation::Symbol=:efie,
+                               cfie_alpha::Real=_DEFAULT_CFIE_ALPHA,
+                               near_quad_order::Int=7,
+                               singular_quad_points::Int=8)
     _validate_mesh_rwg_pair(mesh, rwg)
+    _validated_pec_formulation(formulation)
+    alpha_value = formulation === :cfie ?
+        _validated_cfie_alpha(cfie_alpha) : _DEFAULT_CFIE_ALPHA
+    formulation === :efie || _closed_surface_triangle_bases(mesh, rwg)
     leaf_edge = _validated_octree_leaf_edge(k, leaf_lambda)
     precision >= 1 ||
         throw(ArgumentError(
@@ -1827,7 +1993,8 @@ function build_mlfma_operator(mesh::TriMesh, rwg::RWGData, k::Float64;
             orders[l - 1], max_sampling_points)
     end
     estimated_setup_bytes = _validate_mlfma_setup_resources(
-        octree, orders, N, max_setup_bytes)
+        octree, orders, N, max_setup_bytes;
+        separate_receive_patterns=formulation !== :efie)
     nearfield_entries = _validate_mlfma_nearfield_resources(
         octree, max_nearfield_entries, max_nearfield_bytes,
         "build_mlfma_operator")
@@ -1846,7 +2013,11 @@ function build_mlfma_operator(mesh::TriMesh, rwg::RWGData, k::Float64;
                                        max_nearfield_entries=max_nearfield_entries,
                                        max_nearfield_bytes=max_nearfield_bytes,
                                        max_cache_bytes=max_setup_bytes,
-                                       max_adjacency_pairs=max_adjacency_pairs)
+                                       max_adjacency_pairs=max_adjacency_pairs,
+                                       formulation=formulation,
+                                       cfie_alpha=alpha_value,
+                                       near_quad_order=near_quad_order,
+                                       singular_quad_points=singular_quad_points)
     nnz_ratio = nnz(Z_near) / N^2
     verbose && println("$(round(time()-t0, digits=2))s, nnz=$(round(nnz_ratio*100, digits=1))%")
 
@@ -1865,6 +2036,9 @@ function build_mlfma_operator(mesh::TriMesh, rwg::RWGData, k::Float64;
     leaf_sampling = samplings[nL - 1]
     bf_patterns = compute_bf_radiation_patterns(mesh, rwg, k, octree, leaf_sampling;
                                                  quad_order=quad_order)
+    rx_patterns = _mlfma_receive_patterns(
+        mesh, rwg, k, octree, leaf_sampling, bf_patterns,
+        formulation, alpha_value, eta0; quad_order=quad_order)
     verbose && println("$(round(time()-t0, digits=2))s")
 
     # 6. Translation factors at each level
@@ -1921,7 +2095,7 @@ function build_mlfma_operator(mesh::TriMesh, rwg::RWGData, k::Float64;
                           samplings, trans_factors, trans_plans, bf_patterns,
                           interp_theta, interp_phi, agg_filters, disagg_filters, N,
                           workspace, max_matvec_scratch_bytes,
-                          max_exact_combine_work)
+                          max_exact_combine_work, rx_patterns, formulation)
 end
 
 # ─── Phase shift helper ─────────────────────────────────────────
@@ -2705,10 +2879,10 @@ function _mlfma_forward_product_raw!(
             @inbounds for q in 1:leaf_samp.npts
                 dot4 = zero(ComplexF64)
                 for c in 1:3
-                    dot4 += conj(A.bf_patterns[c, q, n]) * inc[c, q]
+                    dot4 += conj(A.rx_patterns[c, q, n]) * inc[c, q]
                 end
                 # Scalar part with minus sign (Z = vec - scl)
-                dot4 -= conj(A.bf_patterns[4, q, n]) * inc[4, q]
+                dot4 -= conj(A.rx_patterns[4, q, n]) * inc[4, q]
                 val += leaf_samp.weights[q] * dot4
             end
             near_value = product[n]
@@ -2719,7 +2893,7 @@ function _mlfma_forward_product_raw!(
                 @inbounds for q in 1:leaf_samp.npts
                     dot4_magnitude = 0.0
                     for c in 1:4
-                        pattern = A.bf_patterns[c, q, n]
+                        pattern = A.rx_patterns[c, q, n]
                         incoming_value = inc[c, q]
                         dot4_magnitude +=
                             (abs(real(pattern)) + abs(imag(pattern))) *
@@ -2909,9 +3083,9 @@ function _mlfma_adjoint_product_raw!(
                 @inbounds for q in 1:leaf_samp.npts
                     weighted = leaf_samp.weights[q] * xn
                     for c in 1:3
-                        inc_adj[c, q] += weighted * A.op.bf_patterns[c, q, n]
+                        inc_adj[c, q] += weighted * A.op.rx_patterns[c, q, n]
                     end
-                    inc_adj[4, q] -= weighted * A.op.bf_patterns[4, q, n]
+                    inc_adj[4, q] -= weighted * A.op.rx_patterns[4, q, n]
                 end
             end
         end

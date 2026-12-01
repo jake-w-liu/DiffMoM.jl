@@ -3,6 +3,7 @@
 include("test_quality.jl")
 
 include("test_focused_scientific_kernels.jl")
+include("test_pec_mfie_cfie.jl")
 include("test_focused_optimization.jl")
 include("test_focused_planar.jl")
 include("test_focused_native_io.jl")

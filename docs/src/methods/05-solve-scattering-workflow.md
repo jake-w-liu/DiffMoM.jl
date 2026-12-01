@@ -35,6 +35,22 @@ println((method=result.method, unknowns=result.N))
 The excitation can also be a preassembled numeric vector. Its length must
 equal the RWG count and every component must be finite.
 
+## Integral-equation formulation
+
+`formulation=:efie` (default) solves the EFIE on open or closed surfaces. For
+closed PEC bodies, `formulation=:mfie` and `formulation=:cfie` solve the MFIE
+or the CFIE `cfie_alpha * EFIE + (1 - cfie_alpha) * η * MFIE` (default
+`cfie_alpha=0.5`) with every method (dense direct, dense GMRES, ACA, MLFMA).
+The CFIE has no interior resonances and a second-kind, well-conditioned
+matrix. The result records the choice in `result.formulation`; a
+preassembled excitation vector must match it. See
+[PEC MFIE and CFIE](../formulations/07-pec-mfie-cfie.md).
+
+```julia
+closed = read_obj_mesh("sphere.obj")
+result = solve_scattering(closed, frequency, source; formulation=:cfie)
+```
+
 ## Automatic method selection
 
 With `method=:auto`, the workflow compares the RWG count $N$ with three

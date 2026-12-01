@@ -68,6 +68,8 @@ makedocs(
             "Grounded EFIE (Image Theory)" => "formulations/05-grounded-efie.md",
             "Shielded Planar Spectral-Domain MoM" =>
                 "formulations/06-planar-spectral-mom.md",
+            "PEC MFIE and CFIE (Closed Surfaces)" =>
+                "formulations/07-pec-mfie-cfie.md",
         ],
         "Part VI — Validation" => [
             "Internal Consistency" => "validation/01-internal-consistency.md",

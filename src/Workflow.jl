@@ -48,6 +48,14 @@ size thresholds:
 Mesh resolution is validated against the frequency. Under-resolved meshes
 produce a warning (or error if `error_on_underresolved=true`).
 
+`formulation` selects the PEC integral equation solved by every method:
+`:efie` (default; open or closed surfaces), `:mfie`, or `:cfie`
+(`cfie_alpha * EFIE + (1 - cfie_alpha) * η * MFIE`, closed surfaces only).
+The CFIE removes the interior resonances of closed bodies and gives a
+second-kind, well-conditioned system; see [`assemble_Z_pec`](@ref). The
+excitation vector is assembled for the same formulation, so a pre-assembled
+`excitation::Vector` must already match it.
+
 # Arguments
 - `mesh::TriMesh`: triangle surface mesh
 - `freq_hz::Real`: frequency in Hz
@@ -88,6 +96,14 @@ produce a warning (or error if `error_on_underresolved=true`).
 - `aca_max_rank=50`: maximum rank per low-rank block
 - `max_aca_storage_bytes=Sys.free_memory()`: persistent ACA block-payload limit,
   including dense replacements of low-rank blocks
+
+## Formulation
+- `formulation=:efie`: `:efie`, `:mfie`, or `:cfie`
+- `cfie_alpha=0.5`: CFIE weight `α` (`α = 1` is the EFIE, `α = 0` is η·MFIE)
+- `near_quad_order=7`: MFIE inner rule for the bounded kernel remainder on
+  triangle pairs sharing a vertex or an edge
+- `singular_quad_points=8`: MFIE graded outer rule points per direction on
+  those pairs
 
 ## General
 - `verbose=true`: print progress info
@@ -138,7 +154,13 @@ function solve_scattering(mesh::TriMesh, freq_hz::Real, excitation;
                           max_true_residual_exact_terms::Integer=
                               _DEFAULT_MAX_TRUE_RESIDUAL_EXACT_TERMS,
                           max_dense_matrix_bytes::Integer=
-                              _default_max_dense_payload_bytes())
+                              _default_max_dense_payload_bytes(),
+                          formulation::Symbol=:efie,
+                          cfie_alpha::Real=_DEFAULT_CFIE_ALPHA,
+                          near_quad_order::Int=7,
+                          singular_quad_points::Int=8)
+    _validated_pec_formulation(formulation)
+    formulation === :cfie && _validated_cfie_alpha(cfie_alpha)
     exact_term_limit = _validated_nonnegative_resource_limit(
         "max_true_residual_exact_terms", max_true_residual_exact_terms)
     aca_storage_limit = _validated_resource_limit("max_aca_storage_bytes", max_aca_storage_bytes)
@@ -204,6 +226,10 @@ function solve_scattering(mesh::TriMesh, freq_hz::Real, excitation;
     end
 
     # ── Step 2: Build RWG ──
+    if formulation !== :efie
+        # The MFIE and CFIE are valid only on closed surfaces.
+        assert_mesh_quality(mesh; allow_boundary=false, require_closed=true)
+    end
     rwg = build_rwg(mesh)
     N = rwg.nedges
     N >= 1 ||
@@ -231,6 +257,9 @@ function solve_scattering(mesh::TriMesh, freq_hz::Real, excitation;
     else
         verbose && println("  Method: $selected_method (user-specified)")
     end
+    verbose && formulation !== :efie && println(
+        "  Formulation: $formulation" *
+        (formulation === :cfie ? " (alpha=$(Float64(cfie_alpha)))" : ""))
     if preconditioner == :ilu &&
        selected_method in (:dense_gmres, :aca_gmres)
         throw(ArgumentError(
@@ -266,7 +295,10 @@ function solve_scattering(mesh::TriMesh, freq_hz::Real, excitation;
                 "$(length(excitation)) != N=$N"))
         v = Vector{ComplexF64}(excitation)
     else
-        v = assemble_excitation(mesh, rwg, excitation; quad_order=quad_order)
+        v = assemble_excitation(mesh, rwg, excitation;
+                                quad_order=quad_order,
+                                formulation=formulation,
+                                cfie_alpha=cfie_alpha)
     end
     length(v) == N ||
         throw(DimensionMismatch(
@@ -279,9 +311,13 @@ function solve_scattering(mesh::TriMesh, freq_hz::Real, excitation;
     local A_mlfma
     t_assembly = @elapsed begin
         if selected_method == :dense_direct || selected_method == :dense_gmres
-            Z = assemble_Z_efie(
+            Z = assemble_Z_pec(
                 mesh, rwg, k;
+                formulation=formulation,
+                cfie_alpha=cfie_alpha,
                 quad_order=quad_order,
+                near_quad_order=near_quad_order,
+                singular_quad_points=singular_quad_points,
                 mesh_precheck=false,
                 max_output_bytes=max_dense_matrix_bytes)
         elseif selected_method == :aca_gmres
@@ -289,10 +325,18 @@ function solve_scattering(mesh::TriMesh, freq_hz::Real, excitation;
                                        leaf_size=aca_leaf_size, eta=aca_eta,
                                        aca_tol=aca_tol, max_rank=aca_max_rank,
                                        max_storage_bytes=aca_storage_limit,
-                                       quad_order=quad_order, mesh_precheck=false)
+                                       quad_order=quad_order, mesh_precheck=false,
+                                       formulation=formulation,
+                                       cfie_alpha=cfie_alpha,
+                                       near_quad_order=near_quad_order,
+                                       singular_quad_points=singular_quad_points)
         elseif selected_method == :mlfma
             A_mlfma = build_mlfma_operator(mesh, rwg, k;
-                                            quad_order=quad_order, verbose=verbose)
+                                            quad_order=quad_order, verbose=verbose,
+                                            formulation=formulation,
+                                            cfie_alpha=cfie_alpha,
+                                            near_quad_order=near_quad_order,
+                                            singular_quad_points=singular_quad_points)
         end
     end
     verbose && println("  Assembly: $(round(t_assembly, digits=3)) s")
@@ -454,6 +498,7 @@ function solve_scattering(mesh::TriMesh, freq_hz::Real, excitation;
         gmres_residual,
         mesh_report,
         warnings,
+        formulation,
     )
     return_state || return result
     state = _retain_scattering_state(
