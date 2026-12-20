@@ -47,6 +47,34 @@ end
     @test previous == ComplexF64[7]
 end
 
+@testset "Static potential and gradient near a triangle edge" begin
+    a, b, c = Vec3(0, 0, 0), Vec3(1, 0, 0), Vec3(0, 1, 0)
+    # Integrate over y first. The y derivative leaves the difference
+    # of line integrals along y=0 and y=1-x, both with asinh primitives.
+    for x in (0.5, -0.25, 1.25), h in (1e-6, 1e-10, 1e-200), y in (0., h, -h)
+        r = hypot(y, h)
+        t = hypot(1-x-y, sqrt(2.)*h)
+        dy = asinh((1-x)/r) + asinh(x/r) -
+             (asinh((1-x+y)/t) + asinh((1+x-y)/t))/sqrt(2.)
+        p = Vec3(x, y, h)
+        for v in ((a,b,c), (b,a,c))
+            g = grad_analytical_integral_1overR(p, v...)
+            @test g[2] ≈ dy rtol=8eps() atol=4e-13
+        end
+    end
+
+    # For P=(1/2,-d,0), split at x=1/2. F integrates
+    # asinh((q+m*u)/u) from u=0 to 1/2 on each half.
+    F(q,m) = 0.5asinh(2q+m) + q/sqrt(1+m^2) *
+             (asinh((1+m^2)/(2q)+m) - asinh(m))
+    for d in (1e-7, 1e-10)
+        value = F(0.5+d,1) + F(0.5+d,-1) - 2F(d,0)
+        for v in ((a,b,c), (b,a,c))
+            @test analytical_integral_1overR(Vec3(0.5,-d,0), v...) ≈ value rtol=16eps()
+        end
+    end
+end
+
 @testset "Static potential remains positive at far observations" begin
     vertices = (Vec3(0, 0, 0), Vec3(1, 0, 0), Vec3(0, 1, 0))
     # For this unit right triangle and observation (0,0,d), area/d is the

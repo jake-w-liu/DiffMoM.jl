@@ -145,7 +145,7 @@ This closed-form result (Graglia 1993; Wilton et al. 1984) splits into an in-pla
 - `P::Vec3`: Observation point.
 - `V1, V2, V3::Vec3`: Triangle vertices.
 
-**Returns:** `SVector{3,Float64}` (the gradient vector). Returns the zero vector for degenerate (zero-area) triangles.
+**Returns:** `SVector{3,Float64}` (the gradient vector). Degenerate triangles raise `ArgumentError`.
 
 ---
 
@@ -181,10 +181,16 @@ Assembly is O(N^2) in both time and memory. Each entry `Z[m,n]` involves a doubl
 | `require_closed` | `Bool` | `false` | Require closed surface during precheck. |
 | `area_tol_rel` | `Float64` | `1e-12` | Relative tolerance for degenerate triangle detection. |
 | `max_output_bytes` | `Integer` | `Sys.free_memory()` | Raw-payload ceiling for the returned dense matrix, enforced before mesh/cache work. Use a matrix-free operator when exceeded. |
-| `max_cache_bytes` | `Integer` | `Sys.free_memory()` | Estimated peak ceiling for EFIE quadrature, RWG-value, and adjacency storage/workspace. |
+| `max_cache_bytes` | `Integer` | `Sys.free_memory()` | Estimated peak storage for EFIE quadrature, panel bounds, RWG values and adjacency data. |
 | `max_adjacency_pairs` | `Integer` | `20_000_000` | Maximum edge-derived triangle-pair records before deduplication. |
 
 **Returns:** `Matrix{ComplexF64}` of size `N x N` where `N = rwg.nedges`.
+
+For triangles with no common vertex, the cache tests whether their
+bounding spheres intersect. Each sphere extends from the triangle
+centroid to its farthest vertex. Intersecting spheres select analytical scalar and
+first moments of `1/R` with a split outer rule. Separated spheres and
+vertex-only neighbors use ordinary product quadrature.
 
 **Performance:** Dense storage scales as O(N^2). Regular entry assembly scales
 as O(N^2 * Nq^2), where Nq is the number of quadrature points; singular and
@@ -207,9 +213,9 @@ component is determined from its enclosed volume.
 
 | Parameter | Default | Description |
 |-----------|---------|-------------|
-| `quad_order` | `3` | Product rule for triangle pairs without a common vertex. |
-| `near_quad_order` | `7` | Inner rule for the bounded remainder `∇G - ∇(1/4πR)` on triangle pairs sharing a vertex or an edge. |
-| `singular_quad_points` | `8` | Gauss points per direction of the outer rule on those pairs, graded toward the shared edge or vertex. |
+| `quad_order` | `3` | Product rule for disjoint triangles with separated bounding spheres. |
+| `near_quad_order` | `7` | Inner rule for the bounded remainder on edge neighbors, vertex neighbors and disjoint triangles with intersecting bounding spheres. |
+| `singular_quad_points` | `8` | Gauss points per direction of the outer rule, graded toward the shared edge, shared vertex or edges of each clipped polygon. |
 
 ### `assemble_Z_cfie(mesh, rwg, k; alpha=0.5, eta0=376.730313668, kwargs...)`
 

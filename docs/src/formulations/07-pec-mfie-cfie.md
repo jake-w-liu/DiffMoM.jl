@@ -62,7 +62,8 @@ The Gram term $\langle\mathbf f_m,\mathbf f_n\rangle$ is integrated exactly by t
    \qquad S(\mathbf r) = \int_{t_n}\frac{dS'}{R},
    ```
    and $\nabla S$ is evaluated in closed form (`grad_analytical_integral_1overR`; Graglia 1993, Wilton et al. 1984). The bounded remainder $\nabla G_s$ uses the `near_quad_order` triangle rule. After this exact inner integration the outer integrand on $t_m$ is still logarithmically singular on the shared edge or vertex, so an ungraded outer rule converges only at first order. The outer integral therefore uses a tensor Gauss-Legendre rule with `singular_quad_points` points per direction, graded toward the shared edge or vertex by $y = u^4$ (and symmetrically toward the two edge endpoints), which turns $\log y\,dy$ into $16\,u^3\log u\,du$.
-3. **Other pairs.** Product Gauss quadrature with `quad_order` points per triangle, as for the EFIE.
+3. **Close disjoint triangles.** A pair with no common vertex uses the same inner extraction when its bounding spheres intersect. Each sphere is centered at the triangle centroid and reaches the farthest vertex. The three source edge lines extend along the source normal to form planes that cut the test triangle into convex polygons. The outer rule divides each polygon into triangles about its vertex mean and grades the quadrature toward its edges. This resolves the magnetic half-jump over the overlapping footprint as a parallel gap closes.
+4. **Separated bounding spheres.** Disjoint triangles with separated spheres use product Gauss quadrature with `quad_order` points per triangle.
 
 Each touching-pair block is checked in the test suite against an independent reference that integrates the full kernel with polar coordinates about the closest source point (sinh-mapped radius) and a geometrically graded outer rule.
 

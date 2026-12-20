@@ -38,7 +38,9 @@
 #     triangle rule. The outer integrand is then logarithmically singular on
 #     the shared edge or vertex, so the outer integral uses a tensor
 #     Gauss-Legendre rule graded toward it (`_mfie_graded_rules`).
-#   * other pairs: product quadrature with the `quad_order` rule.
+#   * disjoint panels with overlapping centroid spheres: use the same
+#     inner extraction and split the outer rule at projected source edges.
+#   * remaining pairs: product quadrature with the `quad_order` rule.
 
 export assemble_Z_mfie, assemble_Z_cfie, assemble_Z_pec
 
@@ -62,6 +64,7 @@ struct MFIEApplyCache
     tri_sides::Matrix{Int}             # (3, Nt) side of that basis (1 or 2)
     normals::Vector{Vec3}              # outward unit normals
     centroids::Vector{Vec3}
+    radii::Vector{Float64}
     areas::Vector{Float64}
     vertices::Vector{NTuple{3,Vec3}}
     wq::Vector{Float64}                # rule for pairs without a common vertex
@@ -260,14 +263,16 @@ function _closed_surface_outward_normals(mesh::TriMesh, rwg::RWGData)
 end
 
 function _mfie_cache_fixed_payload_bytes(N::Int, Nt::Int, Nq::Int,
-                                         Nq_hi::Int, Nq_gram::Int)
+                                         Nq_hi::Int, Nq_gram::Int,
+                                         singular_quad_points::Int=0)
     per_triangle = BigInt(Nq + Nq_hi + Nq_gram) * sizeof(Vec3) +
                    3 * (sizeof(Vector{Vec3}) + _EFIE_EMPTY_VECTOR_BYTES) +
-                   2 * sizeof(Vec3) + sizeof(Float64) +
+                   2 * sizeof(Vec3) + 2 * sizeof(Float64) +
                    sizeof(NTuple{3,Vec3}) + 6 * sizeof(Int)
     per_basis = BigInt(2) * (sizeof(Int) + sizeof(Float64) + sizeof(Vec3))
     total = BigInt(Nt) * per_triangle + BigInt(N) * per_basis +
             BigInt(Nq + Nq_hi + Nq_gram) * sizeof(Float64)
+    total += 2 * big(singular_quad_points)^2 * sizeof(NTuple{3,Float64})
     total <= typemax(Int) ||
         throw(ArgumentError("MFIE cache fixed-payload estimate overflows Int"))
     return Int(total)
@@ -321,22 +326,25 @@ function _build_mfie_cache(mesh::TriMesh, rwg::RWGData, k;
                            max_cache_bytes::Integer=
                                _default_max_dense_payload_bytes())
     kc = _validated_mfie_wavenumber(k)
-    tri_bases, tri_sides = _closed_surface_triangle_bases(mesh, rwg)
+    _validate_mesh_rwg_pair(mesh, rwg)
+    singular_quad_points >= 1 ||
+        throw(ArgumentError("singular_quad_points must be positive, got $singular_quad_points"))
     xi, wq = tri_quad_rule(quad_order)
     xi_hi, wq_hi = tri_quad_rule(near_quad_order)
     xi_gram, wq_gram = tri_quad_rule(_MFIE_GRAM_QUAD_ORDER)
-    edge_rule, vertex_rule = _mfie_graded_rules(
-        singular_quad_points, singular_grading)
     N = rwg.nedges
     Nt = ntriangles(mesh)
     fixed_payload = _mfie_cache_fixed_payload_bytes(
-        N, Nt, length(wq), length(wq_hi), length(wq_gram)) +
-        2 * length(edge_rule) * sizeof(NTuple{3,Float64})
+        N, Nt, length(wq), length(wq_hi), length(wq_gram), singular_quad_points)
     _enforce_payload_limit(
         fixed_payload, max_cache_bytes, "MFIE cache", "max_cache_bytes")
+    tri_bases, tri_sides = _closed_surface_triangle_bases(mesh, rwg)
+    edge_rule, vertex_rule = _mfie_graded_rules(
+        singular_quad_points, singular_grading)
     normals = _closed_surface_outward_normals(mesh, rwg)
 
     centroids = Vector{Vec3}(undef, Nt)
+    radii = Vector{Float64}(undef, Nt)
     areas = Vector{Float64}(undef, Nt)
     vertices = Vector{NTuple{3,Vec3}}(undef, Nt)
     pts = Vector{Vector{Vec3}}(undef, Nt)
@@ -347,6 +355,7 @@ function _build_mfie_cache(mesh::TriMesh, rwg::RWGData, k;
                        _mesh_vertex(mesh, mesh.tri[2, t]),
                        _mesh_vertex(mesh, mesh.tri[3, t]))
         centroids[t] = triangle_center(mesh, t)
+        radii[t] = _panel_radius(vertices[t], centroids[t])
         areas[t] = triangle_area(mesh, t)
         isfinite(areas[t]) && areas[t] > 0 ||
             throw(ArgumentError("triangle $t has zero or non-finite area"))
@@ -374,7 +383,7 @@ function _build_mfie_cache(mesh::TriMesh, rwg::RWGData, k;
     end
 
     return MFIEApplyCache(mesh, rwg, kc, tri_ids, half_scale, half_vertex,
-                          tri_bases, tri_sides, normals, centroids, areas,
+                          tri_bases, tri_sides, normals, centroids, radii, areas,
                           vertices, wq, pts, wq_hi, pts_hi, wq_gram, pts_gram,
                           edge_rule, vertex_rule)
 end
@@ -444,12 +453,35 @@ end
     return block
 end
 
+function _mfie_close_block(cache, tm, tn)
+    a, b = cache.vertices[tm], cache.vertices[tn]
+    init = zero(SMatrix{3,3,ComplexF64,9})
+    # A shared coordinate plane certifies exact coplanarity. Both ∇G and
+    # the source half-RWG are tangent there, so n × (∇G × f) vanishes.
+    for d in 1:3
+        if a[1][d] == a[2][d] == a[3][d] == b[1][d] == b[2][d] == b[3][d]
+            return init
+        end
+    end
+    normal = triangle_normal(cache.mesh, tn)
+    return _sum_close_panels(init, a, b, normal) do p, q, center, jac
+        block = zero(MMatrix{3,3,ComplexF64})
+        @inbounds for (x, y, w) in cache.edge_rule
+            e = p + x * (q - p)
+            r = e + y * (center - e)
+            _mfie_accumulate_point!(block, cache, tm, tn, r, w * jac, true)
+        end
+        return SMatrix(block)
+    end
+end
+
 """
 Local 3×3 block of `<f_m, n̂ × ∫_{t_n} ∇G × f_n dS'>` restricted to the test
 triangle `tm` for the three RWG half-functions on `tm` (rows) and on `tn`
 (columns), `tm != tn`. Pairs sharing a vertex or an edge use the analytical
-inner integral of `∇(1/R)` and the graded outer rules; other pairs use the
-product rule.
+inner integral of `∇(1/R)` and the graded outer rules. Disjoint pairs with
+overlapping centroid spheres use a graded polygon rule. Remaining pairs use
+the product rule.
 """
 function _mfie_pair_block(cache::MFIEApplyCache, tm::Int, tn::Int)
     tri = cache.mesh.tri
@@ -466,6 +498,10 @@ function _mfie_pair_block(cache::MFIEApplyCache, tm::Int, tn::Int)
         throw(ArgumentError("triangles $tm and $tn coincide"))
     twice_area = 2 * cache.areas[tm]
     vertices = cache.vertices[tm]
+    if shared == 0 && _panel_bounds_overlap(
+            cache.centroids[tm], cache.radii[tm], cache.centroids[tn], cache.radii[tn])
+        return _mfie_close_block(cache, tm, tn)
+    end
     block = zero(MMatrix{3,3,ComplexF64})
     if shared == 0
         points = cache.pts[tm]
@@ -686,7 +722,9 @@ sharing a vertex or an edge integrate `∇(1/R)` over the source triangle in
 closed form, the bounded remainder with the `near_quad_order` triangle rule,
 and the logarithmically singular outer integrand with a tensor Gauss-Legendre
 rule of `singular_quad_points` points per direction graded toward the shared
-edge or vertex. Other pairs use the `quad_order` product rule. The mesh must
+edge or vertex. Disjoint triangles with overlapping centroid spheres use
+the same inner extraction and a graded outer rule split at projected source
+edges. Remaining pairs use the `quad_order` product rule. The mesh must
 be a closed, orientable surface (every triangle edge shared by two
 triangles); each connected component is treated as the boundary of a solid
 conductor, and its outward normal is taken from the sign of its enclosed

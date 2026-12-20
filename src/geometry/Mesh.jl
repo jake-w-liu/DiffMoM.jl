@@ -250,7 +250,9 @@ function Base.eof(reader::_BoundedMeshTextIO)
 end
 
 function Base.readline(reader::_BoundedMeshTextIO; keep::Bool=false)
-    line = UInt8[]
+    # Most records fit in one refill. Copy those bytes straight to a
+    # String and allocate a joining buffer only for split records.
+    line = nothing
     while true
         if reader.buffer_position > reader.buffer_length
             _refill_mesh_text_buffer!(reader) || break
@@ -265,6 +267,7 @@ function Base.readline(reader::_BoundedMeshTextIO; keep::Bool=false)
         segment_end = iszero(newline) ? reader.buffer_length : newline - 1
         segment_length = max(0, segment_end - reader.buffer_position + 1)
         if iszero(newline)
+            isnothing(line) && (line = UInt8[])
             resulting_length = try
                 Base.Checked.checked_add(length(line), segment_length)
             catch err
@@ -296,6 +299,17 @@ function Base.readline(reader::_BoundedMeshTextIO; keep::Bool=false)
 
         trailing_cr_in_segment = segment_length > 0 &&
             reader.buffer[segment_end] == UInt8('\r')
+        if isnothing(line)
+            segment_length - Int(trailing_cr_in_segment) <= reader.line_limit ||
+                throw(ArgumentError(
+                    "Mesh input $(reader.path) line $(reader.line_number) " *
+                    "exceeds max_line_bytes=$(reader.line_limit) while parsing"))
+            start = reader.buffer_position
+            stop = keep ? newline : segment_end - Int(trailing_cr_in_segment)
+            reader.buffer_position = newline + 1
+            reader.line_number = Base.Checked.checked_add(reader.line_number, 1)
+            return String(@view reader.buffer[start:stop])
+        end
         trailing_cr_in_line = segment_length == 0 && !isempty(line) &&
             line[end] == UInt8('\r')
         # `max_line_bytes` bounds parsed line content, independent of whether
@@ -337,6 +351,7 @@ function Base.readline(reader::_BoundedMeshTextIO; keep::Bool=false)
             return String(line)
         end
     end
+    isnothing(line) && return ""
     length(line) <= reader.line_limit ||
         throw(ArgumentError(
             "Mesh input $(reader.path) line $(reader.line_number) " *

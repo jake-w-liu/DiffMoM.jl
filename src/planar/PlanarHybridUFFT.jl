@@ -284,7 +284,7 @@ function solve_planar_hybrid_ufft(prob::PlanarHybridProblem,freq::Number;
         count=stats.niter;rhsnorm=sqrt(sum(abs2(rhs[b]/weights[b]) for b in 1:n));relative=Inf
         for refinement in 0:3
             mul!(residual,A,x);residual.-=rhs
-            relative=sqrt(sum(abs2(residual[b]/weights[b]) for b in 1:n))/rhsnorm
+            relative=_planar_projection_voltage_residual(residual,weights,rhsnorm)
             relative<=rtol && break
             (refinement==3 || count>=total_limit || !isfinite(relative)) && break
             residual.*=-1

@@ -841,7 +841,8 @@ function _fill_dense_block_batched!(
     end
 
     for tm in row_tris, tn in col_tris
-        (tm == tn || _is_adjacent(cache, tm, tn)) && continue
+        (tm == tn || _is_adjacent(cache, tm, tn) ||
+         _near_disjoint_panels(cache, tm, tn)) && continue
         length(green_cache) >= max_cached_greens && break
         _get_greens(tm, tn)
     end
@@ -849,56 +850,8 @@ function _fill_dense_block_batched!(
     # 3. Fill block entries using cached Green's values
     @inbounds for jj in 1:nc
         for ii in 1:mr
-            m_idx = row_indices[ii]
-            n_idx = col_indices[jj]
-            if !cache.rwg.has_periodic_bloch && m_idx > n_idx
-                m_idx, n_idx = n_idx, m_idx
-            end
-            val = zero(ComplexF64)
-
-            for itm in 1:2
-                tm = cache.tri_ids[itm, m_idx]
-                Am = cache.areas[tm]
-                dvm = cache.div_vals[itm, m_idx]
-                fm_vals = _rwg_vals(cache, m_idx, itm)
-
-                for itn in 1:2
-                    tn = cache.tri_ids[itn, n_idx]
-                    An = cache.areas[tn]
-                    dvn = cache.div_vals[itn, n_idx]
-                    fn_vals = _rwg_vals(cache, n_idx, itn)
-
-                    if tm == tn
-                        val += self_cell_contribution(
-                            cache.mesh, cache.rwg, m_idx, n_idx, tm,
-                            cache.quad_pts[tm], fm_vals, fn_vals,
-                            dvm, dvn, Am, cache.wq, cache.k,
-                            cache.wq_hi, cache.quad_pts_hi[tm])
-                    elseif _is_adjacent(cache, tm, tn)
-                        val += adjacent_cell_contribution(
-                            cache.mesh, cache.rwg, m_idx, n_idx, tm, tn,
-                            cache.quad_pts[tm], cache.quad_pts[tn],
-                            fm_vals, fn_vals,
-                            dvm, dvn, Am, An,
-                            cache.wq, cache.k,
-                            cache.wq_hi, cache.quad_pts_hi[tm], cache.quad_pts_hi[tn])
-                    else
-                        G_mat = _get_greens(tm, tn)
-                        for qm in 1:Nq
-                            fm = fm_vals[qm]
-                            for qn in 1:Nq
-                                G = G_mat[qm, qn]
-                                vec_part = dot(fm, fn_vals[qn]) * G
-                                scl_part = conj(dvm) * dvn * G / (cache.k^2)
-                                weight = cache.wq[qm] * cache.wq[qn] * (2 * Am) * (2 * An)
-                                val += (vec_part - scl_part) * weight
-                            end
-                        end
-                    end
-                end
-            end
-            data[ii, jj] = _finalize_efie_entry(
-                cache, val, m_idx, n_idx)
+            data[ii, jj] = _efie_entry(
+                cache, row_indices[ii], col_indices[jj], _get_greens)
         end
     end
 end

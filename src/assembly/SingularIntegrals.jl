@@ -148,16 +148,37 @@ end
     end
 end
 
+# Integral of 1/R along an oriented edge. For negative s, R+s loses
+# its leading bits close to the edge line. Reverse two negative endpoints
+# together or rationalize the negative endpoint using R²-s² = d²+h².
+@inline function _static_edge_log(s0, s1, r0, r1, d, h, rho2)
+    if s0 < 0 && s1 > 0
+        left, right = r0 - s0, r1 + s1
+        if rho2 >= floatmin(typeof(rho2))
+            ratio = (left * right) / rho2
+            isfinite(ratio) && ratio > 0 && return log(ratio)
+        end
+        rho = hypot(d, h)
+        iszero(rho) && return zero(rho)  # retain the on-edge convention
+        return log(left) + log(right) - 2log(rho)
+    end
+    num, den = s1 <= 0 ? (r0 - s0, r1 - s1) : (r1 + s1, r0 + s0)
+    den > 0 && num > 0 || return zero(den)
+    ratio = num / den
+    return isfinite(ratio) ? log(ratio) : log(num) - log(den)
+end
+
 function _analytical_integral_1overR_unchecked(
     P::SVector{3,T},
     V1::SVector{3,T},
     V2::SVector{3,T},
     V3::SVector{3,T},
-) where {T<:AbstractFloat}
+    ::Val{moment} = Val(false),
+) where {T<:AbstractFloat,moment}
     n_T = cross(V2 - V1, V3 - V1)
     n_norm = norm(n_T)
     if iszero(n_norm)
-        return 0.0
+        return moment ? (zero(T), zero(P), zero(P)) : zero(T)
     end
     n_T = n_T / n_norm
 
@@ -169,6 +190,7 @@ function _analytical_integral_1overR_unchecked(
     edges = ((V1, V2), (V2, V3), (V3, V1))
     log_sum = zero(T)
     atan_sum = zero(T)
+    first_moment = zero(P)
 
     for (A, B) in edges
         edge_vec = B - A
@@ -188,11 +210,14 @@ function _analytical_integral_1overR_unchecked(
         R0_sq = d_i^2 + h^2
 
         # Log term: d_i * log[(s⁺ + R⁺)/(s⁻ + R⁻)]
-        if !iszero(d_i)
-            denom = s_minus + R_minus
-            numer = s_plus + R_plus
-            if denom > 0.0 && numer > 0.0
-                log_sum += d_i * log(numer / denom)
+        if moment || !iszero(d_i)
+            edge_log = _static_edge_log(
+                s_minus, s_plus, R_minus, R_plus, d_i, h, R0_sq)
+            log_sum += d_i * edge_log
+            if moment
+                # ∫(r′ - ξ)/R dS′ = ∮ R n_edge dl by the planar divergence theorem.
+                line = (s_plus * R_plus - s_minus * R_minus + R0_sq * edge_log) / 2
+                first_moment += line * nhat
             end
         end
 
@@ -204,7 +229,8 @@ function _analytical_integral_1overR_unchecked(
         end
     end
 
-    return log_sum - abs_h * atan_sum
+    value = log_sum - abs_h * atan_sum
+    return moment ? (value, first_moment, h * n_T) : value
 end
 
 """
@@ -308,11 +334,8 @@ function _grad_analytical_integral_1overR_unchecked(
         R0_sq = d_i^2 + h^2
 
         # In-plane part: û_i log[(R⁺ + s⁺)/(R⁻ + s⁻)]
-        denom = s_minus + R_minus
-        numer = s_plus + R_plus
-        if denom > 0.0 && numer > 0.0
-            tang = tang + nhat * log(numer / denom)
-        end
+        tang += nhat * _static_edge_log(
+            s_minus, s_plus, R_minus, R_plus, d_i, h, R0_sq)
 
         # Normal part: arctan terms (vanish for P in-plane, where h = 0)
         if !iszero(abs_h) && !iszero(d_i)
@@ -543,4 +566,89 @@ function adjacent_cell_contribution(
     end
 
     return val_smooth + val_singular
+end
+
+# An enclosing sphere per panel gives a conservative, rotation-invariant
+# rejection test. The pair loop uses a squared distance, with no square roots.
+@inline function _panel_radius(vertices, center)
+    return max(norm(vertices[1] - center), norm(vertices[2] - center),
+               norm(vertices[3] - center))
+end
+
+@inline function _panel_bounds_overlap(c1, r1, c2, r2)
+    d = c1 - c2
+    return dot(d, d) <= (r1 + r2)^2
+end
+
+# Integrate a convex polygon as a fan about its vertex mean.
+@inline function _sum_close_polygon(f, total, polygon, count)
+    count < 3 && return total
+    origin = @inbounds polygon[1]
+    offset = zero(Vec3)
+    @inbounds for i in 2:count
+        offset += polygon[i] - origin
+    end
+    center = origin + offset / count
+    p = @inbounds polygon[count]
+    @inbounds for i in 1:count
+        q = polygon[i]
+        jac = norm(cross(q - p, center - p))
+        jac > 0 && (total += f(p, q, center, jac))
+        p = q
+    end
+    return total
+end
+
+# The normal field approaches a half-jump over a parallel source triangle.
+# Split the test panel along the three projected source edges before outer
+# quadrature. Each cut leaves a convex remainder and at most one outside piece.
+function _sum_close_panels(f::F, total, a, b, normal) where {F}
+    # At most six vertices in exact arithmetic. Even with roundoff,
+    # a cut adds at most min(n_positive,n_negative) vertices on either
+    # side, so 3 → 4 → 6 → 9 slots cover all three cuts.
+    polygon = MVector{9,Vec3}(undef)
+    inside = MVector{9,Vec3}(undef)
+    outside = MVector{9,Vec3}(undef)
+    for i in 1:3
+        polygon[i] = a[i]
+    end
+    count = 3
+    for j in 1:3
+        x = b[j]
+        inward = cross(normal, b[mod1(j + 1, 3)] - x)
+        tol = 32eps(Float64) * norm(inward) * _panel_radius(a, x)
+        p = @inbounds polygon[count]
+        dp = dot(p - x, inward)
+        ni = no = 0
+        nonzero = false
+        @inbounds for i in 1:count
+            q = polygon[i]
+            dq = dot(q - x, inward)
+            nonzero |= abs(dq) > tol
+            if (dp < -tol && dq > tol) || (dq < -tol && dp > tol)
+                cut = p + (dp / (dp - dq)) * (q - p)
+                ni += 1
+                no += 1
+                inside[ni] = cut
+                outside[no] = cut
+            end
+            if dq >= -tol
+                ni += 1
+                inside[ni] = q
+            end
+            if dq <= tol
+                no += 1
+                outside[no] = q
+            end
+            p, dp = q, dq
+        end
+        nonzero || continue
+        total = _sum_close_polygon(f, total, outside, no)
+        ni < 3 && return total
+        @inbounds for i in 1:ni
+            polygon[i] = inside[i]
+        end
+        count = ni
+    end
+    return _sum_close_polygon(f, total, polygon, count)
 end

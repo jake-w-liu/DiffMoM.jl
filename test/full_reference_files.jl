@@ -265,6 +265,7 @@ const FULL_REFERENCE_AFTER_CORE = [
     "test_conditioning_collection_budget.jl",
     "test_mlfma_preconditioner_collection.jl",
     "test_dda_wide_scratch_resources.jl",
+    "test_residual_workspace.jl",
     "test_planar_retained_wide_budget.jl",
     "test_projected_power_numeric_domains.jl",
     "test_planar_rational_fit_preflight.jl",
@@ -298,4 +299,10 @@ const FULL_REFERENCE_AFTER_CORE = [
     "test_farfield_q_scaled_product.jl",
     "test_focused_optimization.jl",
     "test_focused_native_io.jl",
+    "test_pec_mfie_cfie.jl",
+    "test_close_disjoint.jl",
+    "test_planar_voltage_residual_range.jl",
+    "test_planar_csv_identity.jl",
+    "test_planar_dxf_units.jl",
+    "test_mesh_reader_storage.jl",
 ]

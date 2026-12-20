@@ -238,7 +238,7 @@ function _efie_cache_fixed_payload_bytes(
         ::Type{TVec}) where {Tcoef,TVec}
     triangle_payload = BigInt(Nt) * (
         sizeof(Vector{Vec3}) + _EFIE_EMPTY_VECTOR_BYTES + Nq * sizeof(Vec3) +
-        sizeof(Float64) +
+        sizeof(Float64) + sizeof(Tuple{Vec3,Float64}) +
         sizeof(Vector{Vec3}) + _EFIE_EMPTY_VECTOR_BYTES +
         Nq_hi * sizeof(Vec3))
     basis_payload = BigInt(N) * (
@@ -267,6 +267,7 @@ struct EFIEApplyCache{TK, Tω, TD, TV}
     Nq::Int
     quad_pts::Vector{Vector{Vec3}}
     areas::Vector{Float64}
+    bounds::Vector{Tuple{Vec3,Float64}}
     tri_ids::Matrix{Int}                 # (2, N)
     div_vals::Matrix{TD}                 # (2, N)
     rwg_vals::Vector{NTuple{2,Vector{TV}}}
@@ -358,9 +359,13 @@ function _build_efie_cache(
     # Precompute quadrature points and areas for all triangles
     quad_pts = Vector{Vector{Vec3}}(undef, Nt)
     areas = Vector{Float64}(undef, Nt)
+    bounds = Vector{Tuple{Vec3,Float64}}(undef, Nt)
     for t in 1:Nt
         quad_pts[t] = tri_quad_points(mesh, t, xi)
         areas[t] = triangle_area(mesh, t)
+        vertices = ntuple(i -> _mesh_vertex(mesh, mesh.tri[i, t]), 3)
+        center = triangle_center(mesh, t)
+        bounds[t] = (center, _panel_radius(vertices, center))
     end
 
     # High-order quadrature for inner integration of self/adjacent cells
@@ -391,7 +396,7 @@ function _build_efie_cache(
         rwg_vals_hi[n] = (vals_p_hi, vals_m_hi)
     end
 
-    return EFIEApplyCache(mesh, rwg, kw, inv_k2, omega_mu0, wq, Nq, quad_pts, areas,
+    return EFIEApplyCache(mesh, rwg, kw, inv_k2, omega_mu0, wq, Nq, quad_pts, areas, bounds,
                           tri_ids, div_vals, rwg_vals,
                           adjacent, wq_hi, quad_pts_hi, rwg_vals_hi)
 end
@@ -411,6 +416,7 @@ function _efie_cache_with_prefactors(
         cache.Nq,
         cache.quad_pts,
         cache.areas,
+        cache.bounds,
         cache.tri_ids,
         cache.div_vals,
         cache.rwg_vals,
@@ -425,6 +431,18 @@ end
     return _has_triangle_neighbor(cache.adjacent, t1, t2)
 end
 
+@inline function _near_disjoint_panels(cache::EFIEApplyCache, tm::Int, tn::Int)
+    a, ra = cache.bounds[tm]
+    b, rb = cache.bounds[tn]
+    _panel_bounds_overlap(a, ra, b, rb) || return false
+    # Preserve the established treatment of vertex and edge neighbors.
+    tri = cache.mesh.tri
+    @inbounds for i in 1:3, j in 1:3
+        tri[i, tm] == tri[j, tn] && return false
+    end
+    return true
+end
+
 @inline function _finalize_efie_entry(
         cache::EFIEApplyCache, value, m::Int, n::Int)
     entry = -1im * cache.omega_mu0 * value
@@ -435,12 +453,14 @@ end
     return entry
 end
 
-@inline function _efie_entry(cache::EFIEApplyCache, m::Int, n::Int)
+# Dense, matrix-free, ACA and near-field preconditioner entries share the
+# same quadrature. Batched paths supply a Green matrix for regular pairs.
+@inline function _efie_entry(cache::EFIEApplyCache, m::Int, n::Int, lookup::F=nothing) where {F}
     # For non-Bloch RWG, normalize to canonical order (m ≤ n) so that
     # _efie_entry(c, i, j) == _efie_entry(c, j, i) bitwise.
     # This keeps dense assembly (symmetry exploit) and on-the-fly getindex consistent.
     if !cache.rwg.has_periodic_bloch && m > n
-        return _efie_entry(cache, n, m)
+        return _efie_entry(cache, n, m, lookup)
     end
     CT = ComplexF64
     val = zero(CT)
@@ -483,8 +503,11 @@ end
                     cache.wq, cache.k, inv_k2,
                     cache.wq_hi, cache.quad_pts_hi[tm], cache.quad_pts_hi[tn],
                 )
+            elseif _near_disjoint_panels(cache, tm, tn)
+                val += _close_disjoint_cell(cache, tm, tn, fm_vals_hi, fn_vals_hi, dvm, dvn)
             else
-                # Non-adjacent: standard product quadrature
+                # Standard product quadrature
+                greens = isnothing(lookup) ? nothing : lookup(tm, tn)
                 dvmn_inv_k2 = conj(dvm) * dvn * inv_k2
                 for qm in 1:cache.Nq
                     rm = cache.quad_pts[tm][qm]
@@ -494,7 +517,8 @@ end
                         rn = cache.quad_pts[tn][qn]
                         fn = fn_vals[qn]
 
-                        G = _greens_unchecked(rm, rn, cache.k)
+                        G = isnothing(greens) ? _greens_unchecked(rm, rn, cache.k) :
+                            greens[qm, qn]
 
                         vec_part = dot(fm, fn) * G
                         scl_part = dvmn_inv_k2 * G
@@ -692,7 +716,9 @@ end
                     max_cache_bytes=Sys.free_memory(),
                     max_adjacency_pairs=20_000_000)
 
-Assemble the dense EFIE matrix `Z_efie ∈ C^{N×N}`.
+Assemble the dense EFIE matrix `Z_efie ∈ C^{N×N}`. For disjoint triangles
+with overlapping centroid spheres the static source integral uses the
+closed-form scalar and first moments of `1/R`.
 `k` is the wavenumber (can be complex for complex-step).
 """
 function assemble_Z_efie(mesh::TriMesh, rwg::RWGData, k;
@@ -1137,3 +1163,40 @@ end
 Return matrix-free adjoint operator `Aᴴ` for Krylov adjoint solves.
 """
 matrixfree_efie_adjoint_operator(A::MatrixFreeEFIEOperator) = adjoint(A)
+
+# Reuse the reference nodes of the high rules in EFIEApplyCache.
+const _EFIE_CLOSE_NODES = map(order -> first(tri_quad_rule(order)), (7, 28, 112))
+
+# Extract the entire affine static source, using product quadrature only
+# for the bounded remainder. Matching nodes on nearby panels can otherwise
+# make the sampled vector and scalar potentials diverge as the gap closes.
+function _close_disjoint_cell(c::EFIEApplyCache, tm, tn, fm_hi, fn_hi, div_m, div_n)
+    a = ntuple(i -> _mesh_vertex(c.mesh, c.mesh.tri[i, tm]), 3)
+    b = ntuple(i -> _mesh_vertex(c.mesh, c.mesh.tri[i, tn]), 3)
+    w = c.wq_hi
+    nodes = _EFIE_CLOSE_NODES[length(w) == 7 ? 1 : length(w) == 28 ? 2 : 3]
+    src = c.quad_pts_hi[tn]
+    base = c.quad_pts_hi[tm][1]
+    divprod = conj(div_m) * div_n * c.inv_k2
+    init = zero(complex(c.k))
+    normal = triangle_normal(c.mesh, tn)
+    return _sum_close_panels(init, a, b, normal) do p, q, center, jac
+        result = init
+        @inbounds for i in eachindex(w)
+            u, v = nodes[i]
+            r = p + u * (q - p) + v * (center - p)
+            f = fm_hi[1] + (div_m / 2) * (r - base)
+            S, moment, height = _analytical_integral_1overR_unchecked(
+                zero(Vec3), b[1] - r, b[2] - r, b[3] - r, Val(true))
+            projected = fn_hi[1] + (div_n / 2) * ((r - src[1]) - height)
+            vector = S * projected + (div_n / 2) * moment
+            inner = (dot(f, vector) - divprod * S) / (4π)
+            for j in eachindex(w)
+                g = _greens_smooth_unchecked(r, src[j], c.k)
+                inner += (dot(f, fn_hi[j]) - divprod) * g * (2 * c.areas[tn] * w[j])
+            end
+            result += inner * (w[i] * jac)
+        end
+        return result
+    end
+end

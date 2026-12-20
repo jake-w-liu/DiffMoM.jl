@@ -42,10 +42,7 @@ struct PlanarNetworkData{T<:Number}
         names = port_names === nothing ? ["p$i" for i in 1:n] : String.(port_names)
         length(names)==n && length(unique(names))==n && all(!isempty,names) ||
             throw(ArgumentError("network port names must be nonempty, unique and match ports"))
-        bytes = _checked_payload_sum("network databank",
-            _checked_array_payload_bytes(ComplexF64,length(freqs),n,n),
-            _checked_array_payload_bytes(Float64,length(freqs)),
-            _checked_array_payload_bytes(ComplexF64,3length(freqs)+3,n))
+        bytes = _network_databank_bytes(n,length(freqs))
         _enforce_payload_limit(bytes,max_bytes,"network databank","max_bytes")
         stored_freqs=Float64.(freqs);stored_series=[Matrix{ComplexF64}(s) for s in series]
         _network_series_validate(stored_freqs,stored_series)
@@ -79,9 +76,17 @@ function _network_series_validate(freqs,series)
     return n
 end
 
-"""Change Kurokawa power-wave references without converting through
-Y or Z. Exact opens, shorts and thrus retain finite S matrices."""
-function planar_renormalize_s(S::AbstractMatrix,old_z0,new_z0)
+_network_databank_bytes(n,m)=_checked_payload_sum("network databank",
+    _checked_array_payload_bytes(ComplexF64,m,n,n),_checked_array_payload_bytes(Float64,m),
+    _checked_array_payload_bytes(ComplexF64,3m+3,n))
+
+"""Change Kurokawa power-wave references without converting through Y or Z.
+Exact opens, shorts and thrus retain finite S matrices. A singular change
+of basis for an active network raises an `ArgumentError`."""
+planar_renormalize_s(S::AbstractMatrix,old_z0,new_z0)=
+    _network_renormalize_s(S,old_z0,new_z0,nothing)
+
+function _network_renormalize_s(S,old_z0,new_z0,max_bytes)
     n = size(S,1)
     n>0 && size(S,2)==n && all(isfinite,S) || throw(ArgumentError(
         "renormalization requires a finite nonempty square S matrix"))
@@ -89,54 +94,296 @@ function planar_renormalize_s(S::AbstractMatrix,old_z0,new_z0)
     matrix=eltype(S)===ComplexF64 ? S : Matrix{ComplexF64}(S)
     all(isfinite,matrix) || throw(ArgumentError("S must remain finite in ComplexF64"))
     old==new && return copy(matrix)
-    a=Vector{ComplexF64}(undef,n);b=similar(a);c=similar(a);d=similar(a)
+    result=_wave_convert(matrix,old,new)
+    return isnothing(result) ? _wave_recover(matrix,old,new,max_bytes) : result
+end
+
+function _wave_convert(S,old,new)
+    n=size(S,1)
+    A=Matrix{ComplexF64}(undef,n,n); B=similar(A)
+    scale=0.; margin=Inf
     for p in 1:n
         left,right=sqrt(real(old[p])),sqrt(real(new[p]))
         u=(.5left)/right+(.5right)/left
-        w=(.5left)/right-(.5right)/left
-        # The unnormalized impedance product, sum and reactance difference
-        # can overflow even when every wave-transform coefficient is finite.
-        # Root ratios retain the real terms; binary exponents retain the
-        # difference divided by 2*left*right without that product.
+        # Subtract before taking roots to retain adjacent real references.
+        w=((real(old[p])-real(new[p]))/max(left,right))/(2min(left,right))
+        # Scale a potentially overflowing reactance difference by powers of two.
         difference=imag(new[p])-imag(old[p])
         if isfinite(difference)
             mantissa,exponent=frexp(difference)
         else
-            scale=max(abs(imag(old[p])),abs(imag(new[p])))
-            mantissa,exponent=frexp(scale)
-            mantissa*=imag(new[p])/scale-imag(old[p])/scale
+            peak=max(abs(imag(old[p])),abs(imag(new[p])))
+            mantissa,exponent=frexp(peak)
+            mantissa*=imag(new[p])/peak-imag(old[p])/peak
         end
         lm,le=frexp(left);rm,re=frexp(right)
         v=ldexp(mantissa/(2lm*rm),exponent-le-re)
-        a[p]=complex(u,v);b[p]=complex(w,-v)
-        c[p]=complex(w,v);d[p]=complex(u,-v)
-        all(isfinite,(a[p],b[p],c[p],d[p])) || throw(ArgumentError(
-            "wave-reference coefficients exceed finite Float64 range"))
+        a=complex(u,v); b=complex(w,-v)
+        c=complex(w,v); d=complex(u,-v)
+        radius=0.
+        for j in 1:n
+            A[p,j]=b*S[p,j]
+            B[p,j]=d*S[p,j]
+            radius+=abs(real(A[p,j]))+abs(imag(A[p,j]))
+        end
+        A[p,p]+=a; B[p,p]+=c
+        margin=min(margin,max(u,abs(v))-radius)
+        scale=max(scale,u+abs(v)+radius)
+        if S[p,p]!=1 && abs2(1-S[p,p])<eps(Float64)
+            return nothing
+        end
     end
-    result=(Diagonal(c)+Diagonal(d)*matrix)/(Diagonal(a)+Diagonal(b)*matrix)
-    all(isfinite,result) || throw(ArgumentError("singular wave-reference conversion"))
-    return Matrix{ComplexF64}(result)
+    isfinite(scale) && all(isfinite,B) || return nothing
+    f=lu!(A;check=false)
+    issuccess(f) && all(isfinite,A) || return nothing
+    # Strict row dominance bounds the inverse cheaply in ordinary cases.
+    # Otherwise estimate the reciprocal condition relative to the original
+    # terms, before cancellation in a + b*S[p,p]. Retain about 12 digits.
+    tol=1e-4
+    if margin<tol*scale
+        LinearAlgebra.LAPACK.gecon!('I',A,scale)>tol || return nothing
+    end
+    LinearAlgebra.rdiv!(B,f)
+    return all(isfinite,B) ? B : nothing
+end
+
+# For old z=x+iy and new w=r+it, roots h=sqrt(xr), define rows
+# P=x(I+S)+( r+i(t-y))(I-S), Q=x(I+S)+(-r+i(t-y))(I-S).
+# The new scattering matrix is diag(1/h) (Q/P) diag(h). Only the
+# unrounded P determines whether an active network has a true pole.
+function _wave_pair(z,w,s,diagonal)
+    x,y=reim(z); r,t=reim(w)
+    v=x*(diagonal+s); current=diagonal-s
+    return v+complex(r,t-y)*current,v+complex(-r,t-y)*current
+end
+
+# The stored inputs are dyadic. Clear each column's denominators before
+# solving Pᵀ W = Qᵀ. The same column scale cancels in Q / P.
+function _wave_integral(S,old,new)
+    n=size(S,1); T=Complex{Rational{BigInt}}
+    A=Matrix{Complex{BigInt}}(undef,n,2n)
+    row=Vector{T}(undef,2n)
+    scaled(x,d)=numerator(x)*div(d,denominator(x))
+    for j in 1:n
+        d=big(1)
+        for i in 1:n
+            row[i],row[n+i]=_wave_pair(T(old[i]),T(new[i]),T(S[i,j]),i==j)
+        end
+        for a in row
+            d=max(d,denominator(real(a)),denominator(imag(a)))
+        end
+        for i in eachindex(row)
+            A[j,i]=complex(scaled(real(row[i]),d),scaled(imag(row[i]),d))
+        end
+    end
+    return A
+end
+
+# Fraction-free Gauss-Jordan elimination. Each division by the previous
+# pivot is exact. The final pivot is a common denominator for all columns.
+function _wave_bareiss!(A)
+    n=size(A,1); previous=one(eltype(A))
+    for k in 1:n
+        p=k
+        while p<=n && iszero(A[p,k]); p+=1; end
+        p>n && throw(ArgumentError("singular wave-reference conversion"))
+        if p!=k
+            for j in k:2n; A[k,j],A[p,j]=A[p,j],A[k,j]; end
+        end
+        pivot=A[k,k]; conjugate=conj(previous); d=abs2(previous)
+        for j in k+1:2n,i in 1:n
+            i==k && continue
+            a=(pivot*A[i,j]-A[i,k]*A[k,j])*conjugate
+            A[i,j]=complex(div(real(a),d),div(imag(a),d))
+        end
+        previous=pivot
+    end
+    return previous
+end
+
+_wave_narrow(w)=complex(Float64(real(w),RoundNearest),Float64(imag(w),RoundNearest))
+
+function _wave_exact(S,old,new)
+    A=_wave_integral(S,old,new)
+    pivot=_wave_bareiss!(A)
+    n=size(S,1); out=Matrix{ComplexF64}(undef,n,n)
+    setprecision(BigFloat,160) do
+        roots=[sqrt(BigFloat(real(old[i]))*BigFloat(real(new[i]))) for i=1:n]
+        d=BigFloat(abs2(pivot))
+        for j in 1:n,i in 1:n
+            w=A[j,n+i]*conj(pivot)
+            out[i,j]=_wave_narrow(Complex{BigFloat}(w)*(roots[j]/(roots[i]*d)))
+        end
+    end
+    all(isfinite,out) || throw(ArgumentError("wave-reference conversion exceeds finite Float64 range"))
+    return out
+end
+
+# On larger networks, try a bounded-precision inverse before exact
+# elimination. Test its residual against P and allow for rounding in
+# forming P and multiplying by the inverse. A finite LU solve by itself
+# is insufficient: rounding can turn a singular matrix into a full-rank one.
+function _wave_wide(S,old,new)
+    n=size(S,1)
+    setprecision(BigFloat,256) do
+        T=Complex{BigFloat}
+        P=Matrix{T}(undef,n,n); Q=similar(P)
+        roots=Vector{BigFloat}(undef,n)
+        scale=zero(BigFloat)
+        for i in 1:n
+            z,w=T(old[i]),T(new[i])
+            roots[i]=sqrt(real(z)*real(w))
+            m=one(BigFloat)
+            for j in 1:n
+                s=T(S[i,j])
+                P[i,j],Q[i,j]=_wave_pair(z,w,s,i==j)
+                m+=abs(real(s))+abs(imag(s))
+            end
+            scale=max(scale,(real(z)+real(w)+abs(imag(w)-imag(z)))*m)
+        end
+        f=lu(P;check=false)
+        issuccess(f) || return nothing
+        H=ldiv!(f,Matrix{T}(I,n,n))
+        tol=eps(Float64)^2*minimum(roots)/maximum(roots)
+        64n*eps(BigFloat)*scale*opnorm(H,Inf)<tol || return nothing
+        opnorm(P*H-I,Inf)<tol || return nothing
+        W=Q*H
+        out=[_wave_narrow(W[i,j]*(roots[j]/roots[i])) for i in 1:n,j in 1:n]
+        return all(isfinite,out) ? out : nothing
+    end
+end
+
+@noinline function _wave_recover(S,old,new,max_bytes)
+    n=size(S,1)
+    budget=max_bytes===nothing ? _default_max_dense_payload_bytes() : max_bytes
+    function check(payload)
+        _enforce_payload_limit(_checked_payload_sum("wave recovery",
+            _network_export_storage_bytes(n),payload),budget,"wave recovery","max_bytes")
+    end
+    if n>4
+        check(_checked_array_payload_bytes(UInt8,_planar_wide_complex_payload(256),8,n,n))
+        converted=_wave_wide(S,old,new)
+        isnothing(converted) || return converted
+    end
+    # A binary64 product spans at most 4196 bits. After clearing powers
+    # of two, Bareiss entries are minors of at most n such rows. Include
+    # sums, complex products, the n! bound and the temporary rational row.
+    bits=_checked_array_payload_bytes(UInt8,n,4204+ndigits(n;base=2))
+    check(_checked_payload_sum("exact wave recovery",
+        _checked_array_payload_bytes(UInt8,_planar_wide_complex_payload(bits),2,n,n),
+        _checked_array_payload_bytes(UInt8,_planar_wide_complex_payload(4204),5,n)))
+    return _wave_exact(S,old,new)
 end
 
 function _network_reference_at(data::PlanarNetworkData,f::Real)
     data.reference_series===nothing && return data.z0
     isfinite(f) && first(data.frequencies)<=f<=last(data.frequencies) ||
         throw(ArgumentError("frequency lies outside the sampled reference series"))
-    k=searchsortedlast(data.frequencies,f)
+    k=searchsortedlast(data.frequencies,f;lt=(<))
     (k==length(data.frequencies) || data.frequencies[k]==f) && return data.reference_series[k]
     t=(f-data.frequencies[k])/(data.frequencies[k+1]-data.frequencies[k])
     return (1-t)*data.reference_series[k]+t*data.reference_series[k+1]
 end
 
-# Re-express a terminated input reflection on a real impedance Smith chart.
-# The other physical terminations remain as in the input databank.
+# A finite complex sample can have an overflowing magnitude or a
+# subnormal magnitude that loses significant bits before taking log10.
+function _network_magnitude_db(s)
+    m=abs(s)
+    if isinf(m) || 0<m<floatmin(Float64)
+        a=max(abs(real(s)),abs(imag(s)))
+        return 20log10(a)+10log10(abs2(s/a))
+    end
+    return 20log10(m)
+end
+
+# Kurokawa s=(V-conj(z)I)/(V+zI) gives Zin=(u+iv)/d, with d=|1-s|².
+# Keep this common denominator through the Smith transform and SWR. Rounding
+# Zin or |Γ| first can erase a pole or turn a finite SWR into infinity.
+@inline function _network_load_terms(s,z)
+    a,b=reim(s);x,y=reim(z)
+    d=(1-a)^2+b^2
+    p=(1-a)*(1+a)-b^2
+    t=2*x*b
+    v=t-y*d
+    if a isa Float64
+        # Near the unit circle, recover the low bits of 1-a²-b². The
+        # two-sum residual of 1-m and both product residuals preserve
+        # small positive losses without widening an entire sweep.
+        if abs(p)<b^2/16
+            aa,bb=a*a,b*b
+            n,m=minmax(aa,bb)
+            w=1-m
+            p=(w-n)+(((1-w)-m)-(fma(a,a,-aa)+fma(b,b,-bb)))
+        end
+        # Recompute near cancellation and at extreme exponents before
+        # using these terms in products of degree up to six.
+        (_ieee_dense_extreme_factor(s,Float64) ||
+         _ieee_dense_extreme_factor(z,Float64) ||
+         d<eps(Float64) || abs(p)<eps(Float64)*b^2 || abs(v)<abs(t)/1024) && return nothing
+    end
+    return x*p,v,d
+end
+
+# The rare fallback uses the exact binary inputs. Fix the final conversion
+# precision independently of the caller's BigFloat settings.
+_network_load_float(x::Float64)=x
+_network_load_float(x::Rational{BigInt})=Float64(BigFloat(x,RoundNearest;precision=160),RoundNearest)
+
+function _network_load_swr((u,v,d),x)
+    zin=complex(_network_load_float(u/d),_network_load_float(v/d))
+    u<0 && return zin,NaN
+    iszero(u) && return zin,Inf
+    # t=|Γ|²/(1-|Γ|²). The denominator uses the difference of squares
+    # 4u*x*d, which remains positive even when |Γ| rounds to one.
+    h=x*d
+    t=_network_load_float(((u-h)^2+v^2)/(4*u*h))
+    return zin,(sqrt(1+t)+sqrt(t))^2
+end
+
+@noinline function _network_wide_load(s,z)
+    T=Complex{Rational{BigInt}}
+    ref=T(z)
+    return _network_load_swr(_network_load_terms(T(s),ref),real(ref))
+end
+
+function _network_input_and_swr(s,z)
+    s==1 && return complex(Inf,0.),Inf
+    a,b=ComplexF64(s),ComplexF64(z)
+    terms=_network_load_terms(a,b)
+    isnothing(terms) && return _network_wide_load(a,b)
+    return _network_load_swr(terms,real(b))
+end
+
+_network_input_impedance(s,z)=first(_network_input_and_swr(s,z))
+
+# Γ=(u-rd+iv)/(u+rd+iv) for a real Smith-chart reference r.
+function _network_load_reflection((u,v,d),r)
+    h=r*d
+    num=(u-h)*(u+h)+v^2
+    if r isa Float64 && abs(num)<(u^2+h^2+v^2)/1024
+        return nothing
+    end
+    den=(u+h)^2+v^2
+    iszero(den) && throw(ArgumentError("terminated input has a singular real-reference reflection"))
+    return complex(_network_load_float(num/den),_network_load_float(2*h*v/den))
+end
+
+@noinline function _network_wide_reflection(s,z,r)
+    T=Complex{Rational{BigInt}}
+    return _network_load_reflection(_network_load_terms(T(s),T(z)),Rational{BigInt}(r))
+end
+
 function _network_impedance_reflection(s,z,r::Real)
-    z==r && return s
-    numerator=conj(z)+z*s;denominator=1-s
-    value=(numerator-r*denominator)/(numerator+r*denominator)
+    (z==r || s==1) && return ComplexF64(s)
+    a,b,h=ComplexF64(s),ComplexF64(z),Float64(r)
+    terms=_network_load_terms(a,b)
+    value=isnothing(terms) || _ieee_dense_extreme_factor(h,Float64) ? nothing :
+        _network_load_reflection(terms,h)
+    isnothing(value) && (value=_network_wide_reflection(a,b,h))
     isfinite(value) || throw(ArgumentError("terminated input has a singular real-reference reflection"))
     return value
 end
+
 """Evaluate a databank at `f` [Hz]. Exact knots return a copy; other points
 use linear interpolation of complex S in a common reference basis.
 Sampled references are linearly interpolated by default; each neighbouring
@@ -147,7 +394,7 @@ function planar_network_response(data::PlanarNetworkData,f::Real;z0=nothing)
     f=_circuit_stored_real(f,"network response frequency")
     isfinite(f) && first(data.frequencies)<=f<=last(data.frequencies) ||
         throw(ArgumentError("frequency lies outside the network databank"))
-    k = searchsortedlast(data.frequencies,f)
+    k = searchsortedlast(data.frequencies,f;lt=(<))
     refs=z0===nothing ? _network_reference_at(data,f) : _planar_reference_values(z0,length(data.z0);freq=f)
     sample_ref(i)=data.reference_series===nothing ? data.z0 : data.reference_series[i]
     sample(i)=sample_ref(i)==refs ? copy(data.s[i]) : planar_renormalize_s(data.s[i],sample_ref(i),refs)
@@ -520,7 +767,7 @@ function _network_fixed_real_export(data::PlanarNetworkData,z0,max_bytes)
         "network file conversion","max_bytes")
     # Validate conversions before opening a destination. Do not retain a
     # second complete databank: export recomputes only changed wave bases.
-    for k in eachindex(data.frequencies);_network_export_sample(data,k,refs);end
+    for k in eachindex(data.frequencies);_network_export_sample(data,k,refs,max_bytes);end
     return real.(refs)
 end
 
@@ -531,11 +778,12 @@ function _network_data_for_export(freqs,series;max_bytes,z0=nothing,kw...)
     n=_network_series_validate(freqs,series);reserve=_network_export_storage_bytes(n)
     _enforce_payload_limit(reserve,max_bytes,"network file conversion","max_bytes")
     remaining=Int(BigInt(_validated_resource_limit("max_bytes",max_bytes))-reserve)
-    return PlanarNetworkData(freqs,series;z0,max_bytes=remaining,kw...),reserve
+    data=PlanarNetworkData(freqs,series;z0,max_bytes=remaining,kw...)
+    return data,Int(max_bytes)-_network_databank_bytes(n,length(freqs))
 end
-function _network_export_sample(data,k,refs)
+function _network_export_sample(data,k,refs,max_bytes)
     source=data.reference_series===nothing ? data.z0 : data.reference_series[k]
-    return source==refs ? data.s[k] : planar_renormalize_s(data.s[k],source,refs)
+    return source==refs ? data.s[k] : _network_renormalize_s(data.s[k],source,refs,max_bytes)
 end
 
 _network_touchstone_version(version)=version in ("1.0","1.1","2.0","2.1") ? version :
@@ -570,7 +818,7 @@ function planar_write_touchstone(path::AbstractString,data::PlanarNetworkData;
             println(io,"[Matrix Format] Full\n[Network Data]")
         end
         for (k,f) in enumerate(data.frequencies)
-            S=_network_export_sample(data,k,refs)
+            S=_network_export_sample(data,k,refs,max_bytes)
             print(io,f)
             if legacy && n==2
                 for q in 1:n,p in 1:n

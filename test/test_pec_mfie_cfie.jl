@@ -307,6 +307,18 @@ const MLFMA_TOL = 3e-2
 
 @testset "PEC MFIE and CFIE" begin
 
+@testset "MFIE graded-rule storage is checked before allocation" begin
+    mesh = box_mesh(1., 1., 1., 1)
+    rwg = build_rwg(mesh)
+    # Both n×n rules contain three Float64 values per point.
+    n = 128
+    allowance = 2n^2 * sizeof(NTuple{3,Float64})
+    @test_throws ArgumentError DiffMoM._build_mfie_cache(mesh, rwg, 1.25;
+        singular_quad_points=n, max_cache_bytes=allowance)
+    @test_throws ArgumentError DiffMoM._mfie_cache_fixed_payload_bytes(
+        rwg.nedges, ntriangles(mesh), 3, 7, 3, typemax(Int))
+end
+
 @testset "Gram term equals the independently assembled RWG Gram matrix" begin
     mesh = icosphere(1.0, 1)
     rwg = build_rwg(mesh)

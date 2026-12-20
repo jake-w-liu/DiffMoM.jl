@@ -451,7 +451,7 @@ Two-pass near-field CSC assembly with lazy Green's caching for EFIE.
 Iterates the spatial-hash neighbor structure and computes EFIE entries on
 the fly, but caches Green's quadrature matrices G[qm,qn] per unique
 (tr, tc) triangle pair so that shared pairs are evaluated only once.
-Self-cell and adjacent-cell terms bypass the cache entirely.
+Self, adjacent and close disjoint cells bypass the Green matrix cache.
 """
 function _nearfield_csc_batched(
         cache::EFIEApplyCache, centers::Vector{Vec3}, cutoff::Float64;
@@ -484,7 +484,6 @@ function _nearfield_csc_batched(
     cursor = copy(colptr)
 
     Nq     = cache.Nq
-    inv_k2 = cache.inv_k2
 
     green_workspace_limit = _validated_resource_limit(
         "max_green_cache_bytes", max_green_cache_bytes)
@@ -542,58 +541,9 @@ function _nearfield_csc_batched(
                     _within_nearfield_cutoff(cc, centers[r], cutoff)
                 is_near || continue
 
-                # Compute EFIE entry (row r, column c) with cached Green's
-                val = zero(ComplexF64)
-                for itr in 1:2
-                    tr = cache.tri_ids[itr, r]
-                    Ar = cache.areas[tr]
-                    dvr = cache.div_vals[itr, r]
-                    fr_vals = _rwg_vals(cache, r, itr)
-                    fr_vals_hi = _rwg_vals_hi(cache, r, itr)
-
-                    for itc in 1:2
-                        tc = cache.tri_ids[itc, c]
-                        Ac = cache.areas[tc]
-                        dvc = cache.div_vals[itc, c]
-                        fc_vals = _rwg_vals(cache, c, itc)
-                        fc_vals_hi = _rwg_vals_hi(cache, c, itc)
-
-                        if tr == tc
-                            val += _self_cell_cached(
-                                cache.mesh, tr,
-                                fr_vals_hi, fc_vals_hi,
-                                dvr, dvc,
-                                Ar, cache.k, inv_k2,
-                                cache.wq_hi, cache.quad_pts_hi[tr])
-                        elseif _is_adjacent(cache, tr, tc)
-                            val += _adjacent_cell_cached(
-                                cache.mesh, tc,
-                                cache.quad_pts[tr], cache.quad_pts[tc],
-                                fr_vals, fc_vals,
-                                fr_vals_hi, fc_vals_hi,
-                                dvr, dvc, Ar, Ac,
-                                cache.wq, cache.k, inv_k2,
-                                cache.wq_hi, cache.quad_pts_hi[tr], cache.quad_pts_hi[tc])
-                        else
-                            G_mat = _get_greens(tr, tc)
-                            dvrc_inv_k2 = conj(dvr) * dvc * inv_k2
-                            for qm in 1:Nq
-                                fr = fr_vals[qm]
-                                for qn in 1:Nq
-                                    G = G_mat[qm, qn]
-                                    vec_part = dot(fr, fc_vals[qn]) * G
-                                    scl_part = dvrc_inv_k2 * G
-                                    weight = cache.wq[qm] * cache.wq[qn] * (2*Ar) * (2*Ac)
-                                    val += (vec_part - scl_part) * weight
-                                end
-                            end
-                        end
-                    end
-                end
-
                 position = cursor[c]
                 rowval[position] = r
-                nzval[position] = -1im * cache.omega_mu0 * val
+                nzval[position] = _efie_entry(cache, r, c, _get_greens)
                 cursor[c] = position + 1
             end
         end

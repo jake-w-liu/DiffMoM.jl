@@ -6,8 +6,9 @@ export planar_dc_sparams
 """Write a lossless numeric S databank as long-form CSV. Frequencies are
 Hz and ports use their names. Complex/frequency-dependent references are
 converted to fixed real `z0` (default `real.(data.z0)`) before writing.
-Per-port output reference impedances are
-recorded in comment lines. Validation precedes opening the output file."""
+Comment lines preserve the port order and associated output reference
+impedances even when records are reordered or names look like integer
+indices. Validation precedes opening the output file."""
 function planar_write_databank_csv(path::AbstractString,data::PlanarNetworkData;
         z0=nothing,max_bytes::Integer=_default_max_dense_payload_bytes())
     n=_network_series_validate(data.frequencies,data.s)
@@ -16,14 +17,16 @@ function planar_write_databank_csv(path::AbstractString,data::PlanarNetworkData;
     all(name -> !occursin('\n',name) && !occursin('\r',name),data.port_names) ||
         throw(ArgumentError("CSV port names cannot contain line breaks"))
     refs=_network_fixed_real_export(data,z0,max_bytes)
+    escaped=_network_csv_escape.(data.port_names)
     open(path,"w") do io
         println(io,"# z0_ohm=",join(refs,";"))
+        println(io,"# port_names=",join(escaped,','))
         println(io,"frequency_hz,output_port,input_port,s_real,s_imag")
         for (k,f) in enumerate(data.frequencies)
-            S=_network_export_sample(data,k,refs)
+            S=_network_export_sample(data,k,refs,max_bytes)
+            frequency=string(f)
             for q in 1:n,p in 1:n
-                println(io,f,',',_network_csv_escape(data.port_names[p]),',',
-                    _network_csv_escape(data.port_names[q]),',',real(S[p,q]),',',imag(S[p,q]))
+                println(io,frequency,',',escaped[p],',',escaped[q],',',real(S[p,q]),',',imag(S[p,q]))
             end
         end
     end
@@ -37,55 +40,68 @@ end
 
 _network_csv_escape(value) = "\""*replace(value,'"'=>"\"\"")*"\""
 function _network_csv_fields(text)
-    fields=String[];buffer=IOBuffer();quoted=false;closed=false
-    chars=collect(text);i=1
-    while i<=length(chars)
-        c=chars[i]
-        if quoted
-            if c=='"'
-                if i<length(chars) && chars[i+1]=='"';write(buffer,'"');i+=1
-                else;quoted=false;closed=true
+    fields=String[]
+    i=firstindex(text);last=lastindex(text)
+    while true
+        if i<=last && text[i]=='"'
+            start=i=nextind(text,i)
+            escaped=false
+            while true
+                closing=findnext('"',text,i)
+                isnothing(closing) && throw(ArgumentError("unclosed CSV quote"))
+                i=nextind(text,closing)
+                if i>last || text[i]!='"'
+                    field=SubString(text,start,prevind(text,closing))
+                    push!(fields,escaped ? replace(field,"\"\""=>"\"") : String(field))
+                    break
                 end
-            else;write(buffer,c)
+                escaped=true
+                i=nextind(text,i)
             end
-        elseif c==','
-            push!(fields,String(take!(buffer)));closed=false
-        elseif c=='"'
-            position(buffer)==0 && !closed || throw(ArgumentError("invalid CSV quoting"))
-            quoted=true
+            while i<=last && isspace(text[i]);i=nextind(text,i);end
+            i<=last && text[i]!=',' && throw(ArgumentError("text after closing CSV quote"))
         else
-            closed && !isspace(c) && throw(ArgumentError("text after closing CSV quote"))
-            closed || write(buffer,c)
+            start=i
+            while i<=last && text[i]!=','
+                text[i]=='"' && throw(ArgumentError("invalid CSV quoting"))
+                i=nextind(text,i)
+            end
+            push!(fields,String(SubString(text,start,prevind(text,i))))
         end
-        i+=1
+        i>last && return fields
+        i=nextind(text,i)
     end
-    quoted && throw(ArgumentError("unclosed CSV quote"))
-    push!(fields,String(take!(buffer)))
-    return fields
 end
 
 """Read the complete long-form `frequency_hz,output_port,input_port,
 s_real,s_imag` matrix CSV. Missing or duplicate entries reject. Numeric
-indices and named ports are accepted; names retain first-appearance order.
+indices and named ports are accepted. Names retain first-appearance order
+unless a `# port_names=` comment specifies an explicit ordered list. This
+also disambiguates names consisting entirely of integer strings.
 Optional extra columns are ignored. Returns [`PlanarNetworkData`](@ref).
 `z0` overrides the file's reference comment when supplied."""
 function planar_read_sparam_csv(path::AbstractString;z0=nothing,
         max_bytes::Integer=_default_max_dense_payload_bytes())
     isfile(path) || throw(ArgumentError("S-parameter CSV not found: $path"))
     records=Tuple{Float64,String,String,ComplexF64}[]; labels=String[]
-    refs=nothing;columns=nothing
-    open(path,"r") do io
+    reference_values,port_order=open(path,"r") do io
+    refs=nothing;columns=nothing;declared=nothing
     for (line_no,line) in enumerate(eachline(io))
         text=strip(line);isempty(text) && continue
         if startswith(text,"#")
+            if startswith(text,"# port_names=")
+                isnothing(declared) || throw(ArgumentError("duplicate CSV port declaration"))
+                declared=_network_csv_fields(last(split(text,'=';limit=2)))
+            end
             startswith(text,"# z0_ohm=") && (refs=_network_float.(split(last(split(text,'=';limit=2)),';')))
             continue
         end
         fields=_network_csv_fields(text)
         if columns===nothing
             columns=Dict(v=>i for (i,v) in enumerate(fields))
-            all(k -> haskey(columns,k),("frequency_hz","output_port","input_port","s_real","s_imag")) ||
-                throw(ArgumentError("CSV missing required S-parameter columns"))
+            for key in ("frequency_hz","output_port","input_port","s_real","s_imag")
+                haskey(columns,key) || throw(ArgumentError("CSV missing required S-parameter columns"))
+            end
             continue
         end
         length(fields)>=maximum(values(columns)) || throw(ArgumentError("short CSV row at line $line_no"))
@@ -99,10 +115,15 @@ function planar_read_sparam_csv(path::AbstractString;z0=nothing,
             max_bytes,"S-parameter CSV records","max_bytes")
         push!(records,(f,p,q,s))
     end
+    return refs,declared
     end
     isempty(records) && throw(ArgumentError("empty S-parameter CSV"))
-    numeric=tryparse.(Int,labels)
-    if all(!isnothing,numeric)
+    indexed=isnothing(port_order) && all(name -> tryparse(Int,name)!==nothing,labels)
+    if !isnothing(port_order)
+        length(port_order)==length(labels) && issetequal(labels,port_order) ||
+            throw(ArgumentError("CSV port declaration must match each matrix label exactly once"))
+        copyto!(labels,port_order)
+    elseif indexed
         sort!(labels;by=x->parse(Int,x))
         parse.(Int,labels)==collect(1:length(labels)) || throw(ArgumentError("CSV port indices must cover 1:nports"))
     end
@@ -121,8 +142,8 @@ function planar_read_sparam_csv(path::AbstractString;z0=nothing,
         seen[k][i,j]=true;matrices[k][i,j]=s
     end
     all(all,seen) || throw(ArgumentError("CSV matrix has missing entries"))
-    references=_circuit_z0(z0===nothing ? (refs===nothing ? 50. : refs) : z0,n)
-    names=all(!isnothing,numeric) ? ["p$i" for i in 1:n] : labels
+    references=_circuit_z0(z0===nothing ? (reference_values===nothing ? 50. : reference_values) : z0,n)
+    names=indexed ? ["p$i" for i in 1:n] : labels
     return PlanarNetworkData(frequencies,matrices,references,names,Val(:owned))
 end
 
@@ -130,26 +151,59 @@ end
 `interpolate=false` requires exact reference knots; enabling it explicitly
 uses the reference databank's interpolation. References must match, or
 `renormalize=true` changes the reference wave basis. Returns the maximum
-absolute complex error and its frequency/port pair, RMS error and verdict."""
+absolute complex error and its frequency/port pair, RMS error and verdict.
+A peak exceeding Float64 range is reported as Inf. Its location and the
+RMS are determined with scaled errors."""
 function planar_compare_sweeps(candidate::PlanarNetworkData,reference::PlanarNetworkData;
         atol::Real=1e-3,interpolate::Bool=false,renormalize::Bool=false)
     isfinite(atol) && atol>=0 || throw(ArgumentError("comparison tolerance must be finite and nonnegative"))
-    size(first(candidate.s))==size(first(reference.s)) || throw(DimensionMismatch("comparison port counts differ"))
+    n=_network_series_validate(candidate.frequencies,candidate.s)
+    n==_network_series_validate(reference.frequencies,reference.s) ||
+        throw(DimensionMismatch("comparison port counts differ"))
     candidate.port_names==reference.port_names || throw(ArgumentError("comparison port names/order differ"))
-    peak=-Inf;worst=(frequency_hz=first(candidate.frequencies),output_port=1,input_port=1)
-    errors=Vector{Float64}(undef,length(candidate.frequencies));square=0.;count=0
+    quarter=false;worst=(frequency_hz=first(candidate.frequencies),output_port=1,input_port=1)
+    errors=zeros(length(candidate.frequencies));square=0.;scale=0.;count=0
     for (k,f) in enumerate(candidate.frequencies)
-        interpolate || f in reference.frequencies || throw(ArgumentError("reference is missing exact frequency $f"))
+        j=searchsortedlast(reference.frequencies,f;lt=(<))
+        exact=j>0 && reference.frequencies[j]==f
+        interpolate || exact || throw(ArgumentError("reference is missing exact frequency $f"))
         refs=_network_reference_at(candidate,f)
-        renormalize || refs==_network_reference_at(reference,f) || throw(ArgumentError("comparison references differ at $f Hz"))
-        R=planar_network_response(reference,f;z0=refs)
-        E=candidate.s[k]-R;errors[k]=maximum(abs,E)
-        square+=sum(abs2,E);count+=length(E)
-        if errors[k]>peak
-            peak=errors[k];index=argmax(abs.(E));worst=(frequency_hz=f,output_port=index[1],input_port=index[2])
+        length(refs)==n || throw(DimensionMismatch("reference impedances must match the port count"))
+        foreach(_planar_reference_number,refs)
+        matched=refs==_network_reference_at(reference,f)
+        renormalize || matched || throw(ArgumentError("comparison references differ at $f Hz"))
+        R=exact && matched ? reference.s[j] : planar_network_response(reference,f;z0=refs)
+        S=candidate.s[k]
+        for idx in CartesianIndices(S)
+            d=abs(S[idx]-R[idx])
+            errors[k]=max(errors[k],d)
+            # A difference or its magnitude can overflow even when the
+            # RMS fits. A quarter of any ComplexF64 distance fits, since
+            # each component difference is at most twice floatmax.
+            if isinf(d)
+                if !quarter
+                    scale*=0.25
+                    quarter=true
+                end
+                d=abs(0.25*S[idx]-0.25*R[idx])
+            elseif quarter
+                d*=0.25
+            end
+            # Sum dimensionless squared ratios to retain representable RMS
+            # errors even when squaring the raw differences would not.
+            if d>scale
+                square=1+square*(scale/d)^2
+                scale=d
+                worst=(frequency_hz=f,output_port=idx[1],input_port=idx[2])
+            elseif d>0
+                square+=(d/scale)^2
+            end
         end
+        count+=length(S)
     end
-    return (passed=peak<=atol,max_absolute_error=peak,rms_error=sqrt(square/count),
+    peak=maximum(errors)
+    rms=scale*sqrt(square/count)
+    return (passed=peak<=atol,max_absolute_error=peak,rms_error=quarter ? 4rms : rms,
         tolerance=Float64(atol),worst=worst,per_frequency_error=errors,
         interpolated=interpolate,renormalized=renormalize)
 end
@@ -188,12 +242,10 @@ function planar_equation_curves(data::PlanarNetworkData;phase_floor::Real=1e-12)
     db=zeros(nf,n);swr=similar(db);zin=zeros(ComplexF64,nf,n)
     l=fill(NaN,nf,n);c=copy(l);q=copy(l);omega=2pi.*data.frequencies
     for k in 1:nf,i in 1:n
-        s=data.s[k][i,i];m=abs(s)
-        db[k,i]=20log10(m)
+        s=data.s[k][i,i]
+        db[k,i]=_network_magnitude_db(s)
         ref=_network_reference_at(data,data.frequencies[k])[i]
-        standing=abs(_network_impedance_reflection(s,ref,real(ref)))
-        swr[k,i]=standing<1 ? (1+standing)/(1-standing) : standing==1 ? Inf : NaN
-        zin[k,i]=s==1 ? complex(Inf,0.) : (conj(ref)+ref*s)/(1-s)
+        zin[k,i],swr[k,i]=_network_input_and_swr(s,ref)
         r,x=real(zin[k,i]),imag(zin[k,i])
         if omega[k]>0 && isfinite(x)
             l[k,i]=x>0 ? x/omega[k] : 0.

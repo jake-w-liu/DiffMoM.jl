@@ -1,5 +1,7 @@
 # Solve.jl — Forward and adjoint linear system solves
 
+using MPFR_jll: libmpfr
+
 export solve_forward, solve_system, assemble_full_Z, assemble_full_Z!,
        make_mass_regularizer, make_left_preconditioner,
        select_preconditioner, transform_patch_matrices, prepare_conditioned_system
@@ -125,6 +127,25 @@ end
         _residual_expansion_add!(partials, count, sign * error)
 end
 
+# Accumulate Float64 partials in one privately owned significand. At the
+# outer 4352-bit precision their sum is exact. Keep the Julia arithmetic
+# for directed rounding, including its treatment of signed zero.
+function _residual_expansion_total(parts, count)
+    total = BigFloat(0.0)
+    if parts isa Vector{Float64} && rounding(BigFloat) === RoundNearest
+        for index in 1:count
+            ccall((:mpfr_add_d, libmpfr), Cint,
+                  (Ref{BigFloat}, Ref{BigFloat}, Cdouble, Cint),
+                  total, total, parts[index], 0)
+        end
+    else
+        for index in 1:count
+            total += BigFloat(parts[index]; precision=64)
+        end
+    end
+    return total
+end
+
 function _true_residual_expansion_row(A, row, x, rhs_value, real_parts, imag_parts)
     nr = 0
     ni = 0
@@ -141,15 +162,9 @@ function _true_residual_expansion_row(A, row, x, rhs_value, real_parts, imag_par
     nr = _residual_expansion_add!(real_parts, nr, -Float64(real(rhs_value)))
     ni = _residual_expansion_add!(imag_parts, ni, -Float64(imag(rhs_value)))
     (nr < 0 || ni < 0) && return nothing
-    real_total = zero(BigFloat)
-    imag_total = zero(BigFloat)
-    for index in 1:nr
-        real_total += BigFloat(real_parts[index]; precision=64)
-    end
-    for index in 1:ni
-        imag_total += BigFloat(imag_parts[index]; precision=64)
-    end
-    return Complex{BigFloat}(real_total, imag_total)
+    return Complex{BigFloat}(
+        _residual_expansion_total(real_parts, nr),
+        _residual_expansion_total(imag_parts, ni))
 end
 
 # With Float64 component exponents restricted to ±128, every exact real
@@ -223,12 +238,12 @@ end
         component::Real,
         ::Type{R}) where {R<:Union{Float32,Float64}}
     scale = abs(R(component))
-    isfinite(scale) || return true
-    iszero(scale) && return false
+    # For binary R, an inclusive exponent bound is a half-open interval.
+    # Zero is harmless. NaN and infinity fail the interval test.
     safe_exponent = _ieee_dense_safe_factor_exponent(R)
-    value_exponent = exponent(scale)
-    return value_exponent < -safe_exponent ||
-           value_exponent > safe_exponent
+    low = ldexp(one(R), -safe_exponent)
+    high = ldexp(one(R), safe_exponent + 1)
+    return !(iszero(scale) || low <= scale < high)
 end
 
 @inline function _ieee_dense_extreme_factor(
@@ -329,7 +344,8 @@ function _ieee_dense_row_exact_reduction(
         row,
         ::Type{R},
         complex_result::Bool,
-) where {R<:Union{Float32,Float64}}
+        ::Val{require_both}=Val(false),
+) where {R<:Union{Float32,Float64},require_both}
     sequential_real = zero(R)
     sequential_imag = zero(R)
     real_operations_were_exact = true
@@ -358,6 +374,10 @@ function _ieee_dense_row_exact_reduction(
                 first_real_exact && second_real_exact
             imag_operations_were_exact &=
                 first_imag_exact && second_imag_exact
+            # Residual certification needs both components to be exact. The
+            # product check may need just one and keeps the full reduction.
+            require_both &&
+                !(real_operations_were_exact && imag_operations_were_exact) && break
         else
             sequential_real, operation_was_exact =
                 _ieee_add_product_with_exactness(

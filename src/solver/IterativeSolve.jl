@@ -75,18 +75,13 @@ end
 end
 
 function _gmres_max_component_exponent(values)
-    maximum_exponent = typemin(Int)
+    # The binary exponent is monotone on nonzero magnitudes. Evaluate it
+    # once after finding the largest real or imaginary component.
+    peak = 0.0
     @inbounds for value in values
-        real_value = abs(Float64(real(value)))
-        imag_value = abs(Float64(imag(value)))
-        !iszero(real_value) &&
-            (maximum_exponent = max(
-                maximum_exponent, exponent(real_value)))
-        !iszero(imag_value) &&
-            (maximum_exponent = max(
-                maximum_exponent, exponent(imag_value)))
+        peak = max(peak, abs(Float64(real(value))), abs(Float64(imag(value))))
     end
-    return maximum_exponent
+    return iszero(peak) ? typemin(Int) : exponent(peak)
 end
 
 @inline function _gmres_known_operator_values(A::AbstractMatrix)
@@ -370,7 +365,7 @@ function _true_residual_dense_fallback_rows(
         sequential_real, sequential_imag,
         real_operations_were_exact, imag_operations_were_exact =
             _ieee_dense_row_exact_reduction(
-                A, x, row, Float64, true)
+                A, x, row, Float64, true, Val(true))
         exact_rows[row] = !has_extreme_factor &&
                           real_operations_were_exact &&
                           imag_operations_were_exact &&
@@ -638,21 +633,24 @@ function _true_residual_exact_term_count(
     if _gmres_is_stored_dense(A)
         return BigInt(count(fallback_rows)) * size(A, 2)
     elseif A isa SparseArrays.AbstractSparseMatrixCSC
-        count_terms = BigInt(0)
+        # Each position contributes at most one. A Vector's length fits
+        # in Int. Preserve unbounded counting for custom CSC storage.
+        stored = nonzeros(A)
+        count_terms = stored isa Vector ? 0 : BigInt(0)
         rows = rowvals(A)
-        @inbounds for position in eachindex(nonzeros(A))
+        @inbounds for position in eachindex(stored)
             fallback_rows[rows[position]] && (count_terms += 1)
         end
-        return count_terms
+        return BigInt(count_terms)
     elseif _gmres_is_stored_local_mass(A)
         matrix = (A isa Adjoint || A isa Transpose) ? parent(A) : A
         wrapped = A isa Adjoint || A isa Transpose
-        count_terms = BigInt(0)
+        count_terms = 0
         @inbounds for position in eachindex(matrix.vals)
             row = wrapped ? matrix.cols[position] : matrix.rows[position]
             fallback_rows[row] && (count_terms += 1)
         end
-        return count_terms
+        return BigInt(count_terms)
     end
     error("internal exact true-residual count received $(typeof(A))")
 end
@@ -848,6 +846,45 @@ end
     end
 end
 
+# A product of two IEEE components needs at most 106 significand
+# bits. The 4352-bit accumulator covers the full exponent span and all
+# Int-indexable sums, including subtraction of the right-hand side.
+@inline function _residual_set_double!(out::BigFloat, value::Float64)
+    ccall((:mpfr_set_d, libmpfr), Cint,
+          (Ref{BigFloat}, Cdouble, Cint), out, value, 0)
+    return nothing
+end
+
+@inline function _residual_add_product!(
+        acc::BigFloat, tmp::BigFloat, first::Float64, second::Float64)
+    _residual_set_double!(tmp, first)
+    ccall((:mpfr_mul_d, libmpfr), Cint,
+          (Ref{BigFloat}, Ref{BigFloat}, Cdouble, Cint), tmp, tmp, second, 0)
+    ccall((:mpfr_add, libmpfr), Cint,
+          (Ref{BigFloat}, Ref{BigFloat}, Ref{BigFloat}, Cint), acc, acc, tmp, 0)
+    return nothing
+end
+
+const _ResidualIEEE = Union{Float32,Float64,ComplexF32,ComplexF64}
+
+function _sparse_row_abs2!(
+        work::NTuple{3,BigFloat}, values::Vector{<:_ResidualIEEE},
+        columns, positions, x::Vector{<:_ResidualIEEE}, rhs::_ResidualIEEE)
+    re, im, tmp = work
+    _residual_set_double!(re, -Float64(real(rhs)))
+    _residual_set_double!(im, -Float64(imag(rhs)))
+    for position in positions
+        a, b = values[position], x[columns[position]]
+        ar, ai = Float64(real(a)), Float64(imag(a))
+        br, bi = Float64(real(b)), Float64(imag(b))
+        _residual_add_product!(re, tmp, ar, br)
+        _residual_add_product!(re, tmp, -ai, bi)
+        _residual_add_product!(im, tmp, ar, bi)
+        _residual_add_product!(im, tmp, ai, br)
+    end
+    return abs2(Complex{BigFloat}(re, im))
+end
+
 @noinline function _mixed_true_residual_ratio_bigfloat(
         A::SparseArrays.AbstractSparseMatrixCSC,
         x::AbstractVector,
@@ -867,8 +904,20 @@ end
             residual_scale, residual_sumsq)
         rhs_squared = _true_residual_bigfloat_sumsq(
             rhs_scale, rhs_sumsq)
+        reuse = eltype(A) <: _ResidualIEEE && values isa Vector{<:_ResidualIEEE} &&
+                x isa Vector{<:_ResidualIEEE} && rhs isa Vector{<:_ResidualIEEE} &&
+                rounding(BigFloat) === RoundNearest
+        # Only these fresh, call-local objects are mutated. The squared norm
+        # is still rounded and accumulated at the original outer precision.
+        work = reuse ? (BigFloat(0.0), BigFloat(0.0),
+                        BigFloat(0.0; precision=128)) : nothing
         @inbounds for row in axes(A, 1)
             if fallback_rows[row]
+                if work !== nothing
+                    residual_squared += _sparse_row_abs2!(
+                        work, values, columns, nzrange(row_matrix, row), x, rhs[row])
+                    continue
+                end
                 total = zero(Complex{BigFloat})
                 for position in nzrange(row_matrix, row)
                     total += Complex{BigFloat}(values[position]) *

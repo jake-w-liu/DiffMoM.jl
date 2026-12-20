@@ -325,7 +325,7 @@ function read_dxf(path::AbstractString;unit_m=nothing,curve_tolerance=nothing,ci
     ui=findfirst(p->p==(9,"\$INSUNITS"),pairs)
     declared=ui===nothing ? 0 : parse(Int,pairs[ui+1][2])
     unit=unit_m===nothing ? get(Dict(1=>.0254,2=>.3048,4=>1e-3,5=>1e-2,6=>1.,
-        8=>25.4e-6,13=>1e-6,14=>1e-1),declared,NaN) : Float64(unit_m)
+        8=>25.4e-9,9=>25.4e-6,13=>1e-6,14=>1e-1),declared,NaN) : Float64(unit_m)
     isfinite(unit) && unit>0 || throw(ArgumentError("DXF requires a positive explicit unit_m for unitless/unsupported units"))
     begin_entities=findfirst(p->p==(2,"ENTITIES"),pairs)
     begin_entities===nothing && throw(ArgumentError("DXF lacks ENTITIES section"))

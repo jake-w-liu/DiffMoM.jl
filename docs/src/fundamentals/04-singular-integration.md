@@ -2,16 +2,10 @@
 
 ## Purpose
 
-This chapter documents the singular-integration paths used by `DiffMoM.jl` for EFIE self terms and adjacent-cell (edge-sharing) pairs. The goal is strict code-formulation correspondence to:
-
-- `src/basis/Greens.jl`
-- `src/assembly/SingularIntegrals.jl`
-- `src/assembly/EFIE.jl`
-
-Two classes of triangle pairs receive special treatment:
-
-1. **Self-cell** (`tm == tn`): exact singularity extraction via analytical `∫ 1/R dS'`.
-2. **Adjacent-cell** (edge-sharing pairs): singularity subtraction with analytical scalar-potential inner integral and high-order quadrature for the vector-potential inner integral.
+The EFIE assembly in `src/assembly/EFIE.jl` uses the Green kernels in
+`src/basis/Greens.jl` and the static integrals in `src/assembly/SingularIntegrals.jl`.
+Self cells, edge neighbors and close disjoint cells each need a different
+quadrature rule.
 
 ---
 
@@ -22,7 +16,7 @@ After this chapter, you should be able to:
 1. Explain why EFIE self terms and adjacent-cell terms need special treatment.
 2. Derive the `G = G_smooth + 1/(4πR)` split used in code.
 3. Describe how `analytical_integral_1overR` is used inside `self_cell_contribution` and `adjacent_cell_contribution`.
-4. Map the self/adjacent/non-adjacent branching in `assemble_Z_efie` to the formulas.
+4. Identify the four quadrature branches of `assemble_Z_efie`.
 5. Identify which interaction classes use the generic quadrature path.
 
 ---
@@ -37,11 +31,10 @@ In mixed-potential EFIE assembly, each entry uses integrals of the form
 G(\mathbf r,\mathbf r') = \frac{e^{-ikR}}{4\pi R},\; R=|\mathbf r-\mathbf r'|.
 ```
 
-When source and test points approach each other (`R -> 0`), `1/R` is singular. For the EFIE implementation in this package, `_efie_entry` in `src/assembly/EFIE.jl` uses a three-way branch:
-
-1. `tm == tn` (self-cell): `self_cell_contribution` with exact singularity extraction,
-2. edge-sharing pairs (adjacent-cell): `adjacent_cell_contribution` with singularity subtraction and high-order inner quadrature,
-3. all other pairs: standard product quadrature with the full Green's function.
+The singularity of `1/R` is integrable on a triangle. For disjoint
+triangles across a narrow gap, corresponding quadrature nodes may be much
+closer than the panel dimensions. The product rule can then overestimate
+the interaction even though the source integral stays finite.
 
 ---
 
@@ -97,14 +90,10 @@ where $h = (\mathbf P - \mathbf V_1)\cdot\hat n_T$ is the signed height of $\mat
 
 When $h = 0$ (coplanar), the arctan term vanishes and the formula reduces to the pure edge-log expression.
 
-Practical behavior in code:
-
-- degenerate triangle (`|n_T|` tiny): returns `0.0`,
-- near-zero perpendicular distance to an edge (`|d_i| < 1e-15`): skips that edge's log and arctan contributions,
-- near-zero log numerator/denominator: safely skipped,
-- `|h| < 1e-15`: arctan term skipped (coplanar fast path).
-
-This is implemented exactly in `src/assembly/SingularIntegrals.jl`.
+The public static integral rejects degenerate triangles. Edge logarithms
+use reversed endpoints or the identity `R² − s² = d² + h²` to avoid
+cancellation in `R + s` near an edge. The scalar arctangent term vanishes
+when the signed height or the edge distance is zero.
 
 ---
 
@@ -188,11 +177,30 @@ allocation.
 
 ## 6. How EFIE Assembly Uses It
 
-In `_efie_entry` (`src/assembly/EFIE.jl`), three cases are distinguished:
+`_efie_entry` selects the rule for each pair in this order.
 
-- if `tm == tn`: call `self_cell_contribution(...)`,
-- else if `_is_adjacent(cache, tm, tn)`: call `adjacent_cell_contribution(...)`,
-- else: use standard product quadrature with `greens(rm, rn, k)`.
+1. The same triangle uses `_self_cell_cached`.
+2. Triangles sharing an edge use `_adjacent_cell_cached`.
+3. Disjoint triangles with intersecting bounding spheres use `_close_disjoint_cell`.
+4. Vertex-only neighbors and all remaining pairs use product quadrature with the full Green function.
+
+The sphere for each triangle extends from its centroid to its farthest
+vertex. Sphere intersection is a conservative test, so some separated
+triangles also receive the more expensive treatment. In this branch,
+the source edge lines extended along the source normal cut the test panel
+into polygons. The outer quadrature covers each polygon with a fan of
+triangles. For an affine source, the static term uses both the scalar
+integral and the first moment about the projected observation point.
+The latter follows from the planar divergence theorem.
+
+```math
+\int_T \frac{\mathbf r'-\boldsymbol\xi}{R}\,dS'
+=\oint_{\partial T} R\,\hat{\mathbf n}_{\rm edge}\,dl.
+```
+
+Here the edge normal points outward in the source plane. The bounded
+remainder uses product quadrature. Both the outer and inner numerical
+rules on close disjoint pairs use `max(7, quad_order)` points per triangle.
 
 Final scaling is applied after accumulation:
 
@@ -210,7 +218,7 @@ with `omega_mu0 = k * eta0`.
 2. **Edge-sharing cells**: singularity subtraction with high-order inner quadrature.
 3. **Coplanar and non-coplanar cells**: full off-plane `analytical_integral_1overR` (Graglia 1993 / Wilton et al. 1984) with `arctan` correction terms.
 4. **Vertex-touching cells without a shared edge**: standard non-adjacent product quadrature.
-5. **Close, non-touching cells**: standard non-adjacent product quadrature; there is no dedicated near-singular or Duffy-transform branch.
+5. **Close disjoint cells** use analytical static moments and a split outer rule when the bounding spheres intersect.
 
 ---
 
@@ -252,7 +260,7 @@ julia --project=. -e 'using Pkg; Pkg.test()'
 | Analytical `∫ 1/R` over triangle | `src/assembly/SingularIntegrals.jl` | `analytical_integral_1overR` |
 | Self-cell regularized integral | `src/assembly/SingularIntegrals.jl` | `self_cell_contribution` |
 | Adjacent-cell near-singular integral | `src/assembly/SingularIntegrals.jl` | `adjacent_cell_contribution` |
-| Self/adjacent/non-adjacent branch | `src/assembly/EFIE.jl` | `_efie_entry` |
+| Triangle-pair classification | `src/assembly/EFIE.jl` | `_efie_entry` |
 | Adjacent-pair detection | `src/assembly/EFIE.jl` | `_build_efie_cache`, `_is_adjacent` |
 | Top-level dense EFIE assembly | `src/assembly/EFIE.jl` | `assemble_Z_efie` |
 
@@ -273,8 +281,8 @@ julia --project=. -e 'using Pkg; Pkg.test()'
 - [ ] Map `analytical_integral_1overR` inputs to triangle geometry.
 - [ ] Describe `self_cell_contribution` as smooth + singular + remainder parts.
 - [ ] Describe `adjacent_cell_contribution` and explain why high-order inner quadrature suffices (bounded integrand).
-- [ ] Locate the three-way branch in `_efie_entry` (self / adjacent / standard).
-- [ ] Identify remaining limitations (vertex-touching pairs, near-singular non-touching).
+- [ ] Locate the four rules in `_efie_entry` and the sphere test in `_near_disjoint_panels`.
+- [ ] Explain why vertex-only neighbors still use the ordinary EFIE rule and how the sphere test selects close disjoint pairs.
 
 ---
 

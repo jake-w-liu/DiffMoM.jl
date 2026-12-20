@@ -50,7 +50,7 @@ function plot_planar_sparams(data::PlanarNetworkData;
         end
     end
     sf=_planar_plot_canvas(title,width,height)
-    transform(z)=quantity==:db ? 20log10(abs(z)) : quantity==:magnitude ? abs(z) :
+    transform(z)=quantity==:db ? _network_magnitude_db(z) : quantity==:magnitude ? abs(z) :
         quantity==:phase ? rad2deg(angle(z)) : quantity==:real ? real(z) : imag(z)
     for (p,q) in selected
         name="S[$(data.port_names[p]),$(data.port_names[q])]"

@@ -247,6 +247,15 @@ function _merge_stl_vertex!(merger::_ToleranceSTLVertexMerger,
         return id
     end
 
+    # Adjacent STL facets commonly repeat a vertex exactly. A distance
+    # of zero is globally minimal. Any nonzero displacement still takes
+    # the full tolerance and nearest-neighbour path, including ties.
+    head = get(merger.bucket_heads, small_cell, 0)
+    candidate_id = head
+    while !iszero(candidate_id)
+        merger.xyz[candidate_id] == coord && return candidate_id
+        candidate_id = merger.next_in_bucket[candidate_id]
+    end
     radius = _STL_SMALL_NEIGHBOR_RADIUS
     @inbounds for dz in -radius:radius, dy in -radius:radius, dx in -radius:radius
         neighbor_cell = (
@@ -265,7 +274,6 @@ function _merge_stl_vertex!(merger::_ToleranceSTLVertexMerger,
 
     push!(merger.xyz, coord)
     id = length(merger.xyz)
-    head = get(merger.bucket_heads, small_cell, 0)
     push!(merger.next_in_bucket, head)
     merger.bucket_heads[small_cell] = id
     return id

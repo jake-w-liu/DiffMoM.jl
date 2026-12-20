@@ -155,12 +155,38 @@ function _planar_projection_original_mul!(output,w,D,X,work)
     return output
 end
 
+# Extreme residuals need a norm of the weighted components without
+# squaring raw voltages. Keep a common binary exponent until after the
+# source normalization so even an overflowing intermediate ratio is safe.
+@noinline function _planar_voltage_residual_at_limits(x,weights,source_norm)
+    total=0.0;power=0
+    for b in eachindex(weights)
+        isfinite(x[b]) && isfinite(weights[b]) && weights[b]>0 || return Inf
+        wm,we=frexp(weights[b])
+        for v in (real(x[b]),imag(x[b]))
+            iszero(v) && continue
+            vm,ve=frexp(v)
+            shift=ve-we
+            if iszero(total) || shift>power
+                total=ldexp(total,power-shift)
+                power=shift
+            end
+            total=hypot(total,ldexp(vm/wm,shift-power))
+        end
+    end
+    sm,se=frexp(float(source_norm))
+    return ldexp(total/sm,power-se)
+end
+
 function _planar_projection_voltage_residual(x,weights,source_norm)
     squared=0.0
     for b in eachindex(weights)
         squared+=abs2(x[b]/weights[b])
     end
-    return sqrt(squared)/source_norm
+    if floatmin(Float64)<=squared<Inf || (iszero(squared) && all(iszero,x))
+        return sqrt(squared)/source_norm
+    end
+    return _planar_voltage_residual_at_limits(x,weights,source_norm)
 end
 
 # Retain update roundoff when a small correction is added to a large current.
