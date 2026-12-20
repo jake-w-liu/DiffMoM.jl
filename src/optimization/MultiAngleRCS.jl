@@ -428,6 +428,15 @@ function _multiangle_gradient_add!(total::Vector{Float64}, scale::Float64,
     return true
 end
 
+@inline function _multiangle_log_ratio(value::Float64, reference::Float64)
+    # Subtraction is exact for a factor-of-two interval. Retain the
+    # difference when both logarithms round to the same Float64.
+    if value <= 2reference && reference <= 2value
+        return log1p((value - reference) / reference)
+    end
+    return log(value) - log(reference)
+end
+
 function _multiangle_objective_scales(J_angles::Vector{Float64},
                                       weights::Vector{Float64},
                                       objective::Symbol,
@@ -470,24 +479,27 @@ function _multiangle_objective_scales(J_angles::Vector{Float64},
         return value, scales
     elseif objective == :sum_log
         value = 0.0
+        magnitude = 0.0
         @inbounds for i in 1:M
             wi = weights[i]
             wi >= 0.0 ||
                 error("sum_log objective weight $i must be nonnegative, got $wi")
             Ji = max(J_angles[i], tiny)
-            log_ratio = log(Ji) - log(reference_objectives[i])
-            value += wi * log_ratio
+            log_ratio = _multiangle_log_ratio(Ji, reference_objectives[i])
+            term = wi * log_ratio
+            value += term
+            magnitude += abs(term)
             scales[i] = J_angles[i] <= 0.0 ? 0.0 : wi / Ji
         end
-        needs_fallback = !isfinite(value) ||
+        needs_fallback = _ieee_product_component_is_suspicious(
+                value, magnitude, _ieee_product_error_factor(Float64, 1, M)) ||
             _ieee_bilinear_values_require_fallback(weights, Float64) ||
             _ieee_bilinear_values_require_fallback(J_angles, Float64) ||
             _ieee_bilinear_values_require_fallback(
                 reference_objectives, Float64) ||
             any(!isfinite, scales)
         needs_fallback || @inbounds for i in 1:M
-            log_ratio = log(max(J_angles[i], tiny)) -
-                        log(reference_objectives[i])
+            log_ratio = _multiangle_log_ratio(max(J_angles[i], tiny), reference_objectives[i])
             if _ieee_dense_extreme_factor(log_ratio, Float64)
                 needs_fallback = true
                 break
@@ -514,14 +526,14 @@ function _multiangle_objective_scales(J_angles::Vector{Float64},
                 error(
                     "smoothmax_log objective weight $i must be positive, got $(weights[i])")
             Ji = max(J_angles[i], tiny)
-            zi = log(Ji) - log(reference_objectives[i])
+            zi = _multiangle_log_ratio(Ji, reference_objectives[i])
             zmax = max(zmax, zi)
         end
 
         shiftmax = -Inf
         @inbounds for i in 1:M
             Ji = max(J_angles[i], tiny)
-            zi = log(Ji) - log(reference_objectives[i])
+            zi = _multiangle_log_ratio(Ji, reference_objectives[i])
             shift = smooth_beta * (zi - zmax) + log(weights[i])
             shiftmax = max(shiftmax, shift)
         end
@@ -529,21 +541,31 @@ function _multiangle_objective_scales(J_angles::Vector{Float64},
         denom = 0.0
         @inbounds for i in 1:M
             Ji = max(J_angles[i], tiny)
-            zi = log(Ji) - log(reference_objectives[i])
+            zi = _multiangle_log_ratio(Ji, reference_objectives[i])
             shift = smooth_beta * (zi - zmax) + log(weights[i])
             denom += exp(shift - shiftmax)
         end
 
-        correction = shiftmax + log(denom)
+        log_denom = log(denom)
+        correction = shiftmax + log_denom
         value = zmax + correction / smooth_beta
         @inbounds for i in 1:M
             Ji = max(J_angles[i], tiny)
-            zi = log(Ji) - log(reference_objectives[i])
+            zi = _multiangle_log_ratio(Ji, reference_objectives[i])
             shift = smooth_beta * (zi - zmax) + log(weights[i])
             scales[i] = J_angles[i] <= 0.0 ? 0.0 :
                 exp(shift - shiftmax) / (denom * Ji)
         end
         needs_fallback =
+            # A sharp maximum can amplify roundoff in the difference
+            # between two log ratios into a different active angle.
+            smooth_beta * eps(Float64) > sqrt(eps(Float64)) ||
+            # A nearly unit denominator loses small positive terms. For
+            # normalized weights the shift and log can also nearly cancel
+            # before dividing by a small beta.
+            (M > 1 && denom - 1 < sqrt(eps(Float64))) ||
+            abs(correction) < sqrt(eps(Float64)) * (abs(shiftmax) + log_denom) ||
+            _scaled_component_sum_requires_exact(zmax, correction / smooth_beta, value) ||
             _ieee_dense_extreme_factor(smooth_beta, Float64) ||
             any(value -> _ieee_dense_extreme_factor(value, Float64), weights) ||
             any(value -> _ieee_dense_extreme_factor(value, Float64), J_angles) ||

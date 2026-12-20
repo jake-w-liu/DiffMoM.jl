@@ -125,4 +125,47 @@ end
     @test only(curves(s,z).zin_ohm)==load
     @test DiffMoM._network_impedance_reflection(s,z,1.)==gamma
 end
+
+@testset "Ambiguous CSV references and matrix columns reject" begin
+    mktempdir() do dir
+        p=joinpath(dir,"conflict.csv")
+        header="frequency_hz,output_port,input_port,s_real,s_imag"
+        write(p,"# z0_ohm=50\n# z0_ohm=75\n$header\n1,a,a,0,0\n")
+        @test_throws ArgumentError planar_read_sparam_csv(p)
+        for field in split(header,",")
+            write(p,"$header,$field\n1,a,a,0,0,1\n")
+            @test_throws ArgumentError planar_read_sparam_csv(p)
+        end
+        write(p,"# z0_ohm="*repeat("50;",2000)*"50\n$header\n1,a,a,0,0\n")
+        @test_throws ArgumentError planar_read_sparam_csv(p;max_bytes=512)
+    end
+end
+
+@testset "Interpolation preserves constant subnormal samples and references" begin
+    tiny=nextfloat(0.)
+    data=PlanarNetworkData(0:1,[fill(complex(tiny,-tiny),1,1) for k in 1:2];
+        reference_series=[[tiny],[tiny]],port_names=("feed",))
+    @test data.port_names==["feed"]
+    @test only(planar_network_response(data,.5))==complex(tiny,-tiny)
+    @test only(DiffMoM._network_reference_at(data,.5))==tiny
+end
+
+@testset "Reports and network exports reject inconsistent sampled references" begin
+    mktempdir() do dir
+        for change in (:negative,:missing,:extra,:unmatched)
+            data=PlanarNetworkData([0.,1.],[ones(1,1),ones(1,1)];reference_series=[[50.],[75.]])
+            change===:negative && (data.reference_series[2][1]=-1)
+            change===:missing && pop!(data.reference_series)
+            change===:extra && push!(data.reference_series,[20.])
+            change===:unmatched && (data.z0[1]=25.)
+            for writer in (planar_write_report,planar_write_equation_curves,
+                    planar_write_touchstone,planar_write_databank_csv)
+                path=joinpath(dir,"existing")
+                write(path,"existing data")
+                @test_throws ArgumentError writer(path,data)
+                @test read(path,String)=="existing data"
+            end
+        end
+    end
+end
 end

@@ -28,7 +28,10 @@ export analytical_integral_1overR, grad_analytical_integral_1overR,
     scale2 = max(abs(edge2[1]), abs(edge2[2]), abs(edge2[3]))
     (isfinite(scale1) && isfinite(scale2) &&
      scale1 > 0.0 && scale2 > 0.0) || return nothing
-    scaled_normal = cross(edge1 / scale1, edge2 / scale2)
+    # Using a separate length for each edge would hide a very short
+    # side when V1 is a right-angle vertex of a thin triangle.
+    edge_scale = max(scale1, scale2)
+    scaled_normal = cross(edge1 / edge_scale, edge2 / edge_scale)
     normal_norm = norm(scaled_normal)
     (isfinite(normal_norm) && normal_norm > 0.0) || return nothing
     scale = maximum((
@@ -50,25 +53,20 @@ export analytical_integral_1overR, grad_analytical_integral_1overR,
             end
         end
     end
-    # Branching on the signed plane height also has to be certified.  Even
-    # when every normalized coordinate survives, cancellation followed by a
-    # subnormal product can round a genuinely off-plane point onto the plane.
-    scaled_edge1 = edge1 / scale
-    scaled_edge2 = edge2 / scale
-    scaled_offset = point_offset / scale
-    scaled_normal_for_height = cross(scaled_edge1, scaled_edge2)
-    fast_height = dot(scaled_offset, scaled_normal_for_height)
-    if iszero(fast_height)
-        exactly_coplanar = setprecision(
-                BigFloat, _TRIANGLE_GEOMETRY_FALLBACK_PRECISION) do
-            first_big = SVector{3,BigFloat}(BigFloat.(V1))
-            edge1_big = SVector{3,BigFloat}(BigFloat.(V2)) - first_big
-            edge2_big = SVector{3,BigFloat}(BigFloat.(V3)) - first_big
-            offset_big = SVector{3,BigFloat}(BigFloat.(P)) - first_big
-            iszero(dot(offset_big, cross(edge1_big, edge2_big)))
-        end
-        exactly_coplanar || return nothing
+    # The gradient has a one-sided jump. A nonzero rounded triple
+    # product is insufficient to certify a side for a tilted panel.
+    # An axis-parallel panel needs no cancellation check.
+    for d in 1:3
+        iszero(edge1[d]) && iszero(edge2[d]) &&
+            return (origin=V1, scale=scale)
     end
+    a, b, c = edge1 / scale, edge2 / scale, point_offset / scale
+    # Include the terms that cancel inside each component of a × b.
+    terms = abs(c[1]) * (abs(a[2] * b[3]) + abs(a[3] * b[2])) +
+            abs(c[2]) * (abs(a[3] * b[1]) + abs(a[1] * b[3])) +
+            abs(c[3]) * (abs(a[1] * b[2]) + abs(a[2] * b[1]))
+    abs(dot(c, cross(a, b))) <= max(32eps(Float64) * terms, floatmin(Float64)) &&
+        return nothing
     return (origin=V1, scale=scale)
 end
 
@@ -252,7 +250,8 @@ where `û_i = l̂_i × n̂` is the in-plane unit vector normal to edge `i`, `h` 
 signed height of `P` above the triangle plane, and the remaining quantities are
 the same in-plane projections used by [`analytical_integral_1overR`](@ref).
 
-Returns an `SVector{3,Float64}`. This is the gradient counterpart of the scalar
+An interior point on the face gives the principal value, with zero
+normal component. Returns an `SVector{3,Float64}`. This is the gradient counterpart of the scalar
 `analytical_integral_1overR`, used to subtract the `1/R²` singularity of the
 mixed-potential scalar term `∫_T ∇_r G dS'` near the surface.
 """
@@ -267,6 +266,7 @@ function grad_analytical_integral_1overR(P::Vec3, V1::Vec3, V2::Vec3, V3::Vec3)
         (V2 - geometry.origin) / geometry.scale,
         (V3 - geometry.origin) / geometry.scale,
     )
+    value === nothing && return _grad_analytical_integral_1overR_big(P, V1, V2, V3)
     all(isfinite, value) ||
         throw(OverflowError(
             "analytical static triangle-integral gradient is non-finite"))
@@ -278,14 +278,26 @@ end
         P::Vec3, V1::Vec3, V2::Vec3, V3::Vec3)
     return setprecision(
             BigFloat, _TRIANGLE_GEOMETRY_FALLBACK_PRECISION) do
-        point, first, second, third, scale =
+        point, first, second, third, _ =
             _static_triangle_integral_big_geometry(P, V1, V2, V3)
+        # Compute signed distances from unnormalized differences.
+        # A product of four Float64 differences needs at most 8396
+        # bits, even across the full exponent span. The extra bits
+        # cover additions in both cross products and the dot product.
+        distances = setprecision(BigFloat, 8448) do
+            N = cross(second - first, third - first)
+            length_N = norm(N)
+            h = dot(point - first, N) / length_N
+            corners = (first, second, third)
+            d = ntuple(3) do i
+                A = corners[i]
+                e = corners[mod1(i + 1, 3)] - A
+                dot(A - point, cross(e, N)) / (norm(e) * length_N)
+            end
+            (h, d)
+        end
         value = _grad_analytical_integral_1overR_unchecked(
-            (point - first) / scale,
-            SVector{3,BigFloat}(0, 0, 0),
-            (second - first) / scale,
-            (third - first) / scale,
-        )
+            point, first, second, third, distances)
         converted = Vec3(Float64.(value))
         all(isfinite, converted) ||
             throw(OverflowError(
@@ -299,6 +311,7 @@ function _grad_analytical_integral_1overR_unchecked(
     V1::SVector{3,T},
     V2::SVector{3,T},
     V3::SVector{3,T},
+    distances=nothing,
 ) where {T<:AbstractFloat}
     n_T = cross(V2 - V1, V3 - V1)
     n_norm = norm(n_T)
@@ -307,7 +320,7 @@ function _grad_analytical_integral_1overR_unchecked(
     end
     n_T = n_T / n_norm
 
-    h = dot(P - V1, n_T)
+    h = isnothing(distances) ? dot(P - V1, n_T) : distances[1]
     abs_h = abs(h)
     sgn_h = h >= 0.0 ? 1.0 : -1.0
     xi = P - h * n_T   # projection of P onto triangle plane
@@ -316,7 +329,7 @@ function _grad_analytical_integral_1overR_unchecked(
     tang = SVector{3,T}(zero(T), zero(T), zero(T))
     atan_sum = zero(T)
 
-    for (A, B) in edges
+    for (i, (A, B)) in enumerate(edges)
         edge_vec = B - A
         edge_len = norm(edge_vec)
         if iszero(edge_len)
@@ -325,10 +338,14 @@ function _grad_analytical_integral_1overR_unchecked(
         lhat = edge_vec / edge_len
         nhat = cross(lhat, n_T)
 
-        d_i = dot(A - xi, nhat)
-
+        d_i = isnothing(distances) ? dot(A - xi, nhat) : distances[2][i]
         s_minus = dot(A - xi, lhat)
         s_plus  = dot(B - xi, lhat)
+        # Near an edge, a rounded distance can change the solid
+        # angle by π. The Float64 caller uses normalized geometry.
+        if T === Float64 && max(abs_h, abs(d_i), s_minus, -s_plus) <= sqrt(eps(Float64))
+            return nothing
+        end
         R_minus = norm(P - A)
         R_plus  = norm(P - B)
         R0_sq = d_i^2 + h^2
@@ -469,6 +486,78 @@ function self_cell_contribution(
         wq, quad_pts_tm)
 end
 
+# After projection onto either panel, the two wedges at a common
+# vertex overlap in their interiors if none of the four rays
+# separates them. For a shared edge this tests which side of the
+# edge contains each opposite vertex. Use either projection to
+# keep classification independent of source/test order.
+@inline function _wedges_overlap(a, b, c, d, normal, same_orientation)
+    ac = dot(normal, cross(a, c))
+    ad = dot(normal, cross(a, d))
+    bc = dot(normal, cross(b, c))
+    bd = dot(normal, cross(b, d))
+    # Directions are normalized. A common ray alone has zero overlap.
+    tol = 64eps(Float64)
+    (max(ac, ad) > tol && min(bc, bd) < -tol) || return false
+    return same_orientation ?
+        (min(ac, bc) < -tol && max(ad, bd) > tol) :
+        (max(ac, bc) > tol && min(ad, bd) < -tol)
+end
+
+@inline function _folded_panels(mesh, tm, tn, i, j)
+    tri = mesh.tri
+    v = _mesh_vertex(mesh, tri[i, tm])
+    a = LinearAlgebra.normalize(_mesh_vertex(mesh, tri[mod1(i + 1, 3), tm]) - v)
+    b = LinearAlgebra.normalize(_mesh_vertex(mesh, tri[mod1(i + 2, 3), tm]) - v)
+    c = LinearAlgebra.normalize(_mesh_vertex(mesh, tri[mod1(j + 1, 3), tn]) - v)
+    d = LinearAlgebra.normalize(_mesh_vertex(mesh, tri[mod1(j + 2, 3), tn]) - v)
+    u, w = LinearAlgebra.normalize(cross(a, b)), LinearAlgebra.normalize(cross(c, d))
+    t = dot(u, w)
+    # A perpendicular panel projects onto a line. Leave the ordinary
+    # rule unchanged even if a rotation rounded the dot product away from zero.
+    abs(t) <= 64eps(Float64) && return false
+    return _wedges_overlap(a, b, c, d, u, t > 0) ||
+           _wedges_overlap(c, d, a, b, w, t > 0)
+end
+
+@inline function _folded_panels(mesh, tm, tn)
+    for i in 1:3, j in 1:3
+        mesh.tri[i, tm] == mesh.tri[j, tn] &&
+            return _folded_panels(mesh, tm, tn, i, j)
+    end
+    return false
+end
+
+# An edge or vertex in common does not prevent two panels from
+# folding into near coincidence. Extend the affine source to r, then
+# integrate f(r)/R analytically. The remaining numerator is exactly
+# (div_n/2) * (r′ - r), so its quotient by R stays bounded. The high
+# rule for both terms matches the self-cell limit.
+function _folded_cell(mesh, tn, test, src, fm, fn, div_m, div_n,
+                      Am, An, w, k, inv_k2)
+    b = ntuple(i -> _mesh_vertex(mesh, mesh.tri[i, tn]), 3)
+    divprod = conj(div_m) * div_n * inv_k2
+    result = zero(complex(k))
+    for i in eachindex(w)
+        r = test[i]
+        S = _analytical_integral_1overR_unchecked(r, b...)
+        f0 = fn[1] + (div_n / 2) * (r - src[1])
+        inner = (dot(fm[i], f0) - divprod) * (S / (4π))
+        for j in eachindex(w)
+            g = _greens_smooth_unchecked(r, src[j], k)
+            val = (dot(fm[i], fn[j]) - divprod) * g
+            delta = src[j] - r
+            R = norm(delta)
+            if !iszero(R)
+                val += dot(fm[i], (div_n / 2) * (delta / R)) / (4π)
+            end
+            inner += val * (2 * An * w[j])
+        end
+        result += inner * (w[i] * (2 * Am))
+    end
+    return result
+end
+
 """
     adjacent_cell_contribution(mesh, rwg, m_test, n_src, tm, tn,
                                 quad_pts_tm, quad_pts_tn,
@@ -479,6 +568,10 @@ end
 
 Compute the EFIE integral for adjacent triangle pairs (sharing an edge)
 using singularity subtraction.
+
+When the panels fold over each other, subtract the affine source value
+at the observation point and integrate the bounded difference with the
+high rule, as in a self cell.
 
 For coplanar triangles, splits G = G_smooth + 1/(4πR):
 - Smooth part: standard Nq×Nq product quadrature with G_smooth (bounded)
@@ -501,6 +594,12 @@ function adjacent_cell_contribution(
     wq_hi, quad_pts_tm_hi::Vector{Vec3}, quad_pts_tn_hi::Vector{Vec3})
 
     _validate_mesh_rwg_pair(mesh, rwg)
+    if _folded_panels(mesh, tm, tn)
+        fm = [eval_rwg(rwg, m_test, r, tm) for r in quad_pts_tm_hi]
+        fn = [eval_rwg(rwg, n_src, r, tn) for r in quad_pts_tn_hi]
+        return _folded_cell(mesh, tn, quad_pts_tm_hi, quad_pts_tn_hi,
+                            fm, fn, div_m, div_n, Am, An, wq_hi, k, inv(k^2))
+    end
     Nq = length(wq)
     Nq_hi = length(wq_hi)
     CT = complex(typeof(real(k)))

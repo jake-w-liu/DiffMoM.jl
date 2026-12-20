@@ -345,12 +345,13 @@ function _ieee_dense_row_exact_reduction(
         ::Type{R},
         complex_result::Bool,
         ::Val{require_both}=Val(false),
+        columns=axes(matrix, 2),
 ) where {R<:Union{Float32,Float64},require_both}
     sequential_real = zero(R)
     sequential_imag = zero(R)
     real_operations_were_exact = true
     imag_operations_were_exact = true
-    @inbounds for column in axes(matrix, 2)
+    @inbounds for column in columns
         matrix_value = matrix[row, column]
         vector_value = vector[column]
         matrix_real = R(real(matrix_value))
@@ -1408,11 +1409,31 @@ function _solve_factored_linear_system(
     return solution
 end
 
+const _ComplexInteger = Complex{<:Integer}
+const _IntegerOperand = Union{Integer,_ComplexInteger}
+
+@inline function _integer_needs_widening(values, ::Type{T}=Float64) where {T}
+    eltype(values) <: _IntegerOperand || return false
+    R = T <: Union{Float16,ComplexF16,Float32,ComplexF32} ?
+        typeof(real(zero(T))) : Float64
+    return any(z -> z != Complex{R}(z), values)
+end
+
 function _solve_dense_linear_system(
         matrix::AbstractMatrix{<:Number},
         rhs::Union{AbstractVector{<:Number},AbstractMatrix{<:Number}},
         label::AbstractString)
     scalar_type = promote_type(eltype(matrix), eltype(rhs))
+    # A narrow LU or an early RHS conversion can erase an integer unit
+    # that survives cancellation. Promote both inputs before factoring.
+    if _integer_needs_widening(matrix, scalar_type) ||
+       _integer_needs_widening(rhs, scalar_type)
+        scalar_type = promote_type(BigFloat, scalar_type)
+    end
+    if scalar_type <: Union{BigFloat,Complex{BigFloat}}
+        eltype(matrix) === scalar_type || (matrix = scalar_type.(matrix))
+        eltype(rhs) === scalar_type || (rhs = scalar_type.(rhs))
+    end
     factorization = _factor_dense_linear_system(
         matrix, scalar_type, label)
     return _solve_factored_linear_system(
@@ -1663,16 +1684,39 @@ function assemble_full_Z(Z_efie::Matrix{<:Number},
                          theta::AbstractVector;
                          reactive::Bool=false,
                          max_output_bytes::Integer=_default_max_dense_payload_bytes())
+    T = eltype(Z_efie)
+    T <: _IntegerImpedance && (T = float(T))
+    if T <: Real && (reactive || !(eltype(theta) <: Real) ||
+                     any(M -> !(eltype(M) <: Real), Mp))
+        T = Complex{T}
+    end
     output_bytes = _checked_array_payload_bytes(
-        eltype(Z_efie), size(Z_efie)...;
-        label="full impedance-loaded system matrix")
+        T, size(Z_efie)...; label="full impedance-loaded system matrix")
     _enforce_payload_limit(
         output_bytes, max_output_bytes,
         "full impedance-loaded system matrix", "max_output_bytes")
-    Z = copy(Z_efie)
-    assemble_full_Z!(Z, Z_efie, Mp, theta; reactive=reactive)
-    return Z
+    Z = similar(Z_efie, T)
+    _validate_impedance_inputs(Mp, theta, size(Z_efie))
+    return _load_system!(Z, Z_efie, Mp, theta, reactive)
 end
+
+# Base.mightalias does not see through every structured matrix. Inspect
+# their backing buffers. For an unknown wrapper, stage the in-place sum.
+@inline _load_aliases(Z, a) = true
+@inline _load_aliases(Z, a::StridedArray) = Base.mightalias(Z, a)
+@inline _load_aliases(Z, a::AbstractRange) = false
+@inline _load_aliases(Z, a::Diagonal) = _load_aliases(Z, a.diag)
+@inline _load_aliases(Z, a::Union{LinearAlgebra.Bidiagonal,SymTridiagonal}) =
+    _load_aliases(Z, a.dv) || _load_aliases(Z, a.ev)
+@inline _load_aliases(Z, a::LinearAlgebra.Tridiagonal) =
+    _load_aliases(Z, a.dl) || _load_aliases(Z, a.d) || _load_aliases(Z, a.du)
+@inline _load_aliases(Z, a::Union{Transpose,Adjoint,Hermitian,LinearAlgebra.Symmetric,
+                                 LinearAlgebra.AbstractTriangular}) =
+    _load_aliases(Z, parent(a))
+@inline _load_aliases(Z, a::SparseMatrixCSC) = Base.mightalias(Z, a)
+@inline _load_aliases(Z, a::LocalMassMatrix) =
+    Base.mightalias(Z, a.vals) || Base.mightalias(Z, a.rows) ||
+    Base.mightalias(Z, a.cols) || Base.mightalias(Z, a.col_order)
 
 """
     assemble_full_Z!(Z, Z_efie, Mp, theta; reactive=false)
@@ -1688,13 +1732,23 @@ function assemble_full_Z!(Z::Matrix{<:Number},
         throw(DimensionMismatch(
             "output Z has size $(size(Z)), expected $(size(Z_efie))"))
     _validate_impedance_inputs(Mp, theta, size(Z_efie))
+    # Exact retries replay the entire sum, including the original base.
+    # When output overlaps an input, preserve all inputs until completion.
+    if Base.mightalias(Z, Z_efie) || _load_aliases(Z, theta) ||
+            any(M -> _load_aliases(Z, M), Mp)
+        return copyto!(Z, _load_system!(similar(Z), Z_efie, Mp, theta, reactive))
+    end
+    return _load_system!(Z, Z_efie, Mp, theta, reactive)
+end
+
+function _load_system!(output, Z_efie, Mp, theta, reactive)
     _accumulate_scaled_matrices!(
-        Z, Z_efie, Mp,
-        p -> -(reactive ? (1im * theta[p]) : theta[p]),
+        output, Z_efie, Mp,
+        p -> reactive ? -im * _impedance_value(theta[p]) : -_impedance_value(theta[p]),
         "full impedance-loaded system")
-    all(isfinite, Z) ||
+    all(isfinite, output) ||
         error("full impedance-loaded system contains non-finite entries")
-    return Z
+    return output
 end
 
 function _validated_mass_matrix_size(Mp::Vector{<:AbstractMatrix})

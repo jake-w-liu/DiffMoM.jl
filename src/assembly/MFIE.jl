@@ -38,7 +38,8 @@
 #     triangle rule. The outer integrand is then logarithmically singular on
 #     the shared edge or vertex, so the outer integral uses a tensor
 #     Gauss-Legendre rule graded toward it (`_mfie_graded_rules`).
-#   * disjoint panels with overlapping centroid spheres: use the same
+#   * folded neighbors with overlapping projections, or disjoint
+#     panels with overlapping centroid spheres: use the same
 #     inner extraction and split the outer rule at projected source edges.
 #   * remaining pairs: product quadrature with the `quad_order` rule.
 
@@ -479,8 +480,9 @@ end
 Local 3×3 block of `<f_m, n̂ × ∫_{t_n} ∇G × f_n dS'>` restricted to the test
 triangle `tm` for the three RWG half-functions on `tm` (rows) and on `tn`
 (columns), `tm != tn`. Pairs sharing a vertex or an edge use the analytical
-inner integral of `∇(1/R)` and the graded outer rules. Disjoint pairs with
-overlapping centroid spheres use a graded polygon rule. Remaining pairs use
+inner integral of `∇(1/R)` and the graded outer rules. Folded neighbors with
+overlapping projections and disjoint pairs with overlapping centroid
+spheres use a graded polygon rule. Remaining pairs use
 the product rule.
 """
 function _mfie_pair_block(cache::MFIEApplyCache, tm::Int, tn::Int)
@@ -498,8 +500,9 @@ function _mfie_pair_block(cache::MFIEApplyCache, tm::Int, tn::Int)
         throw(ArgumentError("triangles $tm and $tn coincide"))
     twice_area = 2 * cache.areas[tm]
     vertices = cache.vertices[tm]
-    if shared == 0 && _panel_bounds_overlap(
-            cache.centroids[tm], cache.radii[tm], cache.centroids[tn], cache.radii[tn])
+    if (shared == 0 && _panel_bounds_overlap(
+            cache.centroids[tm], cache.radii[tm], cache.centroids[tn], cache.radii[tn])) ||
+       (shared > 0 && _folded_panels(cache.mesh, tm, tn))
         return _mfie_close_block(cache, tm, tn)
     end
     block = zero(MMatrix{3,3,ComplexF64})
@@ -722,9 +725,9 @@ sharing a vertex or an edge integrate `∇(1/R)` over the source triangle in
 closed form, the bounded remainder with the `near_quad_order` triangle rule,
 and the logarithmically singular outer integrand with a tensor Gauss-Legendre
 rule of `singular_quad_points` points per direction graded toward the shared
-edge or vertex. Disjoint triangles with overlapping centroid spheres use
-the same inner extraction and a graded outer rule split at projected source
-edges. Remaining pairs use the `quad_order` product rule. The mesh must
+edge or vertex. Folded neighbors with overlapping projections and disjoint
+triangles with overlapping centroid spheres use the same inner extraction
+and a graded outer rule split at projected source edges. Remaining pairs use the `quad_order` product rule. The mesh must
 be a closed, orientable surface (every triangle edge shared by two
 triangles); each connected component is treated as the boundary of a solid
 conductor, and its outward normal is taken from the sign of its enclosed
@@ -775,7 +778,8 @@ right-hand side is `assemble_excitation(...; formulation=:cfie,
 cfie_alpha=alpha, eta0=eta0)`. `α = 1` returns the EFIE matrix and `α = 0`
 returns `η` times the MFIE matrix exactly. For `0 < α < 1` the CFIE is free
 of the interior resonances of the EFIE and MFIE. Only one `N × N` matrix is
-allocated.
+allocated. The cache budget includes the retained MFIE arrays during EFIE
+cache construction.
 """
 function assemble_Z_cfie(mesh::TriMesh, rwg::RWGData, k;
                          alpha::Real=_DEFAULT_CFIE_ALPHA,
@@ -844,10 +848,18 @@ function _build_cfie_cache(mesh::TriMesh, rwg::RWGData, k;
         near_quad_order=near_quad_order,
         max_cache_bytes=max_cache_bytes,
         singular_quad_points=singular_quad_points)
+    # Both caches remain live. Charge the retained MFIE arrays before
+    # allocating the EFIE adjacency workspace and quadrature storage.
+    retained = _mfie_cache_fixed_payload_bytes(
+        rwg.nedges, ntriangles(mesh), length(mfie.wq), length(mfie.wq_hi),
+        length(mfie.wq_gram), singular_quad_points)
+    remaining = Int(max_cache_bytes) - retained
+    remaining > 0 || throw(ArgumentError(
+        "CFIE cache has no EFIE workspace after reserving $retained MFIE bytes"))
     efie = _build_efie_cache(mesh, rwg, k;
         quad_order=quad_order,
         eta0=eta0,
-        max_cache_bytes=max_cache_bytes,
+        max_cache_bytes=remaining,
         max_adjacency_pairs=max_adjacency_pairs)
     mfie_weight = (1.0 - alpha_value) * eta
     return CFIEApplyCache(efie, mfie, alpha_value, alpha_value, mfie_weight)

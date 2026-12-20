@@ -93,7 +93,16 @@ function planar_read_sparam_csv(path::AbstractString;z0=nothing,
                 isnothing(declared) || throw(ArgumentError("duplicate CSV port declaration"))
                 declared=_network_csv_fields(last(split(text,'=';limit=2)))
             end
-            startswith(text,"# z0_ohm=") && (refs=_network_float.(split(last(split(text,'=';limit=2)),';')))
+            if startswith(text,"# z0_ohm=")
+                isnothing(refs) || throw(ArgumentError("duplicate CSV reference declaration"))
+                values_text=last(split(text,'=';limit=2))
+                count_refs=count(==(';'),values_text)+1
+                _enforce_payload_limit(_checked_payload_sum("CSV references",
+                    _checked_array_payload_bytes(Float64,count_refs),
+                    _checked_array_payload_bytes(ComplexF64,4,length(records))),
+                    max_bytes,"CSV references","max_bytes")
+                refs=_network_float.(split(values_text,';'))
+            end
             continue
         end
         fields=_network_csv_fields(text)
@@ -101,6 +110,7 @@ function planar_read_sparam_csv(path::AbstractString;z0=nothing,
             columns=Dict(v=>i for (i,v) in enumerate(fields))
             for key in ("frequency_hz","output_port","input_port","s_real","s_imag")
                 haskey(columns,key) || throw(ArgumentError("CSV missing required S-parameter columns"))
+                count(==(key),fields)==1 || throw(ArgumentError("duplicate CSV column $key"))
             end
             continue
         end
@@ -111,7 +121,9 @@ function planar_read_sparam_csv(path::AbstractString;z0=nothing,
         isfinite(f) && f>=0 && isfinite(s) && !isempty(p) && !isempty(q) ||
             throw(ArgumentError("invalid S-parameter CSV row at line $line_no"))
         for label in (p,q);label in labels || push!(labels,label);end
-        _enforce_payload_limit(_checked_array_payload_bytes(ComplexF64,4,length(records)+1),
+        _enforce_payload_limit(_checked_payload_sum("CSV records",
+            _checked_array_payload_bytes(ComplexF64,4,length(records)+1),
+            isnothing(refs) ? 0 : sizeof(refs)),
             max_bytes,"S-parameter CSV records","max_bytes")
         push!(records,(f,p,q,s))
     end
@@ -129,6 +141,7 @@ function planar_read_sparam_csv(path::AbstractString;z0=nothing,
     end
     frequencies=sort!(unique(first.(records)));n=length(labels)
     bytes=_checked_payload_sum("CSV network workspace",
+        isnothing(reference_values) ? 0 : sizeof(reference_values),
         _checked_array_payload_bytes(ComplexF64,4length(records)),
         _checked_array_payload_bytes(ComplexF64,length(frequencies),n,n),
         _checked_array_payload_bytes(UInt8,length(frequencies),n,n))
@@ -157,8 +170,8 @@ RMS are determined with scaled errors."""
 function planar_compare_sweeps(candidate::PlanarNetworkData,reference::PlanarNetworkData;
         atol::Real=1e-3,interpolate::Bool=false,renormalize::Bool=false)
     isfinite(atol) && atol>=0 || throw(ArgumentError("comparison tolerance must be finite and nonnegative"))
-    n=_network_series_validate(candidate.frequencies,candidate.s)
-    n==_network_series_validate(reference.frequencies,reference.s) ||
+    n=_network_data_validate(candidate)
+    n==_network_data_validate(reference) ||
         throw(DimensionMismatch("comparison port counts differ"))
     candidate.port_names==reference.port_names || throw(ArgumentError("comparison port names/order differ"))
     quarter=false;worst=(frequency_hz=first(candidate.frequencies),output_port=1,input_port=1)
@@ -226,6 +239,39 @@ function _curve_derivative(x,y,k)
     return (right/(left+right))*before+(left/(left+right))*after
 end
 
+# A slope in radians per Hz can overflow before conversion to seconds.
+# Nonuniform grids can also lose an entire weighted slope if the ratio
+# of their spacings underflows. Recover just the affected stencil.
+@noinline function _curve_wide_delay(x,y,k)
+    n=length(x)
+    n<2 && return NaN
+    first=clamp(k-1,1,max(1,n-2))
+    indices=first:min(first+2,n)
+    all(isfinite,view(y,indices)) || return NaN
+    T=Rational{BigInt}
+    deriv=_curve_derivative(T.(x[indices]),T.(y[indices]),k-first+1)
+    return _network_load_float(-deriv/T(2pi))
+end
+
+function _curve_group_delay(x,y,k)
+    derivative=_curve_derivative(x,y,k)
+    !isfinite(derivative) && return _curve_wide_delay(x,y,k)
+    if length(x)>=3
+        mid=clamp(k,2,length(x)-1)
+        left,right=x[mid]-x[mid-1],x[mid+1]-x[mid]
+        min(left,right)<floatmin(Float64)*max(left,right) && return _curve_wide_delay(x,y,k)
+    end
+    return -derivative/(2pi)
+end
+
+@inline function _curve_reactance(x,f)
+    iszero(x) && return 0.,0.
+    xm,xe=frexp(x)
+    fm,fe=frexp(f)
+    x>0 && return ldexp(xm/(2pi*fm),xe-fe),0.
+    return 0.,ldexp(-inv(2pi*fm*xm),-fe-xe)
+end
+
 """Compute terminated-input impedance, reflection dB/SWR, effective L/C
 and signed resistance quality factor at each port. For two-port sweeps,
 `group_delay_s` is `-d arg(S21)/dω`, with phase unwrapping and a quadratic
@@ -238,18 +284,17 @@ complex power-wave magnitudes do not define a voltage standing-wave ratio.
 L/C at DC is undefined, rather than an extrapolated EM result."""
 function planar_equation_curves(data::PlanarNetworkData;phase_floor::Real=1e-12)
     isfinite(phase_floor) && phase_floor>=0 || throw(ArgumentError("phase_floor must be nonnegative"))
-    n=_network_series_validate(data.frequencies,data.s);nf=length(data.frequencies)
+    n=_network_data_validate(data);nf=length(data.frequencies)
     db=zeros(nf,n);swr=similar(db);zin=zeros(ComplexF64,nf,n)
-    l=fill(NaN,nf,n);c=copy(l);q=copy(l);omega=2pi.*data.frequencies
+    l=fill(NaN,nf,n);c=copy(l);q=copy(l)
     for k in 1:nf,i in 1:n
         s=data.s[k][i,i]
         db[k,i]=_network_magnitude_db(s)
         ref=_network_reference_at(data,data.frequencies[k])[i]
         zin[k,i],swr[k,i]=_network_input_and_swr(s,ref)
         r,x=real(zin[k,i]),imag(zin[k,i])
-        if omega[k]>0 && isfinite(x)
-            l[k,i]=x>0 ? x/omega[k] : 0.
-            c[k,i]=x<0 ? -inv(omega[k]*x) : 0.
+        if data.frequencies[k]>0 && isfinite(x)
+            l[k,i],c[k,i]=_curve_reactance(x,data.frequencies[k])
         end
         q[k,i]=r==0 ? (x==0 ? NaN : Inf) : abs(x)/r
     end
@@ -265,7 +310,7 @@ function planar_equation_curves(data::PlanarNetworkData;phase_floor::Real=1e-12)
             # Multiplying a valid, closely spaced Hz grid by 2pi can merge
             # adjacent Float64 knots. Keep its original coordinates until
             # converting dphase/df to dphase/domega.
-            delay[k]=-_curve_derivative(data.frequencies,phase,k)/(2pi)
+            delay[k]=_curve_group_delay(data.frequencies,phase,k)
         end
     end
     return (frequency_hz=copy(data.frequencies),reflection_db=db,swr=swr,zin_ohm=zin,
@@ -326,7 +371,7 @@ function planar_stripline_benchmark(Y::AbstractMatrix,len::Real,f::Real;
         throw(ArgumentError("benchmark target impedance/error is invalid"))
     line=planar_line_params(Y;phase_hint);gamma=line.gl/len
     imag(gamma)>0 || throw(ArgumentError("benchmark needs a forward propagating identified line branch"))
-    velocity=2pi*f/imag(gamma);c0=299792458.
+    velocity=2pi*(f/imag(gamma));c0=299792458.
     error=abs(line.zc-target_impedance)/target_impedance+abs(velocity-c0)/c0
     return (passed=error<=target_error,absolute_error=Float64(error),target_error=Float64(target_error),
         characteristic_impedance_ohm=line.zc,velocity_m_per_s=velocity,gamma_per_m=gamma)
@@ -349,7 +394,7 @@ and convergence results are printed with their scope; no certification is
 inferred from a finite response grid."""
 function planar_write_report(path::AbstractString,data::PlanarNetworkData;
         name::AbstractString="planar network",convergence=nothing,accuracy=nothing)
-    _network_series_validate(data.frequencies,data.s)
+    _network_data_validate(data)
     reciprocal=maximum(maximum(abs,S-transpose(S)) for S in data.s)
     power=maximum(maximum(svdvals(S)) for S in data.s)
     open(path,"w") do io

@@ -140,6 +140,18 @@ function _optimizer_conditioning_matrix_count(
     )
 end
 
+function _print_optimizer_gmres(preconditioner)
+    if preconditioner === nothing
+        println("  GMRES solver: unpreconditioned")
+        return
+    end
+    detail = hasproperty(preconditioner, :cutoff) ?
+        "cutoff=$(round(preconditioner.cutoff, sigdigits=3))" :
+        string(nameof(typeof(preconditioner)))
+    ratio = round(preconditioner.nnz_ratio * 100, digits=1)
+    println("  GMRES solver: NF preconditioned ($detail, nnz=$ratio%)")
+end
+
 function _optimizer_gmres_forward(
         system::AbstractMatrix,
         rhs::AbstractVector,
@@ -1125,13 +1137,7 @@ function optimize_lbfgs(Z_efie::Matrix{ComplexF64},
                        exact_fallback_check=enforce_exact_workspace,
                    )
 
-    if solver == :gmres && verbose
-        if nf_preconditioner !== nothing
-            println("  GMRES solver: NF preconditioned (cutoff=$(round(nf_preconditioner.cutoff, sigdigits=3)), nnz=$(round(nf_preconditioner.nnz_ratio*100, digits=1))%)")
-        else
-            println("  GMRES solver: unpreconditioned")
-        end
-    end
+    solver == :gmres && verbose && _print_optimizer_gmres(nf_preconditioner)
 
     # L-BFGS history
     s_list = Vector{Vector{Float64}}()
@@ -1589,13 +1595,7 @@ function optimize_directivity(Z_efie::Matrix{ComplexF64},
                        exact_fallback_check=enforce_exact_workspace,
                    )
 
-    if solver == :gmres && verbose
-        if nf_preconditioner !== nothing
-            println("  GMRES solver: NF preconditioned (cutoff=$(round(nf_preconditioner.cutoff, sigdigits=3)), nnz=$(round(nf_preconditioner.nnz_ratio*100, digits=1))%)")
-        else
-            println("  GMRES solver: unpreconditioned")
-        end
-    end
+    solver == :gmres && verbose && _print_optimizer_gmres(nf_preconditioner)
 
     s_list = Vector{Vector{Float64}}()
     y_list = Vector{Vector{Float64}}()

@@ -40,7 +40,21 @@ end
     if rhs isa Vector{ComplexF64}
         return rhs
     end
-    return Vector{ComplexF64}(rhs)
+    return _check_complex_rhs_range(Vector{ComplexF64}(rhs), rhs)
+end
+
+const _LosslessComplexF64Input = Union{Base.IEEEFloat,Complex{<:Base.IEEEFloat}}
+
+function _check_complex_rhs_range(converted, rhs)
+    if !(eltype(rhs) <: _LosslessComplexF64Input)
+        for (z, original) in zip(converted, rhs)
+            (!isfinite(z) ||
+             (iszero(real(z)) && !iszero(real(original))) ||
+             (iszero(imag(z)) && !iszero(imag(original)))) &&
+                throw(ArgumentError("RHS component is outside the representable ComplexF64 range"))
+        end
+    end
+    return converted
 end
 
 @inline function _gmres_final_residual(stats)
@@ -81,14 +95,39 @@ function _gmres_max_component_exponent(values)
     @inbounds for value in values
         peak = max(peak, abs(Float64(real(value))), abs(Float64(imag(value))))
     end
+    isfinite(peak) ||
+        throw(ArgumentError("GMRES requires finite components in the ComplexF64 range"))
     return iszero(peak) ? typemin(Int) : exponent(peak)
 end
 
+const _GMRESSparseTriangle = Union{
+    Hermitian{<:Number,<:SparseArrays.AbstractSparseMatrixCSC},
+    LinearAlgebra.Symmetric{<:Number,<:SparseArrays.AbstractSparseMatrixCSC}}
+
+@inline function _gmres_triangle_entry(A::_GMRESSparseTriangle, j, k)
+    storage = parent(A)
+    i = rowvals(storage)[k]
+    value = nonzeros(storage)[k]
+    (A.uplo == 'U' ? i > j : i < j) && return zero(value)
+    return A isa Hermitian && i == j ? real(value) : value
+end
+
 @inline function _gmres_known_operator_values(A::AbstractMatrix)
-    if A isa StridedMatrix
+    if (A isa Adjoint || A isa Transpose) && parent(A) isa AbstractMatrix
+        return _gmres_known_operator_values(parent(A))
+    elseif _gmres_is_stored_dense(A)
         return A
-    elseif A isa SparseMatrixCSC
+    elseif A isa SparseArrays.AbstractSparseMatrixCSC
         return nonzeros(A)
+    elseif A isa _GMRESSparseTriangle
+        return (_gmres_triangle_entry(A, j, k)
+                for j in axes(A, 2) for k in nzrange(parent(A), j))
+    elseif A isa Diagonal
+        return A.diag
+    elseif _gmres_is_stored_band(A)
+        return (A[i,j] for i in axes(A,1) for j in _gmres_row_columns(A,i))
+    elseif A isa LocalMassMatrix
+        return A.vals
     end
     return nothing
 end
@@ -120,9 +159,17 @@ end
 end
 
 function _gmres_scaled_operator(
-        A::StridedMatrix,
+        A::AbstractMatrix,
         shift::Int,
         label::AbstractString)
+    if _gmres_is_stored_band(A)
+        n = size(A,1)
+        d = [_gmres_scale_value(A[i,i], shift, label) for i in 1:n]
+        _gmres_stored_leaf(A) isa Diagonal && return Diagonal(d)
+        dl = [_gmres_scale_value(A[i+1,i], shift, label) for i in 1:n-1]
+        du = [_gmres_scale_value(A[i,i+1], shift, label) for i in 1:n-1]
+        return LinearAlgebra.Tridiagonal(dl, d, du)
+    end
     scaled = Matrix{ComplexF64}(undef, size(A))
     @inbounds for index in eachindex(A)
         scaled[index] = _gmres_scale_value(A[index], shift, label)
@@ -130,8 +177,33 @@ function _gmres_scaled_operator(
     return scaled
 end
 
+_gmres_scaled_operator(A::Adjoint, shift::Int, label::AbstractString) =
+    adjoint(_gmres_scaled_operator(parent(A), shift, label))
+
+_gmres_scaled_operator(A::Transpose, shift::Int, label::AbstractString) =
+    transpose(_gmres_scaled_operator(parent(A), shift, label))
+
+function _gmres_scaled_operator(A::Diagonal, shift::Int, label::AbstractString)
+    return Diagonal([_gmres_scale_value(v, shift, label) for v in A.diag])
+end
+
+function _gmres_scaled_operator(A::LocalMassMatrix, shift::Int, label::AbstractString)
+    # The canonical column order already has sorted rows and no duplicates.
+    # Write the scaled CSC directly, with one set of storage arrays.
+    pointers = zeros(Int, A.n + 1)
+    pointers[1] = 1
+    rows = A.rows[A.col_order]
+    values = Vector{ComplexF64}(undef, length(rows))
+    for (k, j) in enumerate(A.col_order)
+        pointers[A.cols[j] + 1] += 1
+        values[k] = _gmres_scale_value(A.vals[j], shift, label)
+    end
+    cumsum!(pointers, pointers)
+    return SparseMatrixCSC(A.n, A.n, pointers, rows, values)
+end
+
 function _gmres_scaled_operator(
-        A::SparseMatrixCSC,
+        A::SparseArrays.AbstractSparseMatrixCSC,
         shift::Int,
         label::AbstractString)
     scaled = SparseMatrixCSC{ComplexF64,Int}(A)
@@ -142,23 +214,49 @@ function _gmres_scaled_operator(
     return scaled
 end
 
+function _gmres_scaled_operator(A::_GMRESSparseTriangle, shift::Int, label::AbstractString)
+    scaled = SparseMatrixCSC{ComplexF64,Int}(parent(A))
+    for j in axes(scaled, 2), k in nzrange(scaled, j)
+        nonzeros(scaled)[k] = _gmres_scale_value(_gmres_triangle_entry(A, j, k), shift, label)
+    end
+    triangle = A.uplo == 'U' ? :U : :L
+    return A isa Hermitian ? Hermitian(scaled, triangle) : LinearAlgebra.Symmetric(scaled, triangle)
+end
+
 function _gmres_scaled_problem(
         A::AbstractMatrix,
         rhs::Vector{ComplexF64},
         label::AbstractString,
         max_workspace_bytes::Int,
-        krylov_workspace_bytes::Int)
+        krylov_workspace_bytes::Int;
+        promote_adjoint::Bool=false)
     operator_values = _gmres_known_operator_values(A)
+    # A nested sparse wrapper can contain implicit unit entries or mask
+    # extreme values in its inactive triangle. Scale its logical CSC form.
+    if operator_values === nothing && _gmres_is_stored_sparse(A)
+        storage = _true_residual_sparse_storage_bytes(A)
+        peak = _true_residual_sparse_materialization_copies(A) * storage
+        peak + krylov_workspace_bytes <= max_workspace_bytes ||
+            throw(ArgumentError("$label sparse wrapper exceeds max_workspace_bytes"))
+        return _gmres_scaled_problem(
+            sparse(A), rhs, label, max_workspace_bytes - Int(storage), krylov_workspace_bytes;
+            promote_adjoint)
+    end
     operator_exponent = operator_values === nothing ?
                         typemin(Int) :
                         _gmres_max_component_exponent(operator_values)
     rhs_exponent = _gmres_max_component_exponent(rhs)
+    # Krylov compares both the Arnoldi norm and the triangular pivot
+    # against eps(Float64)^(3/4) in absolute units. Leave headroom for
+    # vectors that nearly lie in the current Krylov subspace.
     operator_extreme = operator_exponent != typemin(Int) &&
-                       (operator_exponent < -128 ||
+                       (operator_exponent < -16 ||
                         operator_exponent > 128)
     rhs_extreme = any(
         value -> _ieee_dense_extreme_factor(value, Float64), rhs)
-    (operator_extreme || rhs_extreme) || return A, rhs, 0
+    copy_for_adjoint = promote_adjoint && operator_values !== nothing
+    (operator_extreme || rhs_extreme || copy_for_adjoint) ||
+        return A, rhs, 0, operator_exponent
 
     operator_shift = operator_exponent == typemin(Int) ?
                      0 : -operator_exponent
@@ -168,13 +266,19 @@ function _gmres_scaled_problem(
                 operator_shift : -rhs_exponent
 
     extra_bytes = BigInt(0)
-    if !iszero(operator_shift)
-        if A isa StridedMatrix
+    if !iszero(operator_shift) || copy_for_adjoint
+        leaf = _gmres_stored_leaf(A)
+        if leaf isa StridedMatrix
             extra_bytes += BigInt(sizeof(ComplexF64)) * length(A)
-        elseif A isa SparseMatrixCSC
+        elseif leaf isa Diagonal
+            extra_bytes += BigInt(sizeof(ComplexF64)) * length(leaf.diag)
+        elseif leaf isa _GMRESBand
+            extra_bytes += BigInt(sizeof(ComplexF64)) * (3BigInt(size(A,1)) - 2)
+        elseif leaf isa SparseArrays.AbstractSparseMatrixCSC || leaf isa LocalMassMatrix
             # Stored nonzeros are copied into a ComplexF64 sparse matrix; CSC
             # column pointers and row indices are retained alongside them.
-            extra_bytes += BigInt(sizeof(ComplexF64) + sizeof(Int)) * nnz(A)
+            entries = leaf isa LocalMassMatrix ? length(leaf.vals) : nnz(leaf)
+            extra_bytes += BigInt(sizeof(ComplexF64) + sizeof(Int)) * entries
             extra_bytes += BigInt(sizeof(Int)) * (size(A, 2) + 1)
         end
     end
@@ -186,18 +290,10 @@ function _gmres_scaled_problem(
             "$label Krylov and scaling workspaces require $total_bytes raw " *
             "bytes, exceeding max_workspace_bytes=$max_workspace_bytes"))
 
-    scaled_A = if iszero(operator_shift)
-        A
-    elseif A isa StridedMatrix || A isa SparseMatrixCSC
+    # Unknown matrix-free operators have a zero operator shift. Their RHS
+    # can still be normalized by a change of variables.
+    scaled_A = iszero(operator_shift) && !copy_for_adjoint ? A :
         _gmres_scaled_operator(A, operator_shift, "$label operator")
-    else
-        # An unknown matrix-free operator cannot be safely rescaled without
-        # knowing whether its own mul! already loses exponent range. Variable
-        # scaling still normalizes a tiny or huge RHS.
-        solution_shift = rhs_exponent == typemin(Int) ? 0 : rhs_exponent
-        rhs_shift = rhs_exponent == typemin(Int) ? 0 : -rhs_exponent
-        A
-    end
 
     scaled_rhs = if iszero(rhs_shift)
         rhs
@@ -209,8 +305,61 @@ function _gmres_scaled_problem(
         end
         result
     end
-    return scaled_A, scaled_rhs, solution_shift
+    return scaled_A, scaled_rhs, solution_shift, operator_exponent + operator_shift
 end
+
+# An inverse built in the original units can drive a well-conditioned
+# scaled operator below Krylov's absolute breakdown threshold. Choose one
+# power of two from the first application and keep it fixed for the entire
+# solve, including restarts and right-preconditioned solution recovery.
+mutable struct _EquilibratedGMRESInverse{P}
+    op::P
+    operator_exponent::Int
+    shift::Union{Nothing,Int}
+end
+
+Base.size(P::_EquilibratedGMRESInverse) = size(P.op)
+Base.eltype(P::_EquilibratedGMRESInverse) = eltype(P.op)
+
+function LinearAlgebra.mul!(y::AbstractVector, P::_EquilibratedGMRESInverse,
+                            x::AbstractVector)
+    if P.op.P isa DiagonalPreconditionerData
+        data = P.op.P
+        _validate_preconditioner_application_lengths(data, y, x)
+        if P.shift === nothing
+            exponent = _gmres_max_component_exponent(data.dinv)
+            gain = exponent == typemin(Int) ? 0 : exponent + P.operator_exponent
+            P.shift = -16 <= gain <= 128 ? 0 : -gain
+        end
+        shift = P.shift::Int
+        iszero(shift) && return mul!(y, P.op, x)
+        # Scale the known inverse diagonal before its first multiplication.
+        # The product can overflow even with a normalized RHS.
+        for i in eachindex(y, x, data.dinv)
+            d = _gmres_scale_value(data.dinv[i], shift, "GMRES diagonal")
+            y[i] = (P.op isa NearFieldAdjointOperator ? conj(d) : d) * x[i]
+        end
+        return y
+    end
+    source = P.shift === nothing ? _gmres_max_component_exponent(x) : 0
+    mul!(y, P.op, x)
+    if P.shift === nothing
+        target = _gmres_max_component_exponent(y)
+        gain = min(source, target) == typemin(Int) ? 0 :
+               target - source + P.operator_exponent
+        P.shift = -16 <= gain <= 128 ? 0 : -gain
+    end
+    shift = P.shift::Int
+    if !iszero(shift)
+        for i in eachindex(y)
+            y[i] = _gmres_scale_value(y[i], shift, "GMRES preconditioner")
+        end
+    end
+    return y
+end
+
+@inline _gmres_inverse(op, operator_exponent) = operator_exponent == typemin(Int) ?
+    op : _EquilibratedGMRESInverse(op, operator_exponent, nothing)
 
 function _gmres_recover_solution!(
         solution::Vector{ComplexF64},
@@ -234,6 +383,7 @@ end
 @inline function _gmres_stored_leaf(A::AbstractMatrix)
     current = A
     while current isa Adjoint || current isa Transpose ||
+          current isa LinearAlgebra.AbstractTriangular ||
           current isa Hermitian || current isa LinearAlgebra.Symmetric
         current = parent(current)
     end
@@ -242,6 +392,22 @@ end
 
 @inline function _gmres_is_stored_dense(A::AbstractMatrix)
     return _gmres_stored_leaf(A) isa StridedMatrix
+end
+
+const _GMRESBand = Union{Diagonal,LinearAlgebra.Bidiagonal,
+                         LinearAlgebra.Tridiagonal,SymTridiagonal}
+@inline _gmres_is_stored_band(A) = _gmres_stored_leaf(A) isa _GMRESBand
+
+@inline function _gmres_row_columns(A, row)
+    leaf = _gmres_stored_leaf(A)
+    leaf isa Diagonal && return row:row
+    leaf isa _GMRESBand || return axes(A, 2)
+    lo = max(1, row-1)
+    hi = min(size(A,2), row+1)
+    if A isa LinearAlgebra.Bidiagonal
+        return A.uplo == 'U' ? (row:hi) : (lo:row)
+    end
+    return lo:hi
 end
 
 @inline function _gmres_is_stored_sparse(A::AbstractMatrix)
@@ -258,10 +424,13 @@ end
 @inline function _true_residual_sparse_storage_bytes(A::AbstractMatrix)
     sparse_matrix = _gmres_stored_leaf(A)
     structured_wrapper = false
+    implicit_diagonal = false
     current = A
     while current !== sparse_matrix
         structured_wrapper |= current isa Hermitian ||
                               current isa LinearAlgebra.Symmetric
+        implicit_diagonal |= current isa LinearAlgebra.UnitUpperTriangular ||
+                             current isa LinearAlgebra.UnitLowerTriangular
         current = parent(current)
     end
     stored_entries = if structured_wrapper
@@ -269,6 +438,7 @@ end
     else
         BigInt(nnz(sparse_matrix))
     end
+    implicit_diagonal && (stored_entries += size(A, 1))
     return BigInt(sizeof(eltype(sparse_matrix)) + sizeof(Int)) *
            stored_entries +
            BigInt(sizeof(Int)) * (size(A, 2) + 1)
@@ -280,6 +450,7 @@ end
     depth = 0
     current = A
     while current isa Adjoint || current isa Transpose ||
+          current isa LinearAlgebra.AbstractTriangular ||
           current isa Hermitian || current isa LinearAlgebra.Symmetric
         depth += 1
         current = parent(current)
@@ -298,7 +469,7 @@ function _true_residual_workspace_bytes(
     length_big = BigInt(output_length)
     array_bytes = BigInt(sizeof(ComplexF64)) * length_big
     array_bytes += 2 * cld(length_big, 64) * sizeof(UInt64)
-    if _gmres_is_stored_dense(A)
+    if _gmres_is_stored_dense(A) || _gmres_is_stored_band(A)
         array_bytes += 2 * BigInt(sizeof(Float64)) * length_big
     elseif _gmres_is_stored_sparse(A) || _gmres_is_stored_local_mass(A)
         array_bytes += 4 * BigInt(sizeof(Float64)) * length_big
@@ -326,6 +497,12 @@ function _true_residual_workspace_bytes(
     return Int(total)
 end
 
+@inline _residual_narrows(::_LosslessComplexF64Input) = false
+@inline _residual_narrows(value) = value != ComplexF64(value)
+
+@inline _residual_factor_needs_exact(value) =
+    _ieee_dense_extreme_factor(value, Float64) || _residual_narrows(value)
+
 function _true_residual_dense_fallback_rows(
         A::AbstractMatrix,
         x::AbstractVector,
@@ -337,18 +514,19 @@ function _true_residual_dense_fallback_rows(
     real_error_bounds = zeros(Float64, length(product))
     imag_error_bounds = zeros(Float64, length(product))
     error_factor = _ieee_product_error_factor(
-        Float64, 2, size(A, 2))
+        Float64, 2, _gmres_is_stored_band(A) ? min(3,size(A,2)) : size(A, 2))
     @inbounds for row in axes(A, 1)
         real_magnitude = 0.0
         imag_magnitude = 0.0
         has_extreme_factor = false
-        for column in axes(A, 2)
+        columns = _gmres_row_columns(A, row)
+        for column in columns
             matrix_value = A[row, column]
             vector_value = x[column]
             if !iszero(matrix_value) && !iszero(vector_value)
                 has_extreme_factor |=
-                    _ieee_dense_extreme_factor(matrix_value, Float64) ||
-                    _ieee_dense_extreme_factor(vector_value, Float64)
+                    _residual_factor_needs_exact(matrix_value) ||
+                    _residual_factor_needs_exact(vector_value)
             end
             matrix_real = Float64(real(matrix_value))
             matrix_imag = Float64(imag(matrix_value))
@@ -365,7 +543,7 @@ function _true_residual_dense_fallback_rows(
         sequential_real, sequential_imag,
         real_operations_were_exact, imag_operations_were_exact =
             _ieee_dense_row_exact_reduction(
-                A, x, row, Float64, true, Val(true))
+                A, x, row, Float64, true, Val(true), columns)
         exact_rows[row] = !has_extreme_factor &&
                           real_operations_were_exact &&
                           imag_operations_were_exact &&
@@ -408,8 +586,8 @@ function _true_residual_sparse_fallback_rows(
             matrix_value = values[position]
             if !iszero(matrix_value) && !iszero(vector_value)
                 fallback_rows[row] |=
-                    _ieee_dense_extreme_factor(matrix_value, Float64) ||
-                    _ieee_dense_extreme_factor(vector_value, Float64)
+                    _residual_factor_needs_exact(matrix_value) ||
+                    _residual_factor_needs_exact(vector_value)
             end
             matrix_real = Float64(real(matrix_value))
             matrix_imag = Float64(imag(matrix_value))
@@ -482,8 +660,8 @@ function _true_residual_local_mass_fallback_rows(
         vector_value = x[column]
         if !iszero(matrix_value) && !iszero(vector_value)
             fallback_rows[row] |=
-                _ieee_dense_extreme_factor(matrix_value, Float64) ||
-                _ieee_dense_extreme_factor(vector_value, Float64)
+                _residual_factor_needs_exact(matrix_value) ||
+                _residual_factor_needs_exact(vector_value)
         end
         matrix_real = Float64(real(matrix_value))
         matrix_imag = Float64(imag(matrix_value))
@@ -537,7 +715,7 @@ function _true_residual_fallback_rows(
         A::AbstractMatrix,
         x::AbstractVector,
         product::Vector{ComplexF64})
-    if _gmres_is_stored_dense(A)
+    if _gmres_is_stored_dense(A) || _gmres_is_stored_band(A)
         return _true_residual_dense_fallback_rows(A, x, product)
     elseif A isa SparseArrays.AbstractSparseMatrixCSC
         return _true_residual_sparse_fallback_rows(A, x, product)
@@ -627,10 +805,27 @@ end
     return BigFloat(scale)^2 * BigFloat(sumsq)
 end
 
+# Each lossy RHS entry already belongs to an exact row. Include that
+# same entry at its original precision in the normalizing norm.
+function _true_residual_rhs_squared(rhs::AbstractVector, fallback_rows::BitVector)
+    if eltype(rhs) <: _LosslessComplexF64Input
+        return _true_residual_bigfloat_sumsq(_true_residual_scaled_sumsq(rhs)...)
+    end
+    total = _true_residual_bigfloat_sumsq(
+        _true_residual_scaled_sumsq(rhs, fallback_rows; selected=false)...)
+    @inbounds for i in eachindex(rhs, fallback_rows)
+        fallback_rows[i] && (total += abs2(Complex{BigFloat}(rhs[i])))
+    end
+    return total
+end
+
 function _true_residual_exact_term_count(
         A::AbstractMatrix,
         fallback_rows::BitVector)
-    if _gmres_is_stored_dense(A)
+    if _gmres_is_stored_band(A)
+        return sum(row -> fallback_rows[row] ? length(_gmres_row_columns(A, row)) : 0,
+                   axes(A,1); init=BigInt(0))
+    elseif _gmres_is_stored_dense(A)
         return BigInt(count(fallback_rows)) * size(A, 2)
     elseif A isa SparseArrays.AbstractSparseMatrixCSC
         # Each position contributes at most one. A Vector's length fits
@@ -698,12 +893,10 @@ end
     order = wrapped ? matrix.col_order : eachindex(matrix.vals)
     residual_scale, residual_sumsq = _true_residual_scaled_sumsq(
         residual, fallback_rows; selected=false)
-    rhs_scale, rhs_sumsq = _true_residual_scaled_sumsq(rhs)
     return setprecision(BigFloat, _IEEE_DENSE_PRODUCT_FALLBACK_PRECISION) do
         residual_squared = _true_residual_bigfloat_sumsq(
             residual_scale, residual_sumsq)
-        rhs_squared = _true_residual_bigfloat_sumsq(
-            rhs_scale, rhs_sumsq)
+        rhs_squared = _true_residual_rhs_squared(rhs, fallback_rows)
         position = firstindex(order)
         @inbounds for row in axes(A, 1)
             if fallback_rows[row]
@@ -786,7 +979,6 @@ end
             A, x, rhs, residual, fallback_rows)
     residual_scale, residual_sumsq = _true_residual_scaled_sumsq(
         residual, fallback_rows; selected=false)
-    rhs_scale, rhs_sumsq = _true_residual_scaled_sumsq(rhs)
     ieee_types = Union{Float32,Float64,ComplexF32,ComplexF64}
     adaptive = A isa Union{StridedMatrix,Adjoint{<:Any,<:StridedMatrix}} &&
                eltype(A) <: ieee_types && eltype(x) <: ieee_types &&
@@ -806,13 +998,14 @@ end
     # bound the count by span/53. Saturation uses the MPFR row path below.
     real_parts = expansion_inputs ? Vector{Float64}(undef, _RESIDUAL_EXPANSION_SLOTS) : Float64[]
     imag_parts = expansion_inputs ? Vector{Float64}(undef, _RESIDUAL_EXPANSION_SLOTS) : Float64[]
-    cached_x = adaptive && !expansion_inputs && cache_bytes <= remaining ?
+    reuse = adaptive && rounding(BigFloat) === RoundNearest
+    cached_x = adaptive && !reuse && !expansion_inputs && cache_bytes <= remaining ?
                [_true_residual_exact_ieee(value) for value in x] : nothing
     return setprecision(BigFloat, _IEEE_DENSE_PRODUCT_FALLBACK_PRECISION) do
         residual_squared = _true_residual_bigfloat_sumsq(
             residual_scale, residual_sumsq)
-        rhs_squared = _true_residual_bigfloat_sumsq(
-            rhs_scale, rhs_sumsq)
+        rhs_squared = _true_residual_rhs_squared(rhs, fallback_rows)
+        work = nothing
         @inbounds for row in axes(A, 1)
             if fallback_rows[row]
                 row_in_band = expansion_inputs &&
@@ -820,7 +1013,13 @@ end
                 row_residual = row_in_band ?
                     _true_residual_expansion_row(
                         A, row, x, rhs[row], real_parts, imag_parts) : nothing
-                if row_residual === nothing
+                if row_residual === nothing && reuse
+                    # The common short-expansion path needs no MPFR scratch.
+                    # Allocate once on the first wide or saturated row.
+                    work === nothing && (work = _residual_row_workspace())
+                    residual_squared += _dense_row_abs2!(work, A, row, x, rhs[row])
+                    continue
+                elseif row_residual === nothing
                     row_residual = if adaptive
                         bits = _true_residual_dot_precision(A, row, x_bits, rhs[row])
                         setprecision(BigFloat, bits) do
@@ -828,7 +1027,7 @@ end
                         end
                     else
                         total = zero(Complex{BigFloat})
-                        for column in axes(A, 2)
+                        for column in _gmres_row_columns(A, row)
                             total += Complex{BigFloat}(A[row, column]) *
                                      Complex{BigFloat}(x[column])
                         end
@@ -867,22 +1066,40 @@ end
 
 const _ResidualIEEE = Union{Float32,Float64,ComplexF32,ComplexF64}
 
+_residual_row_workspace() =
+    (BigFloat(0.0), BigFloat(0.0), BigFloat(0.0; precision=128))
+
+@inline function _residual_row_start!(work::NTuple{3,BigFloat}, rhs::_ResidualIEEE)
+    _residual_set_double!(work[1], -Float64(real(rhs)))
+    _residual_set_double!(work[2], -Float64(imag(rhs)))
+end
+
+@inline function _residual_row_accumulate!(work::NTuple{3,BigFloat}, a, b)
+    re, im, tmp = work
+    ar, ai = Float64(real(a)), Float64(imag(a))
+    br, bi = Float64(real(b)), Float64(imag(b))
+    _residual_add_product!(re, tmp, ar, br)
+    _residual_add_product!(re, tmp, -ai, bi)
+    _residual_add_product!(im, tmp, ar, bi)
+    _residual_add_product!(im, tmp, ai, br)
+end
+
+function _dense_row_abs2!(work::NTuple{3,BigFloat}, A, row, x, rhs::_ResidualIEEE)
+    _residual_row_start!(work, rhs)
+    @inbounds for column in axes(A, 2)
+        _residual_row_accumulate!(work, A[row, column], x[column])
+    end
+    return abs2(Complex{BigFloat}(work[1], work[2]))
+end
+
 function _sparse_row_abs2!(
         work::NTuple{3,BigFloat}, values::Vector{<:_ResidualIEEE},
         columns, positions, x::Vector{<:_ResidualIEEE}, rhs::_ResidualIEEE)
-    re, im, tmp = work
-    _residual_set_double!(re, -Float64(real(rhs)))
-    _residual_set_double!(im, -Float64(imag(rhs)))
+    _residual_row_start!(work, rhs)
     for position in positions
-        a, b = values[position], x[columns[position]]
-        ar, ai = Float64(real(a)), Float64(imag(a))
-        br, bi = Float64(real(b)), Float64(imag(b))
-        _residual_add_product!(re, tmp, ar, br)
-        _residual_add_product!(re, tmp, -ai, bi)
-        _residual_add_product!(im, tmp, ar, bi)
-        _residual_add_product!(im, tmp, ai, br)
+        _residual_row_accumulate!(work, values[position], x[columns[position]])
     end
-    return abs2(Complex{BigFloat}(re, im))
+    return abs2(Complex{BigFloat}(work[1], work[2]))
 end
 
 @noinline function _mixed_true_residual_ratio_bigfloat(
@@ -898,19 +1115,16 @@ end
     values = nonzeros(row_matrix)
     residual_scale, residual_sumsq = _true_residual_scaled_sumsq(
         residual, fallback_rows; selected=false)
-    rhs_scale, rhs_sumsq = _true_residual_scaled_sumsq(rhs)
     return setprecision(BigFloat, _IEEE_DENSE_PRODUCT_FALLBACK_PRECISION) do
         residual_squared = _true_residual_bigfloat_sumsq(
             residual_scale, residual_sumsq)
-        rhs_squared = _true_residual_bigfloat_sumsq(
-            rhs_scale, rhs_sumsq)
+        rhs_squared = _true_residual_rhs_squared(rhs, fallback_rows)
         reuse = eltype(A) <: _ResidualIEEE && values isa Vector{<:_ResidualIEEE} &&
                 x isa Vector{<:_ResidualIEEE} && rhs isa Vector{<:_ResidualIEEE} &&
                 rounding(BigFloat) === RoundNearest
         # Only these fresh, call-local objects are mutated. The squared norm
         # is still rounded and accumulated at the original outer precision.
-        work = reuse ? (BigFloat(0.0), BigFloat(0.0),
-                        BigFloat(0.0; precision=128)) : nothing
+        work = reuse ? _residual_row_workspace() : nothing
         @inbounds for row in axes(A, 1)
             if fallback_rows[row]
                 if work !== nothing
@@ -934,11 +1148,27 @@ end
     end
 end
 
+# An opaque operator supplies only its product. When the physical RHS
+# narrows, subtract in wide arithmetic before rounding the final ratio.
+function _operator_true_residual_ratio_bigfloat(product, rhs)
+    return setprecision(BigFloat, _IEEE_DENSE_PRODUCT_FALLBACK_PRECISION) do
+        residual_squared = zero(BigFloat)
+        rhs_squared = zero(BigFloat)
+        for i in eachindex(product, rhs)
+            original = Complex{BigFloat}(rhs[i])
+            residual_squared += abs2(Complex{BigFloat}(product[i]) - original)
+            rhs_squared += abs2(original)
+        end
+        return Float64(sqrt(residual_squared / rhs_squared))
+    end
+end
+
 function _true_residual_ratio(
         A::AbstractMatrix,
         x::AbstractVector,
         rhs::Vector{ComplexF64},
         label::AbstractString;
+        original_rhs=rhs,
         max_true_residual_exact_terms::Integer=_DEFAULT_MAX_TRUE_RESIDUAL_EXACT_TERMS)
     exact_term_limit = _validated_nonnegative_resource_limit(
         "max_true_residual_exact_terms", max_true_residual_exact_terms)
@@ -959,14 +1189,31 @@ function _true_residual_ratio(
     mul!(residual, residual_operator, x)
     analysis = _true_residual_fallback_rows(
         residual_operator, x, residual)
+    if analysis === nothing && original_rhs !== rhs && any(_residual_narrows, original_rhs)
+        _enforce_true_residual_exact_work(0, length(rhs), label;
+            max_true_residual_exact_terms=exact_term_limit)
+        return _operator_true_residual_ratio_bigfloat(residual, original_rhs)
+    end
+    halved = false
     @inbounds for index in eachindex(residual, rhs)
         product = residual[index]
-        difference = product - rhs[index]
+        difference = halved ? 0.5product - 0.5rhs[index] : product - rhs[index]
         if analysis === nothing
-            isfinite(difference) ||
-                error("$label true residual is non-finite at index $index.")
+            if !isfinite(difference)
+                isfinite(product) ||
+                    error("$label true residual is non-finite at index $index.")
+                # Oppositely signed finite operands can overflow subtraction.
+                # Scale every residual component by the same power of two.
+                for j in 1:index-1
+                    residual[j] *= 0.5
+                end
+                halved = true
+                difference = 0.5product - 0.5rhs[index]
+            end
         else
             fallback_rows = analysis.fallback
+            fallback_rows[index] |=
+                original_rhs !== rhs && _residual_narrows(original_rhs[index])
             if !fallback_rows[index] &&
                _true_residual_difference_requires_exact(
                    product,
@@ -998,12 +1245,24 @@ function _true_residual_ratio(
             )
         end
         return _mixed_true_residual_ratio_bigfloat(
-            residual_operator, x, rhs, residual, analysis.fallback)
+            residual_operator, x, original_rhs, residual, analysis.fallback)
     end
     rhs_norm = norm(rhs)
     residual_norm = norm(residual)
     if iszero(rhs_norm)
         return iszero(residual_norm) ? 0.0 : Inf
+    end
+    # Each norm can overflow or lose precision in the subnormal range
+    # even when the ratio is ordinary. Keep scales separate in that case.
+    if halved || !isfinite(rhs_norm) || !isfinite(residual_norm) ||
+       issubnormal(rhs_norm) || issubnormal(residual_norm)
+        rscale, rssq = _true_residual_scaled_sumsq(residual)
+        bscale, bssq = _true_residual_scaled_sumsq(rhs)
+        return setprecision(BigFloat, 256) do
+            ratio = sqrt(_true_residual_bigfloat_sumsq(rscale, rssq) /
+                         _true_residual_bigfloat_sumsq(bscale, bssq))
+            Float64(halved ? 2ratio : ratio)
+        end
     end
     return residual_norm / rhs_norm
 end
@@ -1023,12 +1282,15 @@ end
 
 function _assert_true_residual(A::AbstractMatrix, x::AbstractVector, rhs::AbstractVector,
                                label::AbstractString;
+                               original_rhs=rhs,
                                tol::Float64,
                                factor::Float64=100.0,
                                max_true_residual_exact_terms::Integer=_DEFAULT_MAX_TRUE_RESIDUAL_EXACT_TERMS)
     limit = _validated_true_residual_limit(tol, factor)
     rhs_c = _as_complex_rhs(rhs)
-    relres = _true_residual_ratio(A, x, rhs_c, label;
+    source = eltype(original_rhs) <: _LosslessComplexF64Input ?
+             rhs_c : original_rhs
+    relres = _true_residual_ratio(A, x, rhs_c, label; original_rhs=source,
         max_true_residual_exact_terms=max_true_residual_exact_terms)
     isfinite(relres) && relres <= limit && return relres
     error("$label GMRES true residual too large: relative_residual=$relres, " *
@@ -1085,7 +1347,7 @@ function solve_gmres(Z::AbstractMatrix{<:Number}, rhs::AbstractVector{<:Number};
     krylov_workspace_bytes = _preflight_gmres_workspace(
         size(Z, 1), memory, workspace_limit)
     rhs_c = _as_complex_rhs(rhs)
-    scaled_Z, scaled_rhs, solution_shift =
+    scaled_Z, scaled_rhs, solution_shift, operator_exponent =
         _gmres_scaled_problem(
             Z, rhs_c, "forward GMRES",
             workspace_limit, krylov_workspace_bytes)
@@ -1098,7 +1360,7 @@ function solve_gmres(Z::AbstractMatrix{<:Number}, rhs::AbstractVector{<:Number};
                                  itmax=maxiter,
                                  verbose=(verbose ? 1 : 0))
     elseif precond_side == :right
-        N_op = NearFieldOperator(preconditioner)
+        N_op = _gmres_inverse(NearFieldOperator(preconditioner), operator_exponent)
         x, stats = Krylov.gmres(scaled_Z, scaled_rhs;
                                  N=N_op,
                                  memory=memory,
@@ -1107,7 +1369,7 @@ function solve_gmres(Z::AbstractMatrix{<:Number}, rhs::AbstractVector{<:Number};
                                  itmax=maxiter,
                                  verbose=(verbose ? 1 : 0))
     elseif precond_side == :left
-        M = NearFieldOperator(preconditioner)
+        M = _gmres_inverse(NearFieldOperator(preconditioner), operator_exponent)
         x, stats = Krylov.gmres(scaled_Z, scaled_rhs;
                                  M=M,
                                  memory=memory,
@@ -1123,10 +1385,20 @@ function solve_gmres(Z::AbstractMatrix{<:Number}, rhs::AbstractVector{<:Number};
             stats, "forward"; tol=tol, maxiter=maxiter)
     check_true_residual &&
         _assert_true_residual(
-            Z, x, rhs_c, "forward";
+            Z, x, rhs_c, "forward"; original_rhs=rhs,
             tol=tol, factor=true_residual_factor,
             max_true_residual_exact_terms=exact_term_limit)
     return x, stats
+end
+
+# Conjugation can wrap in the component type before multiplication.
+# Check the conjugate equation Zᵀ conj(x) = conj(b) directly on the
+# original integer entries, including bits omitted by the Krylov copy.
+function _assert_integer_adjoint_residual(Z, x, rhs, rhs_c; kwargs...)
+    source = eltype(rhs) <: _LosslessComplexF64Input ? rhs_c : rhs
+    conjugate_rhs = eltype(source) <: _ComplexInteger ? conj.(big.(source)) : conj.(source)
+    return _assert_true_residual(
+        transpose(Z), conj.(x), conjugate_rhs, "adjoint"; kwargs...)
 end
 
 """
@@ -1172,10 +1444,11 @@ function solve_gmres_adjoint(Z::AbstractMatrix{<:Number}, rhs::AbstractVector{<:
     krylov_workspace_bytes = _preflight_gmres_workspace(
         size(Z, 1), memory, workspace_limit)
     rhs_c = _as_complex_rhs(rhs)
-    scaled_Z, scaled_rhs, solution_shift =
+    scaled_Z, scaled_rhs, solution_shift, operator_exponent =
         _gmres_scaled_problem(
             Z, rhs_c, "adjoint GMRES",
-            workspace_limit, krylov_workspace_bytes)
+            workspace_limit, krylov_workspace_bytes;
+            promote_adjoint=eltype(Z) <: _ComplexInteger)
 
     if preconditioner === nothing
         x, stats = Krylov.gmres(adjoint(scaled_Z), scaled_rhs;
@@ -1185,7 +1458,7 @@ function solve_gmres_adjoint(Z::AbstractMatrix{<:Number}, rhs::AbstractVector{<:
                                  itmax=maxiter,
                                  verbose=(verbose ? 1 : 0))
     elseif precond_side == :right
-        N_adj = NearFieldAdjointOperator(preconditioner)
+        N_adj = _gmres_inverse(NearFieldAdjointOperator(preconditioner), operator_exponent)
         x, stats = Krylov.gmres(adjoint(scaled_Z), scaled_rhs;
                                  N=N_adj,
                                  memory=memory,
@@ -1194,7 +1467,7 @@ function solve_gmres_adjoint(Z::AbstractMatrix{<:Number}, rhs::AbstractVector{<:
                                  itmax=maxiter,
                                  verbose=(verbose ? 1 : 0))
     elseif precond_side == :left
-        M_adj = NearFieldAdjointOperator(preconditioner)
+        M_adj = _gmres_inverse(NearFieldAdjointOperator(preconditioner), operator_exponent)
         x, stats = Krylov.gmres(adjoint(scaled_Z), scaled_rhs;
                                  M=M_adj,
                                  memory=memory,
@@ -1208,10 +1481,15 @@ function solve_gmres_adjoint(Z::AbstractMatrix{<:Number}, rhs::AbstractVector{<:
     check_gmres_convergence &&
         _assert_gmres_converged(
             stats, "adjoint"; tol=tol, maxiter=maxiter)
-    check_true_residual &&
-        _assert_true_residual(
-            adjoint(Z), x, rhs_c, "adjoint";
-            tol=tol, factor=true_residual_factor,
-            max_true_residual_exact_terms=exact_term_limit)
+    if check_true_residual
+        options = (;tol, factor=true_residual_factor,
+                   max_true_residual_exact_terms=exact_term_limit)
+        if eltype(Z) <: _ComplexInteger
+            _assert_integer_adjoint_residual(Z, x, rhs, rhs_c; options...)
+        else
+            _assert_true_residual(
+                adjoint(Z), x, rhs_c, "adjoint"; original_rhs=rhs, options...)
+        end
+    end
     return x, stats
 end

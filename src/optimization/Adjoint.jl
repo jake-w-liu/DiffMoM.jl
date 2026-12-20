@@ -852,6 +852,23 @@ end
     end
 end
 
+# Dense and sparse dot products can associate the first multiply with
+# different vectors. An integer or narrower first pair can lose information
+# before the three-factor result is promoted.
+@inline function _bilinear_needs_wider_pair(left, matrix, right)
+    # Even a conjugation can wrap if the imaginary part is unsigned or
+    # the most negative signed integer. Widen before any arithmetic.
+    (eltype(left) <: _IntegerOperand ||
+     eltype(matrix) <: _IntegerOperand ||
+     eltype(right) <: _IntegerOperand) && return true
+    L = promote_type(eltype(left), eltype(matrix))
+    R = promote_type(eltype(matrix), eltype(right))
+    isconcretetype(L) && isconcretetype(R) || return true
+    first = typeof(real(zero(L)))
+    last = typeof(real(zero(R)))
+    return first !== last
+end
+
 function _finite_scaled_bilinear_component(
     left::AbstractVector,
     matrix::AbstractMatrix,
@@ -860,15 +877,23 @@ function _finite_scaled_bilinear_component(
     multiplier::Real,
     label::AbstractString,
 )
+    if multiplier isa Float64 && _bilinear_needs_wider_pair(left, matrix, right)
+        return _scaled_bilinear_component_bigfloat(
+            left, matrix, right, component, Float64, multiplier, label)
+    end
     raw_value = _bilinear_component(
         _dot_left_matrix_right(left, matrix, right), component)
     value = multiplier * raw_value
     value_type = typeof(value)
     if value_type <: Union{Float32,Float64}
+        # Scaling may widen the output, but the raw product was evaluated
+        # at its input precision. Its cancellation bound must use that type.
+        reduction_type = typeof(raw_value)
         needs_fallback = !isfinite(value) ||
+            !(reduction_type <: Union{Float32,Float64}) ||
             _ieee_dense_extreme_factor(multiplier, value_type) ||
             _ieee_bilinear_component_requires_fallback(
-                left, matrix, right, component, raw_value, value_type)
+                left, matrix, right, component, raw_value, reduction_type)
         if needs_fallback
             typed_multiplier = value_type(multiplier)
             if _ieee_bilinear_superaccumulator_supported(
@@ -909,6 +934,15 @@ function _finite_bilinear_component(
     return value
 end
 
+@inline function _objective_current(I::AbstractVector, Q::AbstractMatrix)
+    # Promote integer products before the first multiply. A wrapped finite
+    # integer never trips floating-point range or cancellation checks.
+    T = promote_type(eltype(I), eltype(Q))
+    widen = T <: _IntegerOperand || _integer_needs_widening(I,T) ||
+            _integer_needs_widening(Q,T)
+    return widen ? big.(I) : I
+end
+
 """
     compute_objective(I, Q)
 
@@ -918,7 +952,8 @@ this objective and the adjoint derivative use the same matrix.
 function compute_objective(I::Vector{<:Number}, Q::Matrix{<:Number})
     _validate_linear_system_inputs(Q, I, "quadratic objective")
     _validate_hermitian_objective_matrix(Q, "quadratic objective matrix")
-    value = real(_dot_left_matrix_right(I, Q, I))
+    current = _objective_current(I, Q)
+    value = real(_dot_left_matrix_right(current, Q, current))
     value_type = typeof(value)
     if value_type <: Union{Float32,Float64}
         if _ieee_bilinear_component_requires_fallback(
@@ -1004,9 +1039,9 @@ function solve_adjoint(Z::AbstractMatrix{<:Number}, Q::Matrix{<:Number},
             "adjoint objective matrix has size $(size(Q)), expected ($N, $N)"))
     _validate_known_matrix_entries(Q, "adjoint objective matrix")
     _validate_hermitian_objective_matrix(Q, "adjoint objective matrix")
-    rhs = _finite_matrix_vector_product(Q, I, "adjoint RHS")
+    rhs = _finite_matrix_vector_product(Q, _objective_current(I, Q), "adjoint RHS")
     if solver == :direct
-        adjoint_Z = adjoint(Z)
+        adjoint_Z = adjoint(eltype(Z) <: _ComplexInteger ? big.(Z) : Z)
         return _solve_dense_linear_system(
             adjoint_Z, rhs, "direct adjoint solution")
     else
@@ -1048,13 +1083,17 @@ function solve_adjoint_rhs(Z::AbstractMatrix{<:Number}, rhs::AbstractVector{<:Nu
             throw(ArgumentError(
                 "Direct adjoint solver requires a dense Matrix; use solver=:gmres for operator-based systems."))
         _validate_linear_system_inputs(Z, rhs, "adjoint solve")
-        complex_rhs = _as_complex_rhs(rhs)
-        adjoint_Z = adjoint(Z)
+        adjoint_Z = adjoint(eltype(Z) <: _ComplexInteger ? big.(Z) : Z)
+        T = promote_type(ComplexF64, eltype(adjoint_Z), eltype(rhs))
+        if T === ComplexF64 && _integer_needs_widening(rhs)
+            T = Complex{BigFloat}
+        end
+        complex_rhs = T === ComplexF64 ? _as_complex_rhs(rhs) : Vector{T}(rhs)
         return _solve_dense_linear_system(
             adjoint_Z, complex_rhs,
             "direct adjoint solution")
     else
-        x, stats = solve_gmres_adjoint(Z, _as_complex_rhs(rhs);
+        x, stats = solve_gmres_adjoint(Z, rhs;
                                         preconditioner=preconditioner,
                                         precond_side=gmres_precond_side,
                                         tol=gmres_tol, maxiter=gmres_maxiter,
@@ -1101,19 +1140,12 @@ function gradient_impedance(Mp::Vector{<:AbstractMatrix},
     P = length(Mp)
     g = zeros(Float64, P)
     component = reactive ? Val(:imag) : Val(:real)
+    multiplier = reactive ? -2.0 : 2.0
     for p in 1:P
-        lMI_component = _finite_bilinear_component(
-            lambda, Mp[p], I, component,
+        # Round once, after multiplying by the signed factor of two.
+        g[p] = _finite_scaled_bilinear_component(
+            lambda, Mp[p], I, component, multiplier,
             "gradient_impedance bilinear product")
-        if reactive
-            # ∂Z/∂θ_p = -iM_p
-            # g[p] = -2 Re{ λ† (-iM_p) I } = 2 Re{ i λ† M_p I } = -2 Im{ λ† M_p I }
-            g[p] = -2 * lMI_component
-        else
-            # ∂Z/∂θ_p = -M_p
-            # g[p] = -2 Re{ λ† (-M_p) I } = 2 Re{ λ† M_p I }
-            g[p] = 2 * lMI_component
-        end
     end
     all(isfinite, g) ||
         error("gradient_impedance produced non-finite values")

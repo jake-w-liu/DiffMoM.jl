@@ -390,7 +390,14 @@ end
         return _greens_smooth_exact(r, rp, k)
     end
 
-    value = if abs(phase_argument) <= 0.5
+    # The common lossless case has a purely imaginary argument.
+    # exp(i x)-1 = 2i sin(x/2) exp(i x/2) avoids both cancellation
+    # and the general complex series. The range checks above exclude
+    # underflow of the half angle and its square.
+    value = if iszero(real(phase_argument)) && abs(imag(phase_argument)) <= 0.5
+        sn, cs = sincos(0.5 * imag(phase_argument))
+        ComplexF64(-sn, cs) * (2sn * _INV_FOUR_PI / distance)
+    elseif abs(phase_argument) <= 0.5
         (q * _INV_FOUR_PI) * _green_exprel(phase_argument)
     else
         expm1(phase_argument) * (_INV_FOUR_PI / distance)

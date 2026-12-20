@@ -469,6 +469,12 @@ function precompute_patch_mass(
     return [LocalMassMatrix(N, rows_p[p], cols_p[p], vals_p[p]) for p in 1:P]
 end
 
+# Apply the sign and reactive phase outside fixed-width integer
+# arithmetic. Negating an unsigned or minimum signed value wraps.
+const _IntegerImpedance = Union{Integer,Complex{<:Integer}}
+@inline _impedance_value(x) = x
+@inline _impedance_value(x::_IntegerImpedance) = big(x)
+
 """
     assemble_Z_impedance(Mp, theta; max_output_bytes=Sys.free_memory())
 
@@ -479,7 +485,8 @@ function assemble_Z_impedance(
         Mp::Vector{<:AbstractMatrix}, theta::AbstractVector;
         max_output_bytes::Integer=_default_max_dense_payload_bytes())
     N = first(_validate_impedance_inputs(Mp, theta))
-    CT = eltype(theta) <: Complex ? eltype(theta) : ComplexF64
+    CT = eltype(theta) <: Complex && !(eltype(theta) <: _IntegerImpedance) ?
+         eltype(theta) : ComplexF64
     output_bytes = _checked_array_payload_bytes(
         CT, N, N; label="impedance matrix")
     _enforce_payload_limit(
@@ -487,7 +494,7 @@ function assemble_Z_impedance(
         "impedance matrix", "max_output_bytes")
     Z_imp = zeros(CT, N, N)
     _accumulate_scaled_matrices!(
-        Z_imp, nothing, Mp, p -> -theta[p],
+        Z_imp, nothing, Mp, p -> -_impedance_value(theta[p]),
         "impedance assembly")
     all(isfinite, Z_imp) ||
         error("impedance assembly produced non-finite matrix entries")
@@ -505,7 +512,7 @@ function assemble_dZ_dtheta(Mp::Vector{<:AbstractMatrix}, p::Int)
         throw(ArgumentError(
             "patch index p=$p is outside 1:$(length(Mp))"))
     _validate_known_matrix_entries(Mp[p], "Mp[$p]")
-    derivative = -Mp[p]
+    derivative = eltype(Mp[p]) <: _IntegerImpedance ? -big(1) * Mp[p] : -Mp[p]
     _validate_known_matrix_entries(
         derivative, "impedance derivative for patch $p")
     return derivative

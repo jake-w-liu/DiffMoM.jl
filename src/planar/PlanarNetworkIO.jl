@@ -39,12 +39,13 @@ struct PlanarNetworkData{T<:Number}
             stored>previous || throw(ArgumentError("network frequencies collapse in Float64"))
             previous=stored
         end
-        names = port_names === nothing ? ["p$i" for i in 1:n] : String.(port_names)
+        names = port_names === nothing ? ["p$i" for i in 1:n] : [String(name) for name in port_names]
         length(names)==n && length(unique(names))==n && all(!isempty,names) ||
             throw(ArgumentError("network port names must be nonempty, unique and match ports"))
         bytes = _network_databank_bytes(n,length(freqs))
         _enforce_payload_limit(bytes,max_bytes,"network databank","max_bytes")
-        stored_freqs=Float64.(freqs);stored_series=[Matrix{ComplexF64}(s) for s in series]
+        stored_freqs=collect(Float64,freqs)
+        stored_series=[_network_stored_sample(s) for s in series]
         _network_series_validate(stored_freqs,stored_series)
         reference_series===nothing || length(reference_series)==length(freqs) ||
             throw(DimensionMismatch("reference series must match frequency samples"))
@@ -61,6 +62,12 @@ struct PlanarNetworkData{T<:Number}
     end
 end
 
+function _network_stored_sample(s)
+    stored=Matrix{ComplexF64}(undef,size(s))
+    stored .= _planar_stored_phasor.(s)
+    return stored
+end
+
 function _network_series_validate(freqs,series)
     !isempty(freqs) && length(freqs)==length(series) || throw(DimensionMismatch(
         "network requires matching nonempty frequency and matrix arrays"))
@@ -72,6 +79,26 @@ function _network_series_validate(freqs,series)
     for (k,s) in enumerate(series)
         size(s)==(n,n) || throw(DimensionMismatch("network matrix $k must be $n by $n"))
         all(isfinite,s) || throw(ArgumentError("network matrix $k must be finite"))
+    end
+    return n
+end
+
+# The databank owns mutable vectors. Recheck their alignment before
+# producing output so a shortened reference series cannot truncate a
+# report or attach the wrong reference to an otherwise valid matrix.
+function _network_data_validate(data::PlanarNetworkData)
+    n=_network_series_validate(data.frequencies,data.s)
+    length(data.z0)==n || throw(ArgumentError("network references must match ports"))
+    foreach(_planar_reference_number,data.z0)
+    if data.reference_series!==nothing
+        length(data.reference_series)==length(data.frequencies) ||
+            throw(ArgumentError("reference series must match frequency samples"))
+        first(data.reference_series)==data.z0 ||
+            throw(ArgumentError("base references must match the first sample"))
+        for refs in data.reference_series
+            length(refs)==n || throw(ArgumentError("sample references must match ports"))
+            foreach(_planar_reference_number,refs)
+        end
     end
     return n
 end
@@ -157,9 +184,17 @@ function _wave_pair(z,w,s,diagonal)
     return v+complex(r,t-y)*current,v+complex(-r,t-y)*current
 end
 
+# These transformations have the same diag(1/h) (Q/P) diag(h)
+# structure with h=sqrt(real(z)). Use the terminal equations directly
+# when forming a normalized Float64 coefficient would lose range.
+_admittance_to_wave_pair(z,_,y,d)=(d+z*y,d-conj(z)*y)
+_impedance_to_wave_pair(z,_,v,d)=(v+z*d,v-conj(z)*d)
+_wave_row_pair(pair,p)=pair
+_wave_row_pair(pair::Tuple,p)=pair[p]
+
 # The stored inputs are dyadic. Clear each column's denominators before
 # solving Pᵀ W = Qᵀ. The same column scale cancels in Q / P.
-function _wave_integral(S,old,new)
+function _wave_integral(S,old,new,pair=_wave_pair)
     n=size(S,1); T=Complex{Rational{BigInt}}
     A=Matrix{Complex{BigInt}}(undef,n,2n)
     row=Vector{T}(undef,2n)
@@ -167,7 +202,7 @@ function _wave_integral(S,old,new)
     for j in 1:n
         d=big(1)
         for i in 1:n
-            row[i],row[n+i]=_wave_pair(T(old[i]),T(new[i]),T(S[i,j]),i==j)
+            row[i],row[n+i]=_wave_row_pair(pair,i)(T(old[i]),T(new[i]),T(S[i,j]),i==j)
         end
         for a in row
             d=max(d,denominator(real(a)),denominator(imag(a)))
@@ -203,8 +238,8 @@ end
 
 _wave_narrow(w)=complex(Float64(real(w),RoundNearest),Float64(imag(w),RoundNearest))
 
-function _wave_exact(S,old,new)
-    A=_wave_integral(S,old,new)
+function _wave_exact(S,old,new,pair=_wave_pair)
+    A=_wave_integral(S,old,new,pair)
     pivot=_wave_bareiss!(A)
     n=size(S,1); out=Matrix{ComplexF64}(undef,n,n)
     setprecision(BigFloat,160) do
@@ -223,7 +258,7 @@ end
 # elimination. Test its residual against P and allow for rounding in
 # forming P and multiplying by the inverse. A finite LU solve by itself
 # is insufficient: rounding can turn a singular matrix into a full-rank one.
-function _wave_wide(S,old,new)
+function _wave_wide(S,old,new,pair=_wave_pair)
     n=size(S,1)
     setprecision(BigFloat,256) do
         T=Complex{BigFloat}
@@ -236,7 +271,7 @@ function _wave_wide(S,old,new)
             m=one(BigFloat)
             for j in 1:n
                 s=T(S[i,j])
-                P[i,j],Q[i,j]=_wave_pair(z,w,s,i==j)
+                P[i,j],Q[i,j]=_wave_row_pair(pair,i)(z,w,s,i==j)
                 m+=abs(real(s))+abs(imag(s))
             end
             scale=max(scale,(real(z)+real(w)+abs(imag(w)-imag(z)))*m)
@@ -253,7 +288,7 @@ function _wave_wide(S,old,new)
     end
 end
 
-@noinline function _wave_recover(S,old,new,max_bytes)
+@noinline function _wave_recover(S,old,new,max_bytes,pair=_wave_pair)
     n=size(S,1)
     budget=max_bytes===nothing ? _default_max_dense_payload_bytes() : max_bytes
     function check(payload)
@@ -262,7 +297,7 @@ end
     end
     if n>4
         check(_checked_array_payload_bytes(UInt8,_planar_wide_complex_payload(256),8,n,n))
-        converted=_wave_wide(S,old,new)
+        converted=_wave_wide(S,old,new,pair)
         isnothing(converted) || return converted
     end
     # A binary64 product spans at most 4196 bits. After clearing powers
@@ -272,8 +307,20 @@ end
     check(_checked_payload_sum("exact wave recovery",
         _checked_array_payload_bytes(UInt8,_planar_wide_complex_payload(bits),2,n,n),
         _checked_array_payload_bytes(UInt8,_planar_wide_complex_payload(4204),5,n)))
-    return _wave_exact(S,old,new)
+    return _wave_exact(S,old,new,pair)
 end
+
+# Multiplying both endpoints by their weights first can erase subnormal
+# samples, including identical positive reference resistances.
+@inline function _network_linear(a::Real,b::Real,t)
+    a==b && return a
+    if signbit(a)==signbit(b)
+        return t<=.5 ? fma(t,b-a,a) : fma(1-t,a-b,b)
+    end
+    return (1-t)*a+t*b
+end
+@inline _network_linear(a::Complex,b::Complex,t)=
+    complex(_network_linear(real(a),real(b),t),_network_linear(imag(a),imag(b),t))
 
 function _network_reference_at(data::PlanarNetworkData,f::Real)
     data.reference_series===nothing && return data.z0
@@ -282,7 +329,7 @@ function _network_reference_at(data::PlanarNetworkData,f::Real)
     k=searchsortedlast(data.frequencies,f;lt=(<))
     (k==length(data.frequencies) || data.frequencies[k]==f) && return data.reference_series[k]
     t=(f-data.frequencies[k])/(data.frequencies[k+1]-data.frequencies[k])
-    return (1-t)*data.reference_series[k]+t*data.reference_series[k+1]
+    return _network_linear.(data.reference_series[k],data.reference_series[k+1],t)
 end
 
 # A finite complex sample can have an overflowing magnitude or a
@@ -402,7 +449,8 @@ function planar_network_response(data::PlanarNetworkData,f::Real;z0=nothing)
         S = sample(k)
     else
         t = (f-data.frequencies[k])/(data.frequencies[k+1]-data.frequencies[k])
-        S = (1-t)*sample(k)+t*sample(k+1)
+        S = sample(k)
+        S .= _network_linear.(S,sample(k+1),t)
     end
     return S
 end
@@ -474,22 +522,33 @@ function _touchstone_options(text;max_bytes=_default_max_dense_payload_bytes(),o
     _enforce_payload_limit(_touchstone_numeric_bytes(other_owned,count+1),max_bytes,
         "Touchstone option references","max_bytes")
     scale,kind,format,refs = 1e9,"S","MA",[50.]
+    unit_set=kind_set=format_set=reference_set=false
     tokens=eachsplit(text);state=iterate(tokens)
     while state!==nothing
         token,nextstate=state;t=uppercase(token)
         if t in ("HZ","KHZ","MHZ","GHZ")
+            unit_set && throw(ArgumentError("duplicate Touchstone frequency unit"))
+            unit_set=true
             scale=t=="HZ" ? 1. : t=="KHZ" ? 1e3 : t=="MHZ" ? 1e6 : 1e9
         elseif t in ("S","Y","Z","H","G")
+            kind_set && throw(ArgumentError("duplicate Touchstone parameter type"))
+            kind_set=true
             kind=t
         elseif t in ("RI","MA","DB")
+            format_set && throw(ArgumentError("duplicate Touchstone format"))
+            format_set=true
             format=t
         elseif t=="R"
+            reference_set && throw(ArgumentError("duplicate Touchstone reference option"))
+            reference_set=true
             refs=Float64[];state=iterate(tokens,nextstate)
             while state!==nothing
                 value=_touchstone_tryfloat(state[1]);value===nothing && break
                 push!(refs,value);state=iterate(tokens,state[2])
             end
             isempty(refs) && throw(ArgumentError("Touchstone R requires a positive reference"))
+            length(refs)>1 && state!==nothing && throw(ArgumentError(
+                "per-port Touchstone references must end the option line"))
             continue
         else
             throw(ArgumentError("unknown Touchstone option $t"))
@@ -500,50 +559,86 @@ function _touchstone_options(text;max_bytes=_default_max_dense_payload_bytes(),o
     return scale,kind,format,refs
 end
 
-function _network_constitutive_s(E,F,refs)
+function _network_constitutive_s(E,F,refs,recover=nothing,pair=nothing)
     roots=sqrt.(refs)
     left=E*Diagonal(roots);right=F*Diagonal(inv.(roots))
+    # Include the scale before subtraction. For Z=-R the rounded roots
+    # can produce a spurious tiny pivot despite an exact physical pole.
+    scale=recover===nothing ? 0. : opnorm(left,Inf)+opnorm(right,Inf)
     # Each scaled constitutive block is needed twice. Form both wave
     # coefficients in place, then reuse their owned buffers for LU and S.
-    for index in eachindex(left,right)
-        e,f=left[index],right[index]
-        left[index]=e-f;right[index]=-e-f
+    # For Z inputs solve for S-I, for Y inputs solve for S+I. If
+    # L=E√R and B=F/√R, then (L-B)(S-I)=-2L and (L-B)(S+I)=-2B.
+    # This keeps small transmissions at the respective open and short
+    # limits. Each hybrid input column uses its own terminal quantity.
+    for j in axes(left,2)
+        impedance=_wave_row_pair(pair,j)===_impedance_to_wave_pair
+        for i in axes(left,1)
+            e,f=left[i,j],right[i,j]
+            left[i,j]=e-f
+            right[i,j]=pair===nothing ? -e-f : -2*(impedance ? e : f)
+        end
     end
-    S=ldiv!(lu!(left),right)
+    if recover!==nothing
+        isfinite(scale) && all(isfinite,left) && all(isfinite,right) || return recover()
+    end
+    factor=lu!(left;check=recover===nothing)
+    if recover!==nothing
+        issuccess(factor) && all(isfinite,left) &&
+            LinearAlgebra.LAPACK.gecon!('I',left,scale)>1e-4 || return recover()
+    end
+    S=ldiv!(factor,right)
+    if pair!==nothing
+        for i in axes(S,1)
+            S[i,i]+=_wave_row_pair(pair,i)===_impedance_to_wave_pair ? 1 : -1
+        end
+    end
+    recover!==nothing && !all(isfinite,S) && return recover()
     all(isfinite,S) || throw(ArgumentError("network constitutive equations have a singular wave solve"))
     return S isa Matrix{ComplexF64} ? S : Matrix{ComplexF64}(S)
 end
 
-function _touchstone_to_s(M,kind,refs,version)
+function _touchstone_to_s(M,kind,refs,version,max_bytes=nothing)
     n=size(M,1)
     kind=="S" && return M
-    if version<2
-        # Version 1 Y/Z/H/G are normalized; version 2 uses SI values.
-        if !all(==(refs[1]),refs)
-            # Legacy coordinates are V/sqrt(R), I*sqrt(R). Their wave
-            # equations have unit references even when physical R differs
-            # per port. Solving in these coordinates avoids denormalizing
-            # and immediately renormalizing large or small coefficients.
-            return _touchstone_to_s(M,kind,ones(n),2.)
-        end
-        r=refs[1]
-        if kind=="Y"; M ./= r
-        elseif kind=="Z"; M .*= r
-        elseif kind=="H"; M[1,1]*=r; M[2,2]/=r
-        else; M[1,1]/=r; M[2,2]*=r
-        end
-    end
-    kind=="Y" && return planar_y_to_s(M,refs)
-    kind=="Z" && return _network_constitutive_s(Matrix{ComplexF64}(I,n,n),-M,refs)
-    n==2 || throw(ArgumentError("Touchstone H/G parameters require two ports"))
-    if kind=="H"
+    # Version 1 uses V/sqrt(R) and I*sqrt(R), hence unit wave references
+    # for both common and unequal R. Denormalizing and then normalizing
+    # again can overflow or erase finite data. Version 2 uses SI values.
+    version<2 && (refs=ones(n))
+    # H maps (I1,V2) to (V1,I2), G maps (V1,I2) to (I1,V2).
+    # Their two source rows are therefore one Z row and one Y row.
+    y,z=_admittance_to_wave_pair,_impedance_to_wave_pair
+    if kind=="Y"
+        E,F,pair=M,Matrix{ComplexF64}(-I,n,n),y
+    elseif kind=="Z"
+        E,F,pair=Matrix{ComplexF64}(I,n,n),-M,z
+    elseif n!=2
+        throw(ArgumentError("Touchstone H/G parameters require two ports"))
+    elseif kind=="H"
         E=ComplexF64[1 -M[1,2]; 0 -M[2,2]]
         F=ComplexF64[-M[1,1] 0; -M[2,1] 1]
+        pair=(z,y)
     else
         E=ComplexF64[-M[1,1] 0; -M[2,1] 1]
         F=ComplexF64[1 -M[1,2]; 0 -M[2,2]]
+        pair=(y,z)
     end
-    return _network_constitutive_s(E,F,refs)
+    return _network_constitutive_s(E,F,refs,()->_wave_recover(M,refs,ones(n),max_bytes,pair),pair)
+end
+
+function _touchstone_polar(a,b,format)
+    # Reduce degrees before dividing by 180 so full turns cannot absorb
+    # the fractional turn. A DB magnitude can exceed Float64 even if
+    # both of its Cartesian coordinates fit.
+    direction=cispi(rem(b,360.)/180)
+    if format=="MA"
+        a>=0 || throw(ArgumentError("negative Touchstone magnitude"))
+        return a*direction
+    end
+    exponent=a/20
+    value=exponent>308 ? (10.0^(exponent-1)*direction)*10 : 10.0^exponent*direction
+    iszero(value) && throw(ArgumentError("Touchstone DB magnitude underflows ComplexF64"))
+    return value
 end
 
 function _touchstone_mixed_transforms(order,n,refs)
@@ -577,9 +672,9 @@ end
 
 """Read Touchstone 1.0/1.1/2.0/2.1 network data: S/Y/Z and two-port H/G,
 RI/MA/DB, per-port references, wrapped rows, full/upper/lower matrices,
-and standard mixed-mode order. Version 1 non-S values are denormalized.
-Version 2 noise blocks and information blocks are parsed separately and
-excluded from the network response. Unknown keywords and incomplete
+and standard mixed-mode order. Version 1 non-S values use normalized units.
+Two-port noise records and version 2 information blocks are parsed
+separately and excluded from the network response. Unknown keywords and incomplete
 records reject. `nports` may specify the count when the filename has no
 `.sNp` suffix. Sonnet `! TERM` (R,X) and `! FTERM` (R,X,L,C) records
 are retained as complex references; their values use SI units and FTERM
@@ -593,15 +688,16 @@ function planar_read_touchstone(path::AbstractString;nports::Union{Nothing,Integ
     isfile(path) || throw(ArgumentError("network file not found: $path"))
     suffix=match(r"\.s(\d+)p$"i,path)
     n=nports===nothing ? (suffix===nothing ? 0 : parse(Int,suffix.captures[1])) : Int(nports)
-    n>=0 || throw(ArgumentError("nports must be positive"))
+    nports===nothing || n>0 || throw(ArgumentError("nports must be positive"))
     _touchstone_minimum_workspace(n,max_bytes)
     version=1.; scale,kind,format,options=_touchstone_options("";max_bytes)
     refs=Float64[]; payload=Float64[]; noise=Float64[]; mixed=String[]
     matrix_format="FULL"; order="21_12"; nf=nothing; nnf=nothing
-    state=:network; seen=Set{String}(); option_seen=false; ended=false
+    state=:header; seen=Set{String}(); option_seen=false; ended=false
     termination_kind=nothing;termination_values=Float64[];termination_continued=false
     open(path,"r") do io
-    for (line_no,line) in enumerate(eachline(io))
+    lines=Iterators.flatten(eachsplit(row,'\r') for row in eachline(io))
+    for (line_no,line) in enumerate(lines)
         text=strip(first(split(line,'!';limit=2)))
         state==:information && uppercase(text)!="[END INFORMATION]" && continue
         extension=match(r"^\s*!\s*(F?TERM)\b(.*)$"i,line)
@@ -626,6 +722,7 @@ function planar_read_touchstone(path::AbstractString;nports::Union{Nothing,Integ
             option_seen && continue
             scale,kind,format,options=_touchstone_options(text[2:end];max_bytes,
                 other_owned=length(payload)+length(refs)+length(noise)+length(termination_values)); option_seen=true
+            version<2 && (state=:network)
             continue
         end
         if startswith(text,"[")
@@ -633,10 +730,23 @@ function planar_read_touchstone(path::AbstractString;nports::Union{Nothing,Integ
             m===nothing && throw(ArgumentError("invalid Touchstone keyword at line $line_no"))
             key=uppercase(strip(m.captures[1])); value=strip(m.captures[2])
             key in seen && throw(ArgumentError("duplicate Touchstone [$key]"))
+            if key=="VERSION"
+                !option_seen && isempty(seen) || throw(ArgumentError("Touchstone [Version] must appear first"))
+            elseif key=="NUMBER OF PORTS"
+                version>=2 && option_seen || throw(ArgumentError("expected [Version] and options before [Number of Ports]"))
+            elseif !("NUMBER OF PORTS" in seen)
+                throw(ArgumentError("expected Touchstone [Number of Ports] before [$key]"))
+            elseif key in ("NOISE DATA","END")
+                "NETWORK DATA" in seen || throw(ArgumentError("expected [Network Data] before [$key]"))
+            elseif "NETWORK DATA" in seen
+                throw(ArgumentError("unexpected Touchstone [$key] after [Network Data]"))
+            end
+            key in ("NETWORK DATA","NOISE DATA","END","BEGIN INFORMATION","END INFORMATION") &&
+                !isempty(value) && throw(ArgumentError("unexpected text after Touchstone [$key]"))
             push!(seen,key)
             if key=="VERSION"
+                value in ("2.0","2.1") || throw(ArgumentError("unsupported Touchstone version"))
                 version=_network_float(value)
-                version in (2.,2.1) || throw(ArgumentError("unsupported Touchstone version"))
                 state=:header
             elseif key=="NUMBER OF PORTS"
                 count=parse(Int,value); count>0 || throw(ArgumentError("invalid port count"))
@@ -645,7 +755,7 @@ function planar_read_touchstone(path::AbstractString;nports::Union{Nothing,Integ
             elseif key=="NUMBER OF FREQUENCIES"
                 nf=parse(Int,value); nf>0 || throw(ArgumentError("invalid frequency count")); state=:header
             elseif key=="NUMBER OF NOISE FREQUENCIES"
-                nnf=parse(Int,value); nnf>=0 || throw(ArgumentError("invalid noise count")); state=:header
+                nnf=parse(Int,value); nnf>0 || throw(ArgumentError("invalid noise count")); state=:header
             elseif key=="REFERENCE"
                 _touchstone_append_numbers!(refs,value,length(payload)+length(noise)+length(termination_values)+length(options),max_bytes)
                 state=:reference
@@ -676,6 +786,17 @@ function planar_read_touchstone(path::AbstractString;nports::Union{Nothing,Integ
         if state==:mixed
             append!(mixed,split(text)); continue
         end
+        # Legacy two-port noise has no keyword. Its first frequency
+        # restarts at or below the final network frequency (IBIS §Noise
+        # Parameter Data). Check the five-field record at a sample boundary.
+        if version<2 && n==2 && state==:network && !isempty(payload) &&
+                length(payload)%9==0 && _network_float(first(eachsplit(text)))<=payload[end-8] &&
+                Base.count(_->true,eachsplit(text))==5
+            state=:noise
+        end
+        if state==:noise
+            Base.count(_->true,eachsplit(text))==5 || throw(ArgumentError("invalid Touchstone noise record"))
+        end
         target=state==:reference ? refs : state==:network ? payload : state==:noise ? noise : nothing
         target===nothing && throw(ArgumentError("unexpected numeric data before [Network Data]"))
         owned=_checked_payload_sum("Touchstone numeric input",length(payload),length(refs),length(noise),length(termination_values),length(options))
@@ -687,7 +808,13 @@ function planar_read_touchstone(path::AbstractString;nports::Union{Nothing,Integ
     if version>=2
         all(k -> k in seen,("NUMBER OF PORTS","NUMBER OF FREQUENCIES","NETWORK DATA","END")) ||
             throw(ArgumentError("incomplete Touchstone version 2 header"))
-        n==2 && !("TWO-PORT DATA ORDER" in seen) && throw(ArgumentError("two-port version 2 needs its data order"))
+        (n==2)==("TWO-PORT DATA ORDER" in seen) || throw(ArgumentError(
+            "Touchstone [Two-Port Data Order] is required for two ports only"))
+        length(options)==1 || throw(ArgumentError("version 2 per-port references require [Reference]"))
+        "MIXED-MODE ORDER" in seen && isempty(mixed) && throw(ArgumentError(
+            "Touchstone [Mixed-Mode Order] needs one descriptor per port"))
+        ("NOISE DATA" in seen)==(nnf!==nothing) || throw(ArgumentError(
+            "Touchstone [Noise Data] requires a matching [Number of Noise Frequencies]"))
     elseif !isempty(seen)
         throw(ArgumentError("Touchstone keywords require [Version] 2.0 or 2.1"))
     end
@@ -709,8 +836,11 @@ function planar_read_touchstone(path::AbstractString;nports::Union{Nothing,Integ
     !isempty(payload) && length(payload)%stride==0 || throw(ArgumentError("incomplete Touchstone network record"))
     samples=length(payload)÷stride
     nf===nothing || samples==nf || throw(ArgumentError("Touchstone frequency count mismatch"))
+    version<2 && !isempty(noise) && (nnf=length(noise)÷5)
     if !isempty(noise) || nnf!==nothing
-        n==2 && kind=="S" && nnf!==nothing && length(noise)==5nnf || throw(ArgumentError("invalid Touchstone noise block"))
+        n==2 && nnf!==nothing && length(noise)÷5==nnf && length(noise)%5==0 ||
+            throw(ArgumentError("invalid Touchstone noise block"))
+        noise[1]<=payload[end-stride+1] || throw(ArgumentError("noise starts beyond the network frequencies"))
         all(k -> noise[5k-4]>=0 && (k==1 || noise[5k-4]>noise[5k-9]),1:nnf) ||
             throw(ArgumentError("invalid noise frequencies"))
     end
@@ -739,7 +869,7 @@ function planar_read_touchstone(path::AbstractString;nports::Union{Nothing,Integ
                 (matrix_format=="LOWER" ? q<=p : q>=p))
         for (p,q) in positions
             a,b=payload[index],payload[index+1]; index+=2
-            value=format=="RI" ? complex(a,b) : (format=="DB" ? 10.0^(a/20) : a)*cispi(b/180)
+            value=format=="RI" ? complex(a,b) : _touchstone_polar(a,b,format)
             isfinite(value) || throw(ArgumentError("nonfinite converted Touchstone value"))
             M[p,q]=value
             matrix_format=="FULL" || (M[q,p]=value)
@@ -748,7 +878,7 @@ function planar_read_touchstone(path::AbstractString;nports::Union{Nothing,Integ
             U,P,Q=transforms
             M=kind=="S" ? transpose(U)*M*U : kind=="Y" ? Q\(M*P) : P\(M*Q)
         end
-        matrices[k]=_touchstone_to_s(M,kind,refs,version)
+        matrices[k]=_touchstone_to_s(M,kind,refs,version,Int(max_bytes)-bytes)
     end
     # Arrays are already owned: avoid a second complete databank copy.
     stored_refs=term_refs===nothing ? (reference_series===nothing ? refs : first(reference_series)) : term_refs
@@ -760,7 +890,7 @@ function _owned_network_data(freqs,series,refs;reference_series=nothing)
 end
 
 function _network_fixed_real_export(data::PlanarNetworkData,z0,max_bytes)
-    n=_network_series_validate(data.frequencies,data.s)
+    n=_network_data_validate(data)
     refs=_planar_reference_values(z0===nothing ? real.(data.z0) : z0,n)
     all(isreal,refs) || throw(ArgumentError("file exports require fixed real positive output references"))
     _enforce_payload_limit(_network_export_storage_bytes(n),max_bytes,

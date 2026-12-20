@@ -106,19 +106,27 @@ function gradient_density(Mt::Vector{<:AbstractMatrix},
         # ∂Z/∂ρ̄_t = -p * ρ̄_t^(p-1) * Z_max * M_t
         # g[t] = -2 Re{ λ† (∂Z/∂ρ̄_t) I }
         #      = 2p ρ̄_t^(p-1) Re{ Z_max λ† M_t I }
+        if _bilinear_needs_wider_pair(lambda, Mt[t], I)
+            g[t] = _density_gradient_bigfloat(
+                Mt[t], I, lambda, rho_bar[t], config)
+            continue
+        end
         density_power = rho_bar[t]^(config.p - 1)
         lMI = _dot_left_matrix_right(lambda, Mt[t], I)
+        reduction_type = typeof(real(lMI))
         weighted_bilinear = real(config.Z_max * lMI)
         needs_fallback =
+            !(reduction_type <: Union{Float32,Float64}) ||
+            (iszero(density_power) && !iszero(rho_bar[t])) ||
             _ieee_dense_extreme_factor(config.Z_max, Float64) ||
             _ieee_dense_extreme_factor(config.p, Float64) ||
             _ieee_dense_extreme_factor(density_power, Float64) ||
             (!iszero(real(config.Z_max)) &&
              _ieee_bilinear_component_requires_fallback(
-                 lambda, Mt[t], I, Val(:real), real(lMI), Float64)) ||
+                 lambda, Mt[t], I, Val(:real), real(lMI), reduction_type)) ||
             (!iszero(imag(config.Z_max)) &&
              _ieee_bilinear_component_requires_fallback(
-                 lambda, Mt[t], I, Val(:imag), imag(lMI), Float64)) ||
+                 lambda, Mt[t], I, Val(:imag), imag(lMI), reduction_type)) ||
             _density_weighted_bilinear_requires_fallback(
                 config.Z_max, lMI, weighted_bilinear)
         if needs_fallback

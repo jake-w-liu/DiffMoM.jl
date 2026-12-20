@@ -145,7 +145,9 @@ This closed-form result (Graglia 1993; Wilton et al. 1984) splits into an in-pla
 - `P::Vec3`: Observation point.
 - `V1, V2, V3::Vec3`: Triangle vertices.
 
-**Returns:** `SVector{3,Float64}` (the gradient vector). Degenerate triangles raise `ArgumentError`.
+**Returns:** `SVector{3,Float64}` (the gradient vector). At a point in
+the interior of the face the result is the principal value, with zero
+normal component. Degenerate triangles raise `ArgumentError`.
 
 ---
 
@@ -189,8 +191,9 @@ Assembly is O(N^2) in both time and memory. Each entry `Z[m,n]` involves a doubl
 For triangles with no common vertex, the cache tests whether their
 bounding spheres intersect. Each sphere extends from the triangle
 centroid to its farthest vertex. Intersecting spheres select analytical scalar and
-first moments of `1/R` with a split outer rule. Separated spheres and
-vertex-only neighbors use ordinary product quadrature.
+first moments of `1/R` with a split outer rule. Touching panels whose projected interiors overlap
+use a bounded affine remainder for the vector term. Separated spheres
+and other vertex-only neighbors use ordinary product quadrature.
 
 **Performance:** Dense storage scales as O(N^2). Regular entry assembly scales
 as O(N^2 * Nq^2), where Nq is the number of quadrature points; singular and
@@ -221,7 +224,9 @@ component is determined from its enclosed volume.
 
 Dense CFIE matrix `α Z^E + (1-α) η Z^M` with `α ∈ [0, 1]`; `α = 1` and `α = 0`
 reproduce the EFIE and `η` times the MFIE exactly. Only one `N x N` matrix is
-allocated. Use `assemble_excitation(...; formulation=:cfie, cfie_alpha=alpha)`
+allocated. The `max_cache_bytes` limit covers the retained MFIE arrays
+and the EFIE workspace together.
+Use `assemble_excitation(...; formulation=:cfie, cfie_alpha=alpha)`
 for the matching right-hand side.
 
 ### `assemble_Z_pec(mesh, rwg, k; formulation=:efie, cfie_alpha=0.5, kwargs...)`
@@ -348,7 +353,8 @@ The negative sign follows the convention that positive `theta_p` reduces the tot
 - `Mp::Vector{<:AbstractMatrix}`: Patch mass matrices from `precompute_patch_mass`.
 - `theta::AbstractVector`: Parameter vector (real or complex, length `P`).
 
-**Returns:** Matrix of size `N x N` with element type `ComplexF64` if `theta` is real-valued, or `eltype(theta)` if `theta` is complex-valued.
+**Returns:** An `N x N` matrix. Real and complex integer parameters
+produce `ComplexF64` entries. Other complex parameters retain their element type.
 
 **For reactive loading:** Pass complex coefficients: `theta_complex = 1im .* theta_real`.
 
@@ -364,7 +370,8 @@ Returns the exact derivative matrix `dZ/d(theta_p) = -Mp[p]`. This is used inter
 - `Mp::Vector{<:AbstractMatrix}`: Patch mass matrices.
 - `p::Int`: Patch index (1-based).
 
-**Returns:** `-Mp[p]`, the negated patch mass matrix (same `LocalMassMatrix` type as `Mp[p]`).
+**Returns:** `-Mp[p]`, the negated patch mass matrix. Integer components
+widen to `BigInt` to preserve the sign and magnitude.
 
 ---
 
@@ -390,7 +397,9 @@ where the coefficients depend on the loading mode:
 | `reactive` | `Bool` | `false` | If `true`, treat `theta` as reactive parameters (multiplied by `im` internally). |
 | `max_output_bytes` | `Integer` | `Sys.free_memory()` | Raw-payload ceiling for the returned dense matrix, checked before copying `Z_efie`. |
 
-**Returns:** `Matrix{ComplexF64}`.
+**Returns:** A matrix with the element type of the EFIE matrix, normally
+`ComplexF64`. Integer base matrices use floating point. Reactive or complex
+loads promote a real base to complex storage.
 
 ---
 
@@ -408,7 +417,9 @@ In-place variant of `assemble_full_Z`. Writes `Z(theta) = Z_efie - sum_p c_p * M
 | `theta` | `AbstractVector` | -- | Parameter vector. |
 | `reactive` | `Bool` | `false` | If `true`, treat `theta` as reactive (coefficient `i * theta_p`); otherwise resistive (coefficient `theta_p`). |
 
-**Returns:** The destination matrix `Z` (also modified in place).
+**Returns:** The destination matrix `Z` (also modified in place). The
+destination must be able to represent the loaded entries. Overlapping
+inputs and output require a temporary matrix.
 
 ---
 

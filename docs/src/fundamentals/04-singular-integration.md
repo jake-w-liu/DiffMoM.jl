@@ -4,8 +4,7 @@
 
 The EFIE assembly in `src/assembly/EFIE.jl` uses the Green kernels in
 `src/basis/Greens.jl` and the static integrals in `src/assembly/SingularIntegrals.jl`.
-Self cells, edge neighbors and close disjoint cells each need a different
-quadrature rule.
+The rule depends on both the shared vertices and the geometry of each panel pair.
 
 ---
 
@@ -16,7 +15,7 @@ After this chapter, you should be able to:
 1. Explain why EFIE self terms and adjacent-cell terms need special treatment.
 2. Derive the `G = G_smooth + 1/(4πR)` split used in code.
 3. Describe how `analytical_integral_1overR` is used inside `self_cell_contribution` and `adjacent_cell_contribution`.
-4. Identify the four quadrature branches of `assemble_Z_efie`.
+4. Identify the quadrature branches of `assemble_Z_efie`.
 5. Identify which interaction classes use the generic quadrature path.
 
 ---
@@ -60,7 +59,9 @@ G_{\text{smooth}} = \frac{e^{-ikR}-1}{4\pi R},
 \lim_{R\to 0} G_{\text{smooth}} = -\frac{i k}{4\pi}.
 ```
 
-In code, the small-`R` limit is handled explicitly (`abs(R) < 1e-14`) and otherwise uses `expm1(-im*k*R)/(4πR)` for numerical stability.
+At zero distance the kernel returns this limit directly. For small real
+phases the identity $e^{-ix}-1=-2i\sin(x/2)e^{-ix/2}$ avoids cancellation.
+Small complex phases use a compensated series and larger phases use `expm1`.
 
 ### 2.2 Singular Part
 
@@ -151,11 +152,11 @@ The remainder is computed by quadrature and skips the `R=0` sample explicitly.
 
 `adjacent_cell_contribution(...)` handles edge-sharing triangle pairs where `1/R` is near-singular (bounded but poorly approximated by low-order quadrature). It uses the same `G = G_smooth + 1/(4πR)` kernel split as `self_cell_contribution`.
 
-### 5.1 Smooth Part
+### 5.1 Smooth Part on Ordinary Neighbors
 
 Standard `Nq × Nq` product quadrature with `greens_smooth` — identical in form to the self-cell smooth part, but evaluated over two distinct triangles `tm` and `tn`.
 
-### 5.2 Singular `1/(4πR)` Part
+### 5.2 Singular `1/(4πR)` Part on Ordinary Neighbors
 
 For each outer quadrature point `r_m` on `tm`:
 
@@ -163,7 +164,24 @@ For each outer quadrature point `r_m` on `tm`:
 
 2. **Vector potential** (high-order quadrature): the inner integral `∫ f_n(r') / (4π|r_m - r'|) dS'` is evaluated with order-7 quadrature on `tn`. Unlike the self-cell case, `r_m` lies on the adjacent triangle (not on `tn`), so `1/R > 0` everywhere and the integrand is bounded. High-order quadrature is needed because `1/R` is large near the shared edge.
 
-### 5.3 Adjacent-Cell Detection
+### 5.3 Folded panels
+
+A common edge or vertex does not guarantee that interior quadrature
+points remain well separated. If either projected pair of wedges about
+a shared vertex overlaps in its interior, apply singularity subtraction
+to both potentials. Extend the affine source onto the observation point
+and use
+
+```math
+\mathbf f_n(\mathbf r') = \mathbf f_n(\mathbf r) +
+\frac{\nabla_s\cdot\mathbf f_n}{2}(\mathbf r'-\mathbf r).
+```
+
+The first term multiplies the analytical scalar integral. The quotient
+$(\mathbf r'-\mathbf r)/R$ in the second term has unit norm. Both the
+bounded remainder and the smooth part use the same high rule as a self cell.
+
+### 5.4 Adjacent-Cell Detection
 
 `EFIEApplyCache` builds edge-to-triangle records at construction time and stores
 the deduplicated symmetric adjacency in compact-row form: one `offsets` vector
@@ -180,9 +198,10 @@ allocation.
 `_efie_entry` selects the rule for each pair in this order.
 
 1. The same triangle uses `_self_cell_cached`.
-2. Triangles sharing an edge use `_adjacent_cell_cached`.
-3. Disjoint triangles with intersecting bounding spheres use `_close_disjoint_cell`.
-4. Vertex-only neighbors and all remaining pairs use product quadrature with the full Green function.
+2. Folded edge or vertex neighbors use `_folded_cell`.
+3. Other triangles sharing an edge use `_adjacent_cell_cached`.
+4. Disjoint triangles with intersecting bounding spheres use `_close_disjoint_cell`.
+5. Remaining pairs use product quadrature with the full Green function.
 
 The sphere for each triangle extends from its centroid to its farthest
 vertex. Sphere intersection is a conservative test, so some separated
@@ -217,7 +236,7 @@ with `omega_mu0 = k * eta0`.
 1. **Self cells**: exact singularity extraction for `tm == tn`.
 2. **Edge-sharing cells**: singularity subtraction with high-order inner quadrature.
 3. **Coplanar and non-coplanar cells**: full off-plane `analytical_integral_1overR` (Graglia 1993 / Wilton et al. 1984) with `arctan` correction terms.
-4. **Vertex-touching cells without a shared edge**: standard non-adjacent product quadrature.
+4. **Folded neighbors** use a bounded affine remainder. Other vertex-only pairs use product quadrature.
 5. **Close disjoint cells** use analytical static moments and a split outer rule when the bounding spheres intersect.
 
 ---
@@ -280,9 +299,9 @@ julia --project=. -e 'using Pkg; Pkg.test()'
 - [ ] Derive and interpret `G = G_smooth + 1/(4πR)`.
 - [ ] Map `analytical_integral_1overR` inputs to triangle geometry.
 - [ ] Describe `self_cell_contribution` as smooth + singular + remainder parts.
-- [ ] Describe `adjacent_cell_contribution` and explain why high-order inner quadrature suffices (bounded integrand).
-- [ ] Locate the four rules in `_efie_entry` and the sphere test in `_near_disjoint_panels`.
-- [ ] Explain why vertex-only neighbors still use the ordinary EFIE rule and how the sphere test selects close disjoint pairs.
+- [ ] Describe `adjacent_cell_contribution` and derive the bounded affine remainder for a fold.
+- [ ] Locate the rules in `_efie_entry` and the sphere test in `_near_disjoint_panels`.
+- [ ] Explain when a vertex-only neighbor requires subtraction and how the sphere test selects close disjoint pairs.
 
 ---
 

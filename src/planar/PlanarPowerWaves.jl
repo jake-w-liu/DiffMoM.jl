@@ -216,20 +216,123 @@ function (z::PlanarPortImpedance)(freq::Real)
         inv(inv(base)+im*_planar_reference_omega_product(freq,c)))
 end
 
-function _planar_wave_voltage(S::AbstractMatrix,a::AbstractVector,refs)
+# Recover a sum of complex triple products before division by a real
+# reference scale. No product of stored binary64 inputs lies below the
+# cube of the least subnormal. Four real terms per coordinate, plus
+# the number of terms in the sum, determine the exact accumulator width.
+@noinline function _planar_wide_wave(terms,divisor,max_bytes,retained)
+    span=exponent(floatmax(Float64))+1-exponent(nextfloat(0.))
+    bits=3span+ndigits(4BigInt(length(terms));base=2)
+    budget=max_bytes===nothing ? _default_max_dense_payload_bytes() : max_bytes
+    _enforce_payload_limit(_checked_payload_sum("wave scalar recovery",retained,
+        _checked_array_payload_bytes(UInt8,_planar_wide_scalar_payload(bits),4)),
+        budget,"wave scalar recovery","max_bytes")
+    re,im,product,factor=ntuple(_->BigFloat(0.;precision=bits),4)
+    for (a,b,c) in terms
+        ar,ai=reim(a);br,bi=reim(b);cr,ci=reim(c)
+        for (x,y,z,result) in ((ar,br,cr,re),(-ai,bi,cr,re),(-ar,bi,ci,re),(-ai,br,ci,re),
+                (ar,br,ci,im),(-ai,bi,ci,im),(ar,bi,cr,im),(ai,br,cr,im))
+            (iszero(x)||iszero(y)||iszero(z)) && continue
+            _planar_wide_set!(product,x)
+            _planar_wide_set!(factor,y);_planar_wide_mul!(product,product,factor)
+            _planar_wide_set!(factor,z);_planar_wide_mul!(product,product,factor)
+            _planar_wide_add!(result,result,product)
+        end
+    end
+    _planar_wide_set!(factor,divisor)
+    _planar_wide_div!(re,re,factor);_planar_wide_div!(im,im,factor)
+    return complex(Float64(re,RoundNearest),Float64(im,RoundNearest))
+end
+
+@inline _planar_wave_peak(x)=max(abs(real(x)),abs(imag(x)))
+
+# A fused product can have twice the binary64 significand width. In the
+# bottom binades its residual may round to zero before division by 2√R.
+@inline function _planar_wave_residual_lost(v,t)
+    return _planar_metal_subnormal(t) || (iszero(t) && !iszero(v) &&
+        abs(v)<ldexp(floatmin(Float64),precision(Float64)+1))
+end
+
+@inline function _planar_wave_scalar(v,i,z,divisor,max_bytes,retained)
+    product=z*i
+    # Retain the product residual at a real-reference match.
+    numerator=isreal(z) ? complex(fma(real(z),real(i),real(v)),
+        fma(real(z),imag(i),imag(v))) : v+product
+    if !isfinite(numerator) || _planar_metal_product_lost(z,i) ||
+            (isreal(z) ?
+             (_planar_wave_residual_lost(real(v),real(numerator)) ||
+              _planar_wave_residual_lost(imag(v),imag(numerator))) :
+             (_scaled_sum_requires_exact(v,product,numerator) ||
+              _planar_wave_peak(numerator)<_planar_wave_peak(product)/64))
+        unit=one(ComplexF64)
+        return _planar_wide_wave(((v,unit,unit),(z,i,unit)),divisor,max_bytes,retained)
+    end
+    return numerator/divisor
+end
+
+@noinline function _planar_wide_wave_voltage(matrix,incident,p,z,r,max_bytes,retained)
+    # The real-reference formula has a single common root multiplier.
+    factor,divisor=isreal(z) ? (complex(r),1.) : (z,r)
+    unit=one(ComplexF64)
+    terms=(q==0 ? (conj(factor),incident[p],unit) : (factor,matrix[p,q],incident[q])
+        for q in 0:length(incident))
+    return _planar_wide_wave(terms,divisor,max_bytes,retained)
+end
+
+# A rounded reflected wave can equal the incident wave even when the
+# current is nonzero. Test cancellation against the inputs to the dot
+# product. A loss of six bits can amplify a few ulps beyond the 3e-14
+# wave tolerance. Only rows that fail the global screen need inspection.
+@noinline function _planar_wave_row_lost(matrix,incident,p,b,z,r,v,near_open)
+    peak=max(_planar_wave_peak(incident[p]),_planar_wave_peak(b))
+    coupled=false
+    for q in eachindex(incident)
+        s=matrix[p,q];a=incident[q]
+        (iszero(s) || iszero(a)) && continue
+        coupled |= q!=p
+        peak=max(peak,_planar_wave_peak(s)*_planar_wave_peak(a))
+    end
+    if !coupled
+        # Certify a structural zero, open or real-reference short.
+        iszero(incident[p]) && return false
+        matrix[p,p]==1 && return false
+        isreal(z) && matrix[p,p]==-1 && return false
+    end
+    return near_open || _planar_wave_peak(v)*r <= (_planar_wave_peak(z)/64)*peak
+end
+
+function _planar_wave_voltage(S::AbstractMatrix,a::AbstractVector,refs;
+        max_bytes=nothing,retained=0)
     n=length(a)
-    size(S)==(n,n) && all(isfinite,S) && all(isfinite,a) || throw(ArgumentError(
+    size(S)==(n,n) && all(isfinite,a) || throw(ArgumentError(
         "power-wave voltage needs finite matching S and incident waves"))
     z=_planar_reference_values(refs,n);r=_planar_reference_roots(z)
     matrix=eltype(S)===ComplexF64 ? S : Matrix{ComplexF64}(S)
     # Stored incident waves are read-only; reflected and output voltages
     # use separate buffers. Wider storage still needs checked conversion.
     incident=a isa AbstractVector{ComplexF64} ? a : _planar_stored_phasors(a)
-    all(isfinite,matrix) && all(isfinite,incident) || throw(ArgumentError("power-wave data must fit finite ComplexF64 values"))
+    smax=maximum(_planar_wave_peak,matrix)
+    amax=maximum(_planar_wave_peak,incident)
+    isfinite(smax) && isfinite(amax) || throw(ArgumentError("power-wave data must fit finite ComplexF64 values"))
+    bound=smax*amax
+    dot_error=_ieee_product_error_factor(Float64,2,n)
     reflected=matrix*incident;value=Vector{ComplexF64}(undef,n)
     for p in 1:n
-        value[p]=iszero(imag(z[p])) ? r[p]*(incident[p]+reflected[p]) :
-            (conj(z[p])*incident[p]+z[p]*reflected[p])/r[p]
+        ap,bp=incident[p],reflected[p]
+        v=isreal(z[p]) || ap==bp ? r[p]*(ap+bp) : (conj(z[p])*ap+z[p]*bp)/r[p]
+        peak=max(bound,_planar_wave_peak(ap),_planar_wave_peak(bp))
+        # Coherent terms can accumulate enough error to swamp a near-zero
+        # current even when the reactance is only moderately large.
+        near_open=abs(imag(z[p]))>real(z[p]) && !iszero(ap) &&
+            _planar_wave_peak(ap-bp)<=dot_error*_planar_wave_peak(ap)
+        if !isfinite(v) || _planar_metal_subnormal(bp) ||
+                (_ieee_dense_extreme_factor(z[p],Float64) &&
+                 (_planar_metal_product_lost(z[p],ap) || _planar_metal_product_lost(z[p],bp))) ||
+                ((near_open || _planar_wave_peak(v)*r[p] <= (_planar_wave_peak(z[p])/64)*peak) &&
+                 _planar_wave_row_lost(matrix,incident,p,bp,z[p],r[p],v,near_open))
+            v=_planar_wide_wave_voltage(matrix,incident,p,z[p],r[p],max_bytes,retained)
+        end
+        value[p]=v
     end
     all(isfinite,value) || throw(ArgumentError("power-wave voltages are nonfinite"))
     return value
@@ -362,13 +465,13 @@ function _planar_incident_admittance(Y::AbstractMatrix,v::AbstractVector,refs;
     current=_planar_terminal_current(Y,voltage;max_bytes,retained_bytes)
     all(isfinite,current) || throw(ArgumentError("admittance terminal currents are nonfinite"))
     for p in 1:n
-        voltage[p]=(voltage[p]+z[p]*current[p])/(2r[p])
+        voltage[p]=_planar_wave_scalar(voltage[p],current[p],z[p],2r[p],max_bytes,retained_bytes)
     end
     all(isfinite,voltage) || throw(ArgumentError("admittance incident waves are nonfinite"))
     return voltage
 end
 
-function _planar_wave_voltage_matrix(S::AbstractMatrix,refs)
+function _planar_wave_voltage_matrix(S::AbstractMatrix,refs;max_bytes=nothing,retained=0)
     n=size(S,1)
     n>0 && size(S,2)==n && all(isfinite,S) || throw(ArgumentError(
         "power-wave voltage transfer needs a finite nonempty square S matrix"))
@@ -376,7 +479,8 @@ function _planar_wave_voltage_matrix(S::AbstractMatrix,refs)
     result=Matrix{ComplexF64}(undef,n,n)
     for q in 1:n,p in 1:n
         result[p,q]=iszero(imag(z[p])) ? r[p]*(S[p,q]+(p==q)) :
-            (z[p]*S[p,q]+(p==q ? conj(z[p]) : 0))/r[p]
+            _planar_wave_scalar(p==q ? conj(z[p]) : zero(ComplexF64),
+                _planar_stored_phasor(S[p,q]),z[p],r[p],max_bytes,retained)
     end
     all(isfinite,result) || throw(ArgumentError("power-wave voltage transfer is nonfinite"))
     return result
@@ -410,7 +514,8 @@ function planar_power_waves(voltages::AbstractVector,currents::AbstractVector;z0
     all(isfinite,v) && all(isfinite,i) || throw(ArgumentError("power-wave phasors must fit finite ComplexF64 values"))
     a=Vector{ComplexF64}(undef,n);b=similar(a)
     for p in 1:n
-        a[p]=(v[p]+z[p]*i[p])/(2r[p]);b[p]=(v[p]-conj(z[p])*i[p])/(2r[p])
+        a[p]=_planar_wave_scalar(v[p],i[p],z[p],2r[p],max_bytes,retained)
+        b[p]=_planar_wave_scalar(v[p],i[p],-conj(z[p]),2r[p],max_bytes,retained)
     end
     all(isfinite,a) && all(isfinite,b) || throw(ArgumentError("power waves must fit finite ComplexF64 values"))
     power=_planar_accepted_power(v,i;max_bytes,retained_bytes=retained)
@@ -424,11 +529,11 @@ The references are finite with positive real parts; real references
 reduce to `sqrt(Z)*(a+S*a)`."""
 function planar_wave_voltages(S::AbstractMatrix,a::AbstractVector;z0=50.,
         freq=nothing,max_bytes::Integer=_default_max_dense_payload_bytes())
-    _enforce_payload_limit(_checked_payload_sum("power-wave voltage workspace",
+    retained=_checked_payload_sum("power-wave voltage workspace",
         _checked_array_payload_bytes(ComplexF64,6,length(a)),
-        eltype(S)===ComplexF64 ? 0 : _checked_array_payload_bytes(ComplexF64,size(S)...)),max_bytes,
-        "power-wave voltage conversion","max_bytes")
-    return _planar_wave_voltage(S,a,_planar_reference_values(z0,length(a);freq))
+        eltype(S)===ComplexF64 ? 0 : _checked_array_payload_bytes(ComplexF64,size(S)...))
+    _enforce_payload_limit(retained,max_bytes,"power-wave voltage conversion","max_bytes")
+    return _planar_wave_voltage(S,a,_planar_reference_values(z0,length(a);freq);max_bytes,retained)
 end
 
 """Convert Kurokawa scattering parameters to physical port admittance.
@@ -440,12 +545,12 @@ function planar_s_to_y(S::AbstractMatrix,z0;
     n=size(S,1)
     n>0 && size(S,2)==n && all(isfinite,S) || throw(ArgumentError(
         "admittance conversion needs a finite nonempty square S matrix"))
-    _enforce_payload_limit(_checked_payload_sum("power-wave admittance conversion",
+    retained=_checked_payload_sum("power-wave admittance conversion",
         _checked_array_payload_bytes(ComplexF64,4,n,n),
-        _checked_array_payload_bytes(ComplexF64,3,n)),max_bytes,
-        "power-wave admittance conversion","max_bytes")
+        _checked_array_payload_bytes(ComplexF64,3,n))
+    _enforce_payload_limit(retained,max_bytes,"power-wave admittance conversion","max_bytes")
     refs=_planar_reference_values(z0,n;freq);roots=_planar_reference_roots(refs)
-    voltage=_planar_wave_voltage_matrix(S,refs)
+    voltage=_planar_wave_voltage_matrix(S,refs;max_bytes,retained)
     factor=lu!(voltage;check=false)
     issuccess(factor) || throw(ArgumentError("S has no finite admittance representation"))
     current=Matrix{ComplexF64}(S)

@@ -164,3 +164,72 @@ end
         @test incident_farfield(pattern, direction, 1.) ≈ incident_farfield(dipole, direction, 1.) rtol=4eps(Float64)
     end
 end
+
+@testset "Impedance signs, scalar types and overlapping destinations" begin
+    zero_base = zeros(ComplexF64, 1, 1)
+    @test assemble_full_Z(zeros(1, 1), [fill(.25, 1, 1)], [2]; reactive=true)[1,1] == -.5im
+    @test assemble_full_Z(zeros(Int, 1, 1), [fill(.25, 1, 1)], [2])[1,1] == -.5
+    @test_throws ArgumentError assemble_full_Z(zeros(1, 1), [fill(.25, 1, 1)], [2];
+                                               reactive=true, max_output_bytes=15)
+    for make in (x -> fill(x, 1, 1), x -> sparse(fill(x, 1, 1)),
+                 x -> LocalMassMatrix(1, [1], [1], [x]))
+        masses = [make(.25)]
+        for x in (UInt8(1), typemin(Int8), typemin(Int), UInt64(3), 1+im)
+            ref = -.25 * ComplexF64(x)
+            @test assemble_Z_impedance(masses, [x])[1,1] == ref
+            @test assemble_full_Z(zero_base, masses, [x])[1,1] == ref
+            @test assemble_full_Z(zero_base, masses, [x]; reactive=true)[1,1] == im*ref
+        end
+        for x in (UInt8(1), typemin(Int8))
+            @test assemble_dZ_dtheta([make(x)], 1)[1,1] == -Int(x)
+        end
+        for CT in (ComplexF32, ComplexF64)
+            loaded = assemble_Z_impedance(masses, CT[.5+im])
+            @test eltype(loaded) == CT
+            @test loaded[1,1] == -.125 - .25im
+        end
+        # The second patch forces an exact retry after the first write.
+        base = fill(ComplexF64(3), 1, 1)
+        @test assemble_full_Z!(base, base, [make(2.), make(1e-150)], ones(2)) === base
+        @test base[1,1] == 1
+    end
+    # A destination that supplies a matrix or coefficient must survive
+    # the initial copy of the unmodified system into that destination.
+    out = fill(ComplexF64(.25), 1, 1)
+    @test assemble_full_Z!(out, zero_base, [out], [2.])[1,1] == -.5
+    out[1,1] = 2
+    @test assemble_full_Z!(out, zero_base, [fill(.25, 1, 1)], view(out, :, 1))[1,1] == -.5
+    @test_throws ArgumentError assemble_Z_impedance([fill(.25, 1, 1)], [1+im]; max_output_bytes=15)
+end
+
+
+@testset "Smooth Green function for small lossless phases" begin
+    a = Vec3(0, 0, 0)
+    for k in (-1.25, 1.25, 1.25+0im, 1.25-0.1im), x in (1e-31, 0.0125, 0.4, 0.40001)
+        value = greens_smooth(a, Vec3(x, 0, 0), k)
+        reference = setprecision(384) do
+            ComplexF64((exp(-im * Complex{BigFloat}(k) * BigFloat(x)) - 1) /
+                       (4big(π) * BigFloat(x)))
+        end
+        @test real(value) ≈ real(reference) rtol=6eps(Float64)
+        @test imag(value) ≈ imag(reference) rtol=6eps(Float64)
+    end
+end
+
+@testset "Loaded matrices retain inputs nested in output views" begin
+    base = ComplexF64[1+im 2; 3 4-im]
+    for make in (z -> Diagonal(view(z,1:2,1)),
+                 z -> Symmetric(Diagonal(view(z,1:2,1))),
+                 z -> LowerTriangular(Diagonal(view(z,1:2,1))),
+                 z -> Bidiagonal(view(z,1:2,1), view(z,1:1,2), :U),
+                 z -> Tridiagonal(view(z,1:1,2), view(z,1:2,1), view(z,2:2,2)),
+                 z -> SymTridiagonal(view(z,1:2,1), view(z,1:1,2)),
+                 z -> SparseMatrixCSC(2,2,[1,3,5],[1,2,1,2],vec(z)),
+                 z -> DiffMoM.LocalMassMatrix{ComplexF64}(2,[1,2,1,2],[1,1,2,2],vec(z)))
+        out = ComplexF64[1 2; 3 4]
+        load = make(out)
+        expected = base - 2im * Matrix(load)
+        @test assemble_full_Z!(out,base,[load],[2.];reactive=true) === out
+        @test out == expected
+    end
+end

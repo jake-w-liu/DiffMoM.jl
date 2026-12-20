@@ -137,11 +137,18 @@ function _solve_retained!(
         _enforce_payload_limit(
             base_bytes, limit, "retained solve workspace", "max_work_bytes")
         available = limit - base_bytes
+        check_residual = state.method !== :dense_direct &&
+                         get(options, :check_true_residual, true)
+        if check_residual
+            _validated_true_residual_limit(
+                get(options, :tol, 1e-8), get(options, :true_residual_factor, 100.0))
+        end
         if state.method !== :dense_direct
             _preflight_gmres_workspace(n, get(options, :memory, 20), available)
         end
         rhs_copy = rhs isa AbstractVector ?
                    Vector{ComplexF64}(rhs) : Matrix{ComplexF64}(rhs)
+        _check_complex_rhs_range(rhs_copy, rhs)
         all(isfinite, rhs_copy) ||
             throw(ArgumentError("retained solve RHS is not representable as ComplexF64"))
         solution = similar(rhs_copy)
@@ -159,6 +166,13 @@ function _solve_retained!(
             limit, "retained exact dense solve", "max_work_bytes")
         elapsed = @elapsed for column in 1:columns
             physical_rhs = _as_complex_rhs(view(rhs_columns, :, column))
+            original_rhs = if eltype(rhs) <: _LosslessComplexF64Input
+                physical_rhs
+            elseif rhs isa AbstractVector
+                rhs
+            else
+                view(rhs, :, column)
+            end
             if state.method === :dense_direct
                 values = _solve_factored_linear_system(
                     factorization, operator, physical_rhs,
@@ -169,13 +183,25 @@ function _solve_retained!(
                 values, stats = solver(
                     state.operator, physical_rhs;
                     preconditioner=state.preconditioner,
-                    max_workspace_bytes=available, options...)
+                    max_workspace_bytes=available, options..., check_true_residual=false)
                 iterations[column] = stats.niter
             end
             solution_columns[:, column] .= values
-            residuals[column] = _true_residual_ratio(
-                operator, values, physical_rhs, "retained solve";
-                max_true_residual_exact_terms=exact_term_limit)
+            # Check and report the same residual. For a matrix-free operator
+            # another residual evaluation also requires another full matvec.
+            residuals[column] = if check_residual
+                _assert_true_residual(
+                    operator, values, physical_rhs, "retained solve";
+                    original_rhs,
+                    tol=get(options, :tol, 1e-8),
+                    factor=get(options, :true_residual_factor, 100.0),
+                    max_true_residual_exact_terms=exact_term_limit)
+            else
+                _true_residual_ratio(
+                    operator, values, physical_rhs, "retained solve";
+                    original_rhs,
+                    max_true_residual_exact_terms=exact_term_limit)
+            end
         end
         _validate_retained_state(state)
         if !adjoint_solve

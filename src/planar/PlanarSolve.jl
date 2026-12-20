@@ -687,6 +687,24 @@ function _planar_reference_roots(z0::AbstractVector)
     return r
 end
 
+# A normalized Y coefficient may fit when either intermediate
+# Y[p,q]*Z[q] or sqrt(R[p])/sqrt(R[q]) does not. Keep the powers
+# of two separate until the full product has been formed.
+@inline function _planar_normalized_term(x,y,left,right)
+    xm,xe=frexp(x)
+    ym,ye=frexp(y)
+    lm,le=frexp(left)
+    rm,re=frexp(right)
+    return ldexp(xm*ym*lm/rm,xe+ye+le-re)
+end
+
+@noinline function _planar_normalized_entry(value,ref,left,right)
+    a,b=reim(_planar_stored_phasor(value))
+    c,d=reim(ref)
+    term(x,y)=_planar_normalized_term(x,y,left,right)
+    return complex(term(a,c)-term(b,d),term(a,d)+term(b,c))
+end
+
 """
     planar_y_to_s(Y, z0) -> S
 
@@ -706,7 +724,16 @@ function planar_y_to_s(Y::AbstractMatrix{<:Number},
     r = _planar_reference_roots(z0)
     K = Matrix{ComplexF64}(undef, n, n)
     @inbounds for q in 1:n, p in 1:n
-        K[p, q] = (Y[p,q] * ComplexF64(z0[q])) * (r[p]/r[q])
+        ref=ComplexF64(z0[q])
+        product=Y[p,q]*ref
+        ratio=r[p]/r[q]
+        entry=product*ratio
+        if !isfinite(entry) || issubnormal(ratio) ||
+                (!iszero(Y[p,q]) && iszero(product)) ||
+                _planar_metal_subnormal(product)
+            entry=_planar_normalized_entry(Y[p,q],ref,r[p],r[q])
+        end
+        K[p,q]=entry
         p == q && (K[p, q] += 1)
     end
     all(isfinite,K) || throw(ArgumentError("power-wave admittance normalization exceeds finite ComplexF64 values"))
@@ -718,7 +745,8 @@ function planar_y_to_s(Y::AbstractMatrix{<:Number},
     @inbounds for q in 1:n, p in 1:n
         ref=ComplexF64(z0[q])
         diagonal=p==q ? 1.0 : 0.0
-        S[p, q] = diagonal+2*(real(ref)/ref)*(S[p,q]-diagonal)
+        coefficient=isreal(ref) ? one(ref) : real(ref)/ref
+        S[p, q] = diagonal+2*coefficient*(S[p,q]-diagonal)
     end
     all(isfinite,S) || throw(ArgumentError("power-wave scattering conversion is nonfinite"))
     return S
@@ -726,8 +754,9 @@ end
 
 """Write an `n`-port Touchstone (.sNp) file, S in real/imag pairs, Hz.
 Two-port files list `S11 S21 S12 S22` on the frequency line; `n > 2`
-files put the frequency on its own line followed by one matrix row per
-line in row-major order."""
+files put the frequency on its own line followed by matrix rows in
+row-major order, wrapping after every four pairs. Frequencies must be
+strictly increasing in the stored Float64 units."""
 function write_touchstone(path::AbstractString,
         freqs::AbstractVector{<:Real},
         S::AbstractVector{<:AbstractMatrix},
@@ -735,17 +764,21 @@ function write_touchstone(path::AbstractString,
     length(freqs) == length(S) ||
         throw(DimensionMismatch("freqs and S lengths differ"))
     isempty(S) && throw(ArgumentError("at least one frequency is required"))
-    isfinite(z0) && z0 > 0 || throw(ArgumentError(
+    z0=_circuit_stored_real(z0,"Touchstone reference")
+    z0 > 0 || throw(ArgumentError(
         "reference impedance must be finite and positive"))
     n = size(S[1], 1)
     n > 0 || throw(ArgumentError("S must have at least one port"))
     # Validate the complete dataset before opening an existing file.
+    previous=-Inf
     for k in eachindex(freqs)
-        isfinite(freqs[k]) && freqs[k] >= 0 || throw(ArgumentError(
-            "freqs[$k] must be finite and nonnegative"))
+        f=_circuit_stored_real(freqs[k],"Touchstone frequency")
+        f>=0 && f>previous || throw(ArgumentError(
+            "frequencies must be nonnegative and strictly increasing in Float64"))
+        previous=f
         size(S[k]) == (n, n) || throw(DimensionMismatch(
             "S[$k] is $(size(S[k])), expected $n x $n"))
-        all(isfinite, S[k]) || throw(ArgumentError("S[$k] must be finite"))
+        foreach(_planar_stored_phasor,S[k])
     end
     open(path, "w") do io
         println(io, "! DiffMoM planar S-parameters")
@@ -755,16 +788,17 @@ function write_touchstone(path::AbstractString,
             if n <= 2
                 print(io, Float64(freqs[k]))
                 for q in 1:n, p in 1:n
-                    print(io, "  ", real(mat[p, q]), "  ",
-                        imag(mat[p, q]))
+                    value=ComplexF64(mat[p,q])
+                    print(io, "  ", real(value), "  ", imag(value))
                 end
                 println(io)
             else
                 println(io, Float64(freqs[k]))
                 for p in 1:n
                     for q in 1:n
-                        print(io, "  ", real(mat[p, q]), "  ",
-                            imag(mat[p, q]))
+                        q>1 && (q-1)%4==0 && println(io)
+                        value=ComplexF64(mat[p,q])
+                        print(io, "  ", real(value), "  ", imag(value))
                     end
                     println(io)
                 end

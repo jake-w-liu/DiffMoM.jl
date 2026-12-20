@@ -491,6 +491,11 @@ end
                     cache.wq_hi,
                     cache.quad_pts_hi[tm],
                 )
+            elseif _panel_bounds_overlap(cache.bounds[tm]..., cache.bounds[tn]...) &&
+                   _folded_panels(cache.mesh, tm, tn)
+                val += _folded_cell(cache.mesh, tn, cache.quad_pts_hi[tm],
+                    cache.quad_pts_hi[tn], fm_vals_hi, fn_vals_hi, dvm, dvn,
+                    Am, An, cache.wq_hi, cache.k, inv_k2)
             elseif _is_adjacent(cache, tm, tn)
                 # Adjacent-cell near-singular integration
                 val += _adjacent_cell_cached(
@@ -716,7 +721,8 @@ end
                     max_cache_bytes=Sys.free_memory(),
                     max_adjacency_pairs=20_000_000)
 
-Assemble the dense EFIE matrix `Z_efie ∈ C^{N×N}`. For disjoint triangles
+Assemble the dense EFIE matrix `Z_efie ∈ C^{N×N}`. Folded neighbors with
+overlapping projections use a bounded affine remainder. For disjoint triangles
 with overlapping centroid spheres the static source integral uses the
 closed-form scalar and first moments of `1/R`.
 `k` is the wavenumber (can be complex for complex-step).

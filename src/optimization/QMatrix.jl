@@ -8,7 +8,13 @@ export FarFieldQMatrix, SumQMatrix, build_Q, build_Q_operator, apply_Q, pol_line
 function _validate_hermitian_objective_matrix(
         Q::AbstractMatrix,
         label::AbstractString)
-    LinearAlgebra.ishermitian(Q) ||
+    valid = if eltype(Q) <: _ComplexInteger
+        size(Q,1) == size(Q,2) && all(
+            big(Q[i,j]) == conj(big(Q[j,i])) for j in axes(Q,2) for i in 1:j)
+    else
+        LinearAlgebra.ishermitian(Q)
+    end
+    valid ||
         throw(ArgumentError(
             "$label must be Hermitian because adjoint gradients use Q*I " *
             "as the derivative of Re(I' * Q * I). Symmetrize the matrix " *
@@ -1714,7 +1720,7 @@ function direction_mask(grid::SphGrid, direction::Vec3; half_angle::Real=π/18)
     isfinite(scaled_norm) && scaled_norm > 0 ||
         throw(ArgumentError("direction must have a finite, nonzero norm"))
     d = scaled_direction / scaled_norm
-    threshold = cos(half_angle)
+    threshold = cos(promote(half_angle, 1.0)[1])
     mask = BitVector(undef, NΩ)
     @inbounds for q in 1:NΩ
         x = grid.rhat[1, q]
@@ -1726,7 +1732,19 @@ function direction_mask(grid::SphGrid, direction::Vec3; half_angle::Real=π/18)
             -1.0,
             1.0,
         )
-        mask[q] = cosine >= threshold
+        if abs(cosine - threshold) <= 8eps(Float64)
+            # Cosines round to ±1 for narrow cones. Use the half-angle
+            # formula near the boundary and normalize both vectors alike,
+            # so a stored direction always lies in its own zero-width cone.
+            r = Vec3(x, y, z) / max(abs(x), abs(y), abs(z))
+            unit = r / norm(r)
+            delta = unit - d
+            total = unit + d
+            angle = 2atan(hypot(delta...), hypot(total...))
+            mask[q] = angle <= half_angle
+        else
+            mask[q] = cosine >= threshold
+        end
     end
     return mask
 end
