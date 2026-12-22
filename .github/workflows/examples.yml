@@ -1,0 +1,72 @@
+name: Examples
+
+# Runs the programs in examples/, each on its own machine. Start it from the
+# Actions tab, or write [examples] in the commit message of a push to main. The
+# end of the output of each program becomes a message of its job. Four programs
+# need an aircraft geometry that is not part of the repository.
+"on":
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  list:
+    name: List of examples
+    if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[examples]')
+    runs-on: ubuntu-latest
+    outputs:
+      files: ${{ steps.files.outputs.files }}
+    steps:
+      - uses: actions/checkout@v7
+      - id: files
+        run: |
+          list=$(grep -L demo_aircraft examples/*.jl | jq -R . | jq -cs '. + ["grounded_rcs"]')
+          echo "files=$list" >> "$GITHUB_OUTPUT"
+
+  run:
+    name: ${{ matrix.file }}
+    needs: list
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      max-parallel: 12
+      matrix:
+        file: ${{ fromJSON(needs.list.outputs.files) }}
+    env:
+      JULIA_NUM_THREADS: 4
+      JULIA_NUM_PRECOMPILE_TASKS: 1
+    steps:
+      - uses: actions/checkout@v7
+      - uses: julia-actions/setup-julia@v3
+        with:
+          version: '1.13'
+      - uses: julia-actions/cache@v3
+        with:
+          cache-name: diffmom-julia-cache-v2
+          save-always: false
+      - uses: julia-actions/julia-buildpkg@v1
+      - name: Add the packages for tables
+        run: julia -e 'import Pkg; Pkg.add(["CSV", "DataFrames"])'
+      - name: Run the program
+        env:
+          FILE: ${{ matrix.file }}
+        shell: bash
+        run: |
+          files="$FILE"
+          if [ "$FILE" = grounded_rcs ]; then
+            # The optimization reads the matrix that the first program writes.
+            files="examples/grounded_rcs/assemble_save.jl examples/grounded_rcs/gradient_check_R00.jl examples/grounded_rcs/optimize_24.jl"
+          fi
+          status=0
+          for file in $files; do
+            julia --project=. --startup-file=no "$file" 2>&1 | tee -a output.txt || status=1
+            test "$status" = 0 || break
+          done
+          text=$(tail -c 3500 output.txt | tr -d '\r' | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}')
+          test "$status" = 0 && kind=notice || kind=error
+          echo "::$kind title=$FILE::$text"
+          exit "$status"
