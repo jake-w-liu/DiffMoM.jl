@@ -80,41 +80,39 @@ end
 # Points that are meant to be equal can differ by rounding, for example in the two halves
 # of a circle, where two rotated strips abut, or in a port given in another unit. The
 # exact arrangement would turn such a difference into a real gap or a real sliver of
-# metal, which opens or shorts a circuit. Give coordinates within the precision of the
-# layout one common value, and make every vertex that lies on an edge a vertex of it.
-# The box and the supplied shapes keep their values, constraints adapt to them.
+# metal, which opens or shorts a circuit. Give coordinates of one level within the precision
+# of the layout one common value, and make every vertex that lies on an edge a vertex of it.
 function _planar_conformal_snap(polygons,holes,constraints,box)
     shapes=PlanarPolygon[polygons;holes]
     segments=[(Int(level),Float64.(Tuple(a)),Float64.(Tuple(b))) for (level,(a,b)) in constraints]
-    points=[(Float64(v[1]),Float64(v[2])) for p in shapes for v in p.vertices]
-    for (_,a,b) in segments
-        push!(points,a,b)
+    points=[(p.level,(Float64(v[1]),Float64(v[2]))) for p in shapes for v in p.vertices];nown=length(points)
+    for (level,a,b) in segments
+        push!(points,(level,a),(level,b))
     end
-    tolerance=64eps(Float64)*maximum(p->max(abs(p[1]),abs(p[2])),points)
+    tolerance=64eps(Float64)*maximum(((_,p),)->max(abs(p[1]),abs(p[2])),points)
+    # Adding zero turns -0.0, which a dictionary tells apart, into 0.0.
+    coordinate((level,p),axis)=(level,p[axis]+0.)
     common=map((1,2)) do axis
-        walls=box===nothing ? Float64[] : [0.,box[axis]]
-        # Adding zero turns -0.0, which a dictionary tells apart, into 0.0.
-        supplied=Set(v[axis]+0. for p in shapes for v in p.vertices)
-        coordinates=sort!(unique!([walls;[p[axis]+0. for p in points]]))
-        table=Dict{Float64,Float64}();start=1
+        walls=box===nothing ? Tuple{Int,Float64}[] : [(level,x) for level in unique(first.(points)) for x in (0.,box[axis])]
+        own=Set(coordinate(point,axis) for point in view(points,1:nown))
+        coordinates=sort!(unique!([walls;[coordinate(point,axis) for point in points]]))
+        table=Dict{Tuple{Int,Float64},Float64}();start=1
         for i in eachindex(coordinates)
-            i<lastindex(coordinates) && coordinates[i+1]-coordinates[i]<=tolerance && continue
-            group=view(coordinates,start:i)
-            chosen=something(findfirst(in(walls),group),findfirst(in(supplied),group),1)
+            i<lastindex(coordinates) && coordinates[i+1][1]==coordinates[i][1] &&
+                coordinates[i+1][2]-coordinates[i][2]<=tolerance && continue
+            # A wall keeps its value, then a polygon.
+            group=view(coordinates,start:i);chosen=something(findfirst(in(walls),group),findfirst(in(own),group),1)
             for x in group
-                table[x]=group[chosen]
+                table[x]=group[chosen][2]
             end
             start=i+1
         end
         table
     end
-    unify(p)=(common[1][p[1]+0.],common[2][p[2]+0.])
+    unify(level,p)=(common[1][coordinate((level,p),1)],common[2][coordinate((level,p),2)])
     on_level=Dict{Int,Vector{NTuple{2,Float64}}}()
-    for p in shapes
-        append!(get!(()->NTuple{2,Float64}[],on_level,p.level),(unify(v) for v in p.vertices))
-    end
-    for (level,a,b) in segments
-        push!(get!(()->NTuple{2,Float64}[],on_level,level),unify(a),unify(b))
+    for (level,p) in points
+        push!(get!(()->NTuple{2,Float64}[],on_level,level),unify(level,p))
     end
     foreach(list->sort!(unique!(list)),values(on_level))
     # The vertices on the open segment from a to b, in this order.
@@ -132,7 +130,7 @@ function _planar_conformal_snap(polygons,holes,constraints,box)
     snapped=map(shapes) do p
         vertices=_P2[]
         for i in eachindex(p.vertices)
-            a,b=unify(p.vertices[i]),unify(p.vertices[mod1(i+1,length(p.vertices))])
+            a,b=unify(p.level,p.vertices[i]),unify(p.level,p.vertices[mod1(i+1,length(p.vertices))])
             a==b && continue
             push!(vertices,_P2(a...));append!(vertices,(_P2(c...) for c in between(p.level,a,b)))
         end
@@ -140,7 +138,7 @@ function _planar_conformal_snap(polygons,holes,constraints,box)
     end
     pieces=Tuple{Int,NTuple{2,NTuple{2,Float64}}}[]
     for (level,a,b) in segments
-        chain=[unify(a);between(level,unify(a),unify(b));unify(b)]
+        ends=unify(level,a),unify(level,b);chain=[ends[1];between(level,ends...);ends[2]]
         append!(pieces,((level,(chain[i],chain[i+1])) for i in 1:length(chain)-1))
     end
     snapped[1:length(polygons)],snapped[length(polygons)+1:end],pieces
