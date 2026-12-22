@@ -26,9 +26,10 @@ J(\boldsymbol\theta;\xi)=
       \mathbf Q_{\mathrm{total}}\mathbf I},
 ```
 
-where $\xi$ identifies the frequency and incidence angle. Both Q matrices use
-the same linear-x polarization projection. The numerator covers the target
-cone, while the denominator covers the full grid.
+where $\xi$ identifies the frequency and incidence angle. As in the driver that
+produces the design, both Q matrices contain only the $\theta$ component of the
+far field (`pol_linear_x`). The numerator covers the target cone, while the
+denominator covers the full grid.
 
 ## Prerequisite
 

@@ -40,8 +40,8 @@ driver requires:
 
 ## Objective
 
-Let $\mathbf I(\boldsymbol\theta)$ solve the impedance-loaded EFIE. The driver
-maximizes
+Let $\mathbf I(\boldsymbol\theta)$ solve the impedance-loaded EFIE. The blocks
+below maximize
 
 ```math
 J(\boldsymbol\theta)=
@@ -52,6 +52,10 @@ J(\boldsymbol\theta)=
 `Q_target` sums the weighted co-polar radiation-vector products within the target
 cone. `Q_total` sums both polarizations over the full sphere. The ratio is
 therefore the co-polar share of the radiated power that goes into the cone.
+
+The reference driver keeps the objective of its stored results: the $\theta$
+component of the far field, in the cone and over the full sphere. Its values
+therefore differ from those of the blocks below.
 
 The quotient rule requires one adjoint contribution for each quadratic form:
 
@@ -268,6 +272,6 @@ the mismatch.
 | Finite-difference verification | `src/optimization/Verification.jl` |
 | Far-field operators | `src/postprocessing/FarField.jl` |
 
-For a quicker interactive case with a coarser angular grid, see
-`examples/03_beamsteering_physical_unitcell.jl`. Use the paper driver when you
-need its CSV schema or inputs.
+`examples/03_beamsteering_physical_unitcell.jl` maximizes the objective of this
+tutorial on a larger plate with a coarser angular grid and prints the result. Use
+the paper driver when you need its CSV schema or inputs.
