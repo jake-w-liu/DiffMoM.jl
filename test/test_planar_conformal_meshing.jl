@@ -1,3 +1,4 @@
+module ConformalMeshing
 using DiffMoM,Test,Random,LinearAlgebra
 
 function exact_orientation(a,b,c)
@@ -30,8 +31,8 @@ function sheet(points;level=1)
 end
 corner(mesh,i)=mesh.vertices[:,i]
 sides(t)=((t[1],t[2],t[3]),(t[2],t[3],t[1]),(t[3],t[1],t[2]))   # with the opposite vertex
-angle(mesh,o,a,b)=(u=corner(mesh,a)-corner(mesh,o);w=corner(mesh,b)-corner(mesh,o);atand(abs(u[1]*w[2]-u[2]*w[1]),dot(u,w)))
-angles(mesh)=[minimum(angle(mesh,o,a,b) for (a,b,o) in sides(t)) for t in eachcol(mesh.triangles)]
+corner_angle(mesh,o,a,b)=(u=corner(mesh,a)-corner(mesh,o);w=corner(mesh,b)-corner(mesh,o);atand(abs(u[1]*w[2]-u[2]*w[1]),dot(u,w)))
+smallest_angles(mesh)=[minimum(corner_angle(mesh,o,a,b) for (a,b,o) in sides(t)) for t in eachcol(mesh.triangles)]
 distance(p,a,b)=(s=clamp(dot(p-a,b-a)/sum(abs2,b-a),0,1);norm(p-a-s*(b-a)))
 function opposite_vertices(mesh)
     found=Dict{NTuple{2,Int},Vector{Int}}()
@@ -59,7 +60,7 @@ end
         mesh=planar_conformal_mesh([strip];constraints=[(1,(at(.2,-.15),at(.2,.15)))],edge_size=.15,interior_size=.15)
         @test sum(mesh.areas)≈.72 rtol=1e-12
         @test maximum(relative_sizes(mesh,.15,.15,.3))<=1+1e-12
-        @test minimum(angles(mesh))>25
+        @test minimum(smallest_angles(mesh))>25
         length(mesh.areas)
     end
     @test maximum(counts)<1.1minimum(counts)
@@ -72,7 +73,7 @@ end
     both=planar_conformal_mesh([line,pad];edge_size=.15,interior_size=.15)
     @test sum(both.areas[on_line(both)])≈1.2 rtol=1e-12
     @test count(on_line(both))<1.05length(alone.areas)
-    @test minimum(angles(both)[on_line(both)])>25
+    @test minimum(smallest_angles(both)[on_line(both)])>25
     # The size changes at the edge of the band. The refinement has to end there.
     graded=planar_conformal_mesh([line,pad];edge_size=.12,interior_size=.3,max_triangles=4000)
     @test maximum(relative_sizes(graded,.12,.3,.24))<=1+1e-12
@@ -90,7 +91,7 @@ end
         for (e,o) in opposite_vertices(refined)
             k=findfirst(g->all(distance(corner(refined,i),corner.(Ref(mesh),g)...)<1e-12 for i in e),given)
             if k===nothing
-                largest=max(largest,sum(angle(refined,v,e...) for v in o))
+                largest=max(largest,sum(corner_angle(refined,v,e...) for v in o))
             else
                 kept[k]+=norm(corner(refined,e[1])-corner(refined,e[2]))
             end
@@ -99,4 +100,5 @@ end
         # Up to 180 degrees the other diagonal has no larger smallest angle.
         @test largest<=180+1e-6
     end
+end
 end
