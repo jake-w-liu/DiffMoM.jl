@@ -105,6 +105,31 @@ end
         @test iszero(dark.E_ff)
     end
 
+    @testset "Turning the whole problem turns the result" begin
+        rotation = Matrix(qr([0.3 -0.8 0.4; 0.9 0.2 -0.5; 0.1 0.6 0.7]).Q)
+        rotation .*= sign(det(rotation))
+        grid = make_sph_grid(60, 72)
+        views = [Vec3(column) for column in eachcol(grid.rhat)]
+        # Four sides of the cube are edge-on. The edges of the plate run along
+        # the electric field and across it.
+        for (mesh, incidence, polarization, lit) in (
+                (cube(1.0, 2), Vec3(1, 0, 0), Vec3(0, 1, 0), 40),
+                (make_rect_plate(1.0, 1.0, 2, 2), Vec3(0, 0, -1), Vec3(1, 0, 0), 8))
+            fields(turn) = solve_ptd(
+                TriMesh(turn * mesh.xyz, mesh.tri), C0,
+                make_plane_wave(Vec3(K * turn * incidence), 1.0, Vec3(turn * polarization));
+                grid=directions([Vec3(turn * view) for view in views]))
+            original, turned = fields(Matrix(1.0I, 3, 3)), fields(rotation)
+            @test count(original.illuminated) == count(turned.illuminated) == lit
+            @test turned.E_ff_po ≈ rotation * original.E_ff_po rtol=1e-10
+            @test turned.E_ff ≈ rotation * original.E_ff rtol=1e-10
+        end
+        # A direction rounded by the caller lights opposite sides alike.
+        body = cube(1.0, 2)
+        wave = make_plane_wave(K * Vec3(1, 0, cos(pi / 2)), 1.0, Vec3(0, 1, 0))
+        @test count(solve_po(body, C0, wave; grid=make_sph_grid(4, 8)).illuminated) == 40
+    end
+
     @testset "Edge currents bring physical optics closer to the full solution" begin
         # Error of the optics field and of the complete field, relative to the
         # largest value, on the source side and on the other side. The narrow

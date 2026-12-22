@@ -2017,7 +2017,7 @@ end
             exact_integer += addend
         end
         if !overflowed
-            exact_exponent = _CLUSTER_FLOAT_EXPONENT_MIN + first_nonzero - 1
+            narrow_exponent = _CLUSTER_FLOAT_EXPONENT_MIN + first_nonzero - 1
             divisor = Int128(count)
             common_factor = gcd(abs(exact_integer), divisor)
             reduced_integer = exact_integer ÷ common_factor
@@ -2025,11 +2025,11 @@ end
             result = if ispow2(reduced_divisor)
                 ldexp(
                     Float64(reduced_integer),
-                    exact_exponent - trailing_zeros(reduced_divisor))
+                    narrow_exponent - trailing_zeros(reduced_divisor))
             elseif abs(exact_integer) <= Int128(1) << 53
                 ldexp(
                     Float64(exact_integer) / count,
-                    exact_exponent)
+                    narrow_exponent)
             else
                 NaN
             end
@@ -2045,7 +2045,12 @@ end
         exact_significand <<= 1
         exact_significand += exponent_bins[index]
     end
-    exact_exponent = _CLUSTER_FLOAT_EXPONENT_MIN + first_nonzero - 1
+    return _cluster_rounded_mean(
+        exact_significand, count, _CLUSTER_FLOAT_EXPONENT_MIN + first_nonzero - 1)
+end
+
+@noinline function _cluster_rounded_mean(
+        exact_significand::BigInt, count::Int, exact_exponent::Int)
     return setprecision(BigFloat, _TRIANGLE_GEOMETRY_FALLBACK_PRECISION) do
         result = Float64(ldexp(
             BigFloat(exact_significand) / BigFloat(count), exact_exponent))

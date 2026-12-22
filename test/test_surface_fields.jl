@@ -98,6 +98,20 @@ end
         end
     end
 
+    @testset "Near fields of a strip whose cells are 100 times longer than wide" begin
+        mesh = make_rect_plate(0.5, 0.001, 5, 1)
+        rwg = build_rwg(mesh)
+        # Smooth current along the strip. The diagonals carry it through a cell.
+        current = [cospi(sum(mesh.xyz[1, rwg.evert[:, n]]) / 1.2) for n in 1:rwg.nedges]
+        size = sqrt(2 * triangle_area(mesh, 5))
+        for height in (0.5, 2.0, 4.01, 6.0, 8.0)
+            r = triangle_center(mesh, 5) + Vec3(0, 0, height * size)
+            E, H = reference_fields(mesh, rwg, current, r, 2pi)
+            @test norm(compute_nearfield(mesh, rwg, current, r, 2pi) - E) < 3e-3 * norm(E)
+            @test norm(compute_nearfield_h(mesh, rwg, current, r, 2pi) - H) < 1e-3 * norm(H)
+        end
+    end
+
     @testset "The magnetic near field is the curl of the electric one" begin
         mesh = make_rect_plate(1.0, 0.8, 4, 3)
         rwg = build_rwg(mesh)

@@ -329,6 +329,20 @@ end
     end
 end
 
+# A face within this angle of edge-on counts as exactly edge-on, and an edge-on
+# face is lit. Otherwise the rounding of the wave direction and of the vertices,
+# also those of single-precision mesh files, would decide which sides of a box
+# carry current.
+const _GRAZING_ANGLE = 1e-6
+
+@inline function _grazing_cosine(k_hat::Vec3, n_hat::Vec3)
+    value = dot(k_hat, n_hat)
+    return abs(value) <= _GRAZING_ANGLE ? 0.0 : value
+end
+
+@inline _faces_source(k_hat::Vec3, n_hat::Vec3) =
+    _grazing_cosine(k_hat, n_hat) <= 0.0
+
 # Direct high-precision PO evaluation used when a downstream coherent field
 # combination cancels.  Reconstructing one direction from the mesh keeps the
 # ordinary `POResult` compact and avoids retaining the construction geometry
@@ -355,7 +369,7 @@ function _po_farfield_direction_mesh_big(
 
     @inbounds for triangle in 1:ntriangles(mesh)
         normal = triangle_normal(mesh, triangle)
-        dot(incident_direction, normal) <= 0.0 || continue
+        _faces_source(incident_direction, normal) || continue
         surface_direction = cross(normal, magnetic_direction)
         first = _mesh_vertex(mesh, mesh.tri[1, triangle])
         second = _mesh_vertex(mesh, mesh.tri[2, triangle])
@@ -560,7 +574,7 @@ function solve_po(mesh::TriMesh, freq_hz::Real, excitation::PlaneWaveExcitation;
         n_hat = triangle_normal(mesh, t)
 
         # Illumination: k̂ · n̂ ≤ 0 means wave propagates against normal
-        if dot(k_hat, n_hat) <= 0.0
+        if _faces_source(k_hat, n_hat)
             illuminated[t] = true
             V_t[t] = cross(n_hat, h_pol)  # n̂ × (k̂ × pol)
 

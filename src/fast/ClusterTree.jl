@@ -131,13 +131,8 @@ function build_cluster_tree(
         end
 
         # Split along longest axis
-        axis = 1
-        if span[2] > span[axis]
-            axis = 2
-        end
-        if span[3] > span[axis]
-            axis = 3
-        end
+        longest = span[2] > span[1] ? 2 : 1
+        axis = span[3] > span[longest] ? 3 : longest
 
         # Median split: sort perm[lo:hi] by coordinate along axis
         sort!(@view(perm[lo:hi]); by=k -> centers[k][axis])

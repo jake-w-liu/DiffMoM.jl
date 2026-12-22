@@ -16,9 +16,15 @@ const _DEFAULT_MAX_NEARFIELD_INTERACTION_TERMS = 200_000_000
 const _DEFAULT_MAX_NEARFIELD_EXACT_WORK = 20_000_000
 const _NEARFIELD_EXACT_PRECISION = 8704
 const _NEARFIELD_TOTAL_CANCELLATION_THRESHOLD = sqrt(eps(Float64))
-# Triangles closer than this many triangle sizes sqrt(2A) have their static
-# kernels integrated in closed form. Beyond it the product rule is accurate.
+# Triangles closer than this many triangle sizes have their static kernels
+# integrated in closed form. Beyond it the product rule is accurate.
 const _NEARFIELD_STATIC_ZONE = 4
+
+# sqrt(2A) for ordinary triangles. The rule must also resolve 1/R along a long
+# thin triangle, whose area says nothing about its length.
+@inline _nearfield_triangle_size(area::Float64, V1::Vec3, V2::Vec3, V3::Vec3) =
+    max(sqrt(area) * sqrt(2.0),
+        max(norm(V2 - V1), norm(V3 - V2), norm(V1 - V3)) / sqrt(2.0))
 
 # The kernel is (1/R - ik - k²R/2 + ...)/4π. The gradient of its third term
 # keeps unit direction (r - r')/R, which jumps at the observation point, so it
@@ -957,22 +963,26 @@ end
         observation, source, k, area, quadrature_weight)
 end
 
+@noinline function _nearfield_static_moments_bigfloat(
+        P::Vec3, V1::Vec3, V2::Vec3, V3::Vec3)
+    return setprecision(
+            BigFloat, _TRIANGLE_GEOMETRY_FALLBACK_PRECISION) do
+        point, first, second, third, scale =
+            _static_triangle_integral_big_geometry(P, V1, V2, V3)
+        value, moment, _ = _analytical_integral_1overR_unchecked(
+            (point - first) / scale, zero(point),
+            (second - first) / scale, (third - first) / scale, Val(true))
+        Float64(scale * value), Vec3(scale * moment), Float64(scale)
+    end
+end
+
 # S = ∫ dS'/R over a triangle and ∫ (r' - r*) / R dS', where r* is the
 # projection of P onto its plane. The second integral is the product of the
 # returned vector and scale, which stays representable for extreme sizes.
 @inline function _nearfield_static_moments(P::Vec3, V1::Vec3, V2::Vec3, V3::Vec3)
     geometry = _static_triangle_integral_fast_geometry(P, V1, V2, V3)
-    if geometry === nothing
-        return setprecision(
-                BigFloat, _TRIANGLE_GEOMETRY_FALLBACK_PRECISION) do
-            point, first, second, third, scale =
-                _static_triangle_integral_big_geometry(P, V1, V2, V3)
-            value, moment, _ = _analytical_integral_1overR_unchecked(
-                (point - first) / scale, zero(point),
-                (second - first) / scale, (third - first) / scale, Val(true))
-            Float64(scale * value), Vec3(scale * moment), Float64(scale)
-        end
-    end
+    geometry === nothing &&
+        return _nearfield_static_moments_bigfloat(P, V1, V2, V3)
     scale = geometry.scale
     value, moment, _ = _analytical_integral_1overR_unchecked(
         (P - geometry.origin) / scale, zero(Vec3),
@@ -1179,7 +1189,8 @@ function _compute_nearfield_matrix(mesh::TriMesh, rwg::RWGData,
         V1_all[t] = _mesh_vertex(mesh, mesh.tri[1, t])
         V2_all[t] = _mesh_vertex(mesh, mesh.tri[2, t])
         V3_all[t] = _mesh_vertex(mesh, mesh.tri[3, t])
-        h_t_all[t] = sqrt(areas[t]) * sqrt(2.0)
+        h_t_all[t] = _nearfield_triangle_size(
+            areas[t], V1_all[t], V2_all[t], V3_all[t])
     end
 
     # The scaling setup may replace both prefactors. Snapshot their final
@@ -1540,12 +1551,10 @@ end
                 divergence = current * coefficient * edge_length / area
                 is_plus || (divergence = -divergence)
 
-                distance_float = _point_triangle_distance(
-                    observation,
-                    _mesh_vertex(mesh, mesh.tri[1, triangle]),
-                    _mesh_vertex(mesh, mesh.tri[2, triangle]),
-                    _mesh_vertex(mesh, mesh.tri[3, triangle]))
-                characteristic_length = sqrt(area_float) * sqrt(2.0)
+                vertices = ntuple(
+                    corner -> _mesh_vertex(mesh, mesh.tri[corner, triangle]), 3)
+                distance_float = _point_triangle_distance(observation, vertices...)
+                characteristic_length = _nearfield_triangle_size(area_float, vertices...)
                 near_surface = distance_float <
                     _NEARFIELD_STATIC_ZONE * characteristic_length
                 second_factor =
@@ -2076,7 +2085,7 @@ function _compute_nearfield_h_matrix(mesh::TriMesh, rwg::RWGData,
             # ∫ ∇(1/R) × J dS' = ∇[∫ dS'/R] × J(r), with J continued linearly to
             # the observation point.
             # The next kernel term is treated the same way.
-            size = sqrt(2 * areas[t])
+            size = _nearfield_triangle_size(areas[t], V1, V2, V3)
             near = _point_triangle_distance(robs, V1, V2, V3) <
                    _NEARFIELD_STATIC_ZONE * size
             second_order = near && _nearfield_second_order(k, size)

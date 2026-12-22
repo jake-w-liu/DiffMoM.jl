@@ -216,11 +216,11 @@ end
     if _ptd_incident_components_require_exact(
             amplitude, polarization, incident_direction, tangent,
             tangent_electric, tangent_magnetic)
-        return (
-            _ptd_incident_components_exact(
-                amplitude, polarization, incident_direction, tangent)...,
-            true,
-        )
+        # An edge across the field. The products below lose nothing more, so the
+        # directions need no exact evaluation.
+        electric, magnetic = _ptd_incident_components_exact(
+            amplitude, polarization, incident_direction, tangent)
+        return Float64(electric), Float64(magnetic), false
     end
     return tangent_electric, tangent_magnetic, false
 end
@@ -453,8 +453,8 @@ end
 # Which of the two faces carries a physical-optics current. `solve_po` lights a
 # triangle from the side of its normal only, so the back of a sheet is dark.
 @inline function _ptd_lit_faces(edge::DiffractionEdge, k_hat::Vec3)
-    return dot(k_hat, edge.normal_o) <= 0.0,
-           edge.face_n != 0 && dot(k_hat, edge.normal_n) <= 0.0
+    return _faces_source(k_hat, edge.normal_o),
+           edge.face_n != 0 && _faces_source(k_hat, edge.normal_n)
 end
 
 """
@@ -483,7 +483,8 @@ edge. Both vectors are perpendicular to `r_hat`.
     electric = zero(CVec3)
     magnetic = zero(CVec3)
     for (inward, normal, sense, lit) in faces
-        azimuth = mod2pi(atan(-dot(k_hat, normal), -dot(k_hat, inward)))
+        azimuth = clamp(mod2pi(atan(
+            0.0 - _grazing_cosine(k_hat, normal), -dot(k_hat, inward))), 0.0, edge.alpha)
         mu = (sin_i * dot(r_hat, inward) +
               cos_i * (dot(tangent, r_hat) - cos_i)) / sin_i^2
         hard, soft = _ptd_regular_strip_integrals(
