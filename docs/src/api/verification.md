@@ -24,8 +24,8 @@ The implementation rejects a step that does not change `theta[p]` in
 for a sufficiently smooth function, but the useful step size also depends on
 rounding, objective scale, conditioning, and solve accuracy. Check a range of
 steps instead of treating the default as an accuracy guarantee. For the impedance
-parameters in the examples of this manual, the error is smallest between 1e-3 ohm
-and 1e-2 ohm.
+parameters in the examples of this manual, the error is smallest between 1e-4 ohm
+and 1e-2 ohm. Near a resonance, the shorter of these steps are better.
 
 ```julia
 function symmetric_error(first, second)
