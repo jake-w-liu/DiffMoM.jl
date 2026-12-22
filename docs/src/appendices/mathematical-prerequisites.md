@@ -43,7 +43,7 @@ F_x & F_y & F_z
 For a vector field tangent to a surface `Γ` with unit normal `n̂`:
 
 ```math
-\nabla_s \cdot \mathbf F = \nabla \cdot \mathbf F - \hat{\mathbf n} \cdot (\nabla \times (\mathbf F \times \hat{\mathbf n}))
+\nabla_s \cdot \mathbf F = \nabla \cdot \mathbf F - \hat{\mathbf n} \cdot (\hat{\mathbf n} \cdot \nabla) \mathbf F
 ```
 
 **Physical meaning**: measures how much field "flows out" along the surface, not through it.
@@ -93,8 +93,8 @@ where `u ≥ 0, v ≥ 0, u + v ≤ 1`.
     - (0,1) → r₃
     - (0.5,0) → midpoint of edge r₁-r₂
     - (0,0.5) → midpoint of edge r₁-r₃
-    - (0.5, 0.5) → on the boundary edge (ξ + η = 1)
-    - (0.6, 0.6) → not in triangle (ξ + η = 1.2 > 1)
+    - (0.5, 0.5) → on the boundary edge (u + v = 1)
+    - (0.6, 0.6) → not in triangle (u + v = 1.2 > 1)
     - (1/3,1/3) → centroid
     
     Area A = |(r₂ - r₁) × (r₃ - r₁)| / 2
@@ -175,7 +175,7 @@ Key properties:
   ```math
   \frac{\partial}{\partial \mathbf{z}^*} (\mathbf{z}^\dagger \mathbf{Q} \mathbf{z}) = \mathbf{Q} \mathbf{z}.
   ```
-  Note the absence of factor 2; this matches the convention used in the adjoint derivation in Chapter 2.
+  Note the absence of factor 2; this matches the convention used in the [adjoint derivation](../differentiable-design/01-adjoint-method.md).
 
 - **Linear form**: For constant $\mathbf{a}$,
   ```math
@@ -202,7 +202,7 @@ This is precisely the right‑hand side of the adjoint equation $\mathbf{Z}^\dag
 
 ### Implementation Note
 
-The Julia code uses standard complex arithmetic; Wirtinger derivatives are implemented implicitly through the adjoint formula. When verifying gradients with finite differences, one must perturb the real and imaginary parts separately because the objective is real‑valued.
+The Julia code uses standard complex arithmetic; Wirtinger derivatives are implemented implicitly through the adjoint formula. The design parameters are real, so a finite-difference check perturbs each of them once. Only a derivative with respect to a complex variable needs separate steps for the real and the imaginary part.
 
 ---
 
