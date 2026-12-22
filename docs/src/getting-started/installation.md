@@ -122,7 +122,11 @@ target paper-specific directories.
 
 - **`Package ... not found`**: run `Pkg.instantiate()` in the same project. For
   CSV and DataFrames, see Section 2.
-- **Slow first run**: Julia compiles methods on first execution.
+- **Slow installation**: the usual workflows are compiled when the package is
+  installed or changed, so that they start at once later. This can take two or
+  three minutes. If you work on the package itself, you can leave this step out:
+  `using Preferences, DiffMoM; set_preferences!(DiffMoM, "precompile_workload" => false)`.
+- **Slow first run**: Julia compiles all other methods on first execution.
 - **Plot backend errors**: install a plotting-capable environment (headless CI
   may need an alternative backend).
 

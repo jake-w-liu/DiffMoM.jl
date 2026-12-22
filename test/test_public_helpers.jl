@@ -18,6 +18,11 @@ using Random
     end
 end
 
+# These run when the package is compiled, which hides their errors.
+@testset "Workflows that are compiled with the package" begin
+    @test DiffMoM._usual_workflows() === nothing
+end
+
 @testset "Second names of a constructor and an adjoint" begin
     arguments = ((0.0, 1.0), (0.0, 2.0), (-1.0, 1.0), 2, 3, 4)
     grid = make_voxel_grid_3d(arguments...)

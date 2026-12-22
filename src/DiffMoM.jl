@@ -42,6 +42,7 @@ using SpecialFunctions: besselh,
                         sphericalbesselj
 using FFTW: FFTW
 using IncompleteLU: IncompleteLU
+using PrecompileTools: @compile_workload, @setup_workload
 using TOML: TOML
 using SHA: SHA
 import EzXML
@@ -208,5 +209,7 @@ include("planar/PlanarArtworkRegionExact.jl")
 include("planar/PlanarArtworkBounds.jl")
 include("planar/PlanarPlots.jl")
 include("planar/PlanarRadiation.jl")
+
+include("Precompile.jl")
 
 end # module
