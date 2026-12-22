@@ -86,6 +86,18 @@ end
     @test solve_planar_circuit(attach,1e9).s≈complete.s rtol=1e-10
     @test_throws ArgumentError planar_project_source_modes(complete.model;max_bytes=1)
     @test_throws ArgumentError planar_current_maps(coupled;max_bytes=1)
+    # Numbers and their text name the same node, and a branch that ends at a
+    # node of its own is an error in the project file.
+    function branch_load(port,branch)
+        q=_floating_project();q.data["ports"][1]["nodes"]=port;q.data["ports"][1]["external"]=true
+        q.data["components"]=[Dict("name"=>"load","type"=>"resistor","nodes"=>branch,"value"=>"100 ohm")]
+        return solve_planar_project(q,1e9;mx=36,my=24).y
+    end
+    for branch in ([1,2],["1","2"],[1,"2"])
+        @test branch_load([1,2],branch)≈unloaded.y.+.01 rtol=1e-10
+    end
+    @test_throws ArgumentError branch_load([1,2],[1,3])
+    @test_throws ArgumentError branch_load(["S","G"],["S1","G"])
     broken=deepcopy(p.data);broken["ports"][1]["nodes"]=["S","S"]
     @test_throws ArgumentError planar_project_layout(planar_project_from_dict(broken))
 end

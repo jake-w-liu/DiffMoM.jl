@@ -3,7 +3,7 @@ export planar_project_source_modes
 function _project_node_key(value)
     value in (0,"0","gnd") && return ""
     value isa AbstractString && !isempty(value) && return String(value)
-    value isa Integer && value>0 && return "node_$value"
+    value isa Integer && value>0 && return string(value)
     throw(ArgumentError("circuit node must be a nonempty name, positive integer or ground"))
 end
 
@@ -17,11 +17,12 @@ function _project_flat_nodes(value)
 end
 
 function _project_node_contracts(project,port_names,components;max_bytes)
-    names=String[];pairs=Tuple{Int,Int}[]
+    names=String[];pairs=Tuple{Int,Int}[];uses=Int[]
     function index(value)
         key=_project_node_key(value);isempty(key) && return 0
         id=findfirst(==(key),names)
-        id===nothing && (push!(names,key);id=length(names))
+        id===nothing && (push!(names,key);push!(uses,0);id=length(names))
+        uses[id]+=1
         return id
     end
     for (k,p) in enumerate(project.data["ports"])
@@ -35,6 +36,16 @@ function _project_node_contracts(project,port_names,components;max_bytes)
     for c in components
         haskey(c,"nodes") || continue
         foreach(index,_project_flat_nodes(c["nodes"]))
+    end
+    # A two-terminal branch with a loose end carries no current. That is a
+    # misspelled node name, not a circuit.
+    for c in components
+        haskey(c,"nodes") && c["type"] in ("resistor","capacitor","inductor","rlc") || continue
+        for node in _project_flat_nodes(c["nodes"])
+            key=_project_node_key(node)
+            isempty(key) || uses[findfirst(==(key),names)]>1 || throw(ArgumentError(
+                "$(c["type"]) $(get(c,"name","")) ends at node $key, which nothing else uses"))
+        end
     end
     _enforce_payload_limit(_checked_array_payload_bytes(Float64,length(names),length(pairs)),
         max_bytes,"project source incidence","max_bytes")

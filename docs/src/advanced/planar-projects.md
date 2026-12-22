@@ -168,7 +168,8 @@ line removal. Results retain a calibrated wrapper and the transfer to raw
 gap voltages, so current maps still reconstruct the physical solved fields.
 
 Each EM port can declare `nodes=["S","G"]`, its positive and negative
-circuit nodes. Node `0`/`"gnd"` denotes the physical global reference.
+circuit nodes. Node `0`/`"gnd"` denotes the physical global reference, and
+the number `1` is the same node as the name `"1"`.
 Ordinary ports default to their named signal and ground. Floating ports
 default to their named signal and `"ref:" * ref_polygon`. Two ports can
 share a node without discarding their supplied source modes. The EM
@@ -184,7 +185,8 @@ anchor; `result.circuit.gauge_nodes` records these anchors without adding
 a physical ground path.
 
 Components declare either legacy `ports` (named or numbered EM anchors) or
-explicit `nodes`. An R/L/C branch uses `nodes=["S","G"]`; a network or
+explicit `nodes`. An R/L/C branch uses `nodes=["S","G"]`, and it rejects a
+node that no port and no other component uses. A network or
 transmission line uses pairs such as `nodes=[["S","G"],["T","G"]]`.
 An ideal transformer uses two such pairs or four node names. Legacy R/L/C
 `ports=["port",0]` loads that port's actual positive/negative pair, including
