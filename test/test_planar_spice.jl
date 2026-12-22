@@ -29,6 +29,19 @@ const _spice_fixture=joinpath(@__DIR__,"fixtures","spice_linear_ngspice47")
     for text in ("{run(`echo hi`)}","{open(\"file\")}","{[1,2]}","{unknown}","1e999",repeat("1+",3000)*"1",repeat("(",33)*"1"*repeat(")",33))
         @test_throws Exception DiffMoM._spice_expression(text,Dict{String,Float64}())
     end
+    # Packages have hundreds of pins; the length of a line stays bounded.
+    mktempdir() do dir
+        file=joinpath(dir,"pins.lib");pins=["p$k" for k in 1:300]
+        write(file,".subckt ball "*join(pins," ")*"\nR1 p1 p300 5\n.ends\n.subckt top a b\nX1 "*
+            join([k==1 ? "a" : k==300 ? "b" : "n$k" for k in 1:300]," ")*" ball\n.ends\n")
+        library=planar_read_spice(file)
+        @test library.definitions["ball"].pins==pins
+        @test only(planar_spice_model(library,"top").elements).value==5
+        write(file,".subckt x a\nR1 a 0 1\n*\n+ "*repeat("1 ",10_001)*"\n.ends\n")
+        @test_throws r"too many SPICE fields" planar_read_spice(file)
+        @test_throws r"payload" planar_read_spice(file;max_bytes=500_000)
+        @test_throws r"exceeds limit" planar_read_spice(file;max_line_bytes=1000)
+    end
     path=joinpath(_spice_fixture,"ladder.lib");lib=planar_read_spice(path)
     @test length(lib.provenance)==2
     @test lib.provenance[realpath(joinpath(_spice_fixture,"section.inc"))]==bytes2hex(sha256(read(joinpath(_spice_fixture,"section.inc"))))

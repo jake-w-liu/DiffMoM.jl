@@ -366,6 +366,10 @@ end
             l,c=unequal
             @test response(r,l,g,c,len;f).s≈_wline_reference(r,l,g,c,len,f) atol=1e-12
         end
+        # A bus of ten conductors with four full matrices.
+        l=[2.5e-7*.3^abs(p-q) for p in 1:10,q in 1:10];c=Matrix(Symmetric(inv(l)))*1.3/4e16
+        r=[p==q ? 4. : .5 for p in 1:10,q in 1:10];g=1e-4*c/c[1,1]
+        @test response(r,l,g,c,.02;f=3e9).s≈_wline_reference(r,l,g,c,.02,3e9) atol=1e-12
     end
 end
 

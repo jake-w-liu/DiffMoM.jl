@@ -114,7 +114,8 @@ function _spice_tokens(text)
         previous=c
     end
     depth==0 && quotechar=='\0' || throw(ArgumentError("unclosed SPICE brace/quote"))
-    emit();length(result)<=128 || throw(ArgumentError("too many SPICE fields"))
+    # Four matrices of 64 coupled conductors are 8320 fields.
+    emit();length(result)<=10_000 || throw(ArgumentError("too many SPICE fields"))
     result
 end
 function _spice_assignments(fields;dialect::Symbol=:spice)
@@ -259,7 +260,9 @@ function planar_read_spice(path::AbstractString;root=dirname(abspath(path)),max_
         pending="";firstline=0
         function logical(text,line)
             isempty(text) && return
-            fields=_spice_tokens(text);isempty(fields) && return
+            workspace=1024+32ncodeunits(text);_spice_reserve!(b,workspace)
+            fields=_spice_tokens(text);b.used-=workspace
+            isempty(fields) && return
             if lowercase(first(fields)) in (".include",".inc")
                 length(fields)==2 || throw(ArgumentError("invalid SPICE include"))
                 name=fields[2]
