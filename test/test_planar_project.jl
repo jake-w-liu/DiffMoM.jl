@@ -115,7 +115,9 @@ end
     # Fields that no type or second definition uses must not vanish silently.
     for (table,name,value) in (("metals","copper",Dict("conductivity"=>"5.8e7 S/m","thickness"=>"1 um")),
             ("metals","copper",Dict("type"=>"surface_impedance","conductivity"=>"5.8e7 S/m")),
-            ("box","top_cover",Dict("metal"=>"copper","zs"=>"50 ohm")))
+            ("box","top_cover",Dict("metal"=>"copper","zs"=>"50 ohm")),
+            ("box","top_cover",Dict("zs"=>"50 ohm","eps_r"=>2.)),
+            ("box","bottom_cover",Dict("type"=>"open","zs"=>"50 ohm")))
         ambiguous=planar_project_dict(project);ambiguous[table][name]=value
         @test_throws ArgumentError planar_project_from_dict(ambiguous)
     end

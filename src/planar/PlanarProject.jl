@@ -284,7 +284,8 @@ function _project_schema(data)
     for cover in ("top_cover","bottom_cover")
         value=get(get(data,"box",Dict()),cover,"pec")
         value isa AbstractDict || continue
-        _project_keys(value,["type","metal","zs","eps_r","mu_r"],"box cover")
+        _project_keys(value,get(value,"type","surface")=="open" ? ["type","eps_r","mu_r"] :
+            ["type","metal","zs"],"box cover")
         haskey(value,"metal") && haskey(value,"zs") && throw(ArgumentError("box cover takes either metal or zs"))
     end
     function expressions(value)
