@@ -278,10 +278,12 @@ function golden_min(f, a, b; iterations=GOLDEN_ITERATIONS)
 end
 
 # Tolerances (observed values from the calibration runs in parentheses):
-# touching-pair blocks at the default rule (edge 1.9e-4, vertex 2.2e-5) and
-# with singular_quad_points=16, near_quad_order=28 (1.5e-5, 1.5e-6); the
-# ungraded rule leaves 2.5e-2 on the edge pair.
+# touching-pair blocks at the default rule (edge 1.9e-4, vertex 3.5e-6 for
+# kh = 0.4 and 2.0e-5 for kh = 1.6) and with singular_quad_points=16,
+# near_quad_order=28 (1.5e-5, 3.3e-6); the ungraded rule leaves 2.5e-2 on the
+# edge pair.
 const TOL_DEFAULT_BLOCK = 5e-4
+const TOL_VERTEX_BLOCK = 5e-5
 const TOL_FINE_BLOCK = 6e-5
 # Sphere-vs-Mie (ka = 1, worst of two polarizations): at 1920 unknowns the
 # errors are EFIE 5.51e-3, MFIE 5.65e-3, CFIE 5.55e-3, and halving h reduces
@@ -338,30 +340,56 @@ end
 end
 
 @testset "touching-pair blocks match an independent singular quadrature" begin
-    # kh ≈ 0.4 on the 80-face sphere; the reference integrates the full
-    # kernel (polar/sinh inner, graded outer) without any package routine.
+    # The 80-face sphere; the reference integrates the full kernel
+    # (polar/sinh inner, graded outer) without any package routine.
     mesh = icosphere(1.0, 1)
     rwg = build_rwg(mesh)
-    k = 0.8
     tm = 1
     shared(t) = length(intersect(mesh.tri[:, tm], mesh.tri[:, t]))
     edge_pair = findfirst(t -> t != tm && shared(t) == 2, 1:ntriangles(mesh))
     vertex_pair = findfirst(t -> t != tm && shared(t) == 1, 1:ntriangles(mesh))
-    cache = DiffMoM._build_mfie_cache(mesh, rwg, k)
-    fine = DiffMoM._build_mfie_cache(mesh, rwg, k;
-        near_quad_order=28, singular_quad_points=16)
-    ungraded = DiffMoM._build_mfie_cache(mesh, rwg, k; singular_grading=1)
-    for tn in (edge_pair, vertex_pair)
+    for k in (0.8, 3.0), tn in (edge_pair, vertex_pair)
+        cache = DiffMoM._build_mfie_cache(mesh, rwg, k)
+        fine = DiffMoM._build_mfie_cache(mesh, rwg, k;
+            near_quad_order=28, singular_quad_points=16)
+        ungraded = DiffMoM._build_mfie_cache(mesh, rwg, k; singular_grading=1)
         bases_m = Tuple(cache.tri_bases[:, tm])
         bases_n = Tuple(cache.tri_bases[:, tn])
         # Reference resolution: relative error ≈ 7e-6 (edge) and 3e-6
         # (vertex) against a 12/24/36/48 reference.
         reference = reference_pair_block(mesh, rwg, tm, tn, bases_m, bases_n, k;
                                          n=6, levels=12, nt=16, ns=24)
-        @test relerr(Matrix(DiffMoM._mfie_pair_block(cache, tm, tn)), reference) < TOL_DEFAULT_BLOCK
+        @test relerr(Matrix(DiffMoM._mfie_pair_block(cache, tm, tn)), reference) <
+              (tn == edge_pair ? TOL_DEFAULT_BLOCK : TOL_VERTEX_BLOCK)
         @test relerr(Matrix(DiffMoM._mfie_pair_block(fine, tm, tn)), reference) < TOL_FINE_BLOCK
         tn == edge_pair &&
             @test relerr(Matrix(DiffMoM._mfie_pair_block(ungraded, tm, tn)), reference) > 10 * TOL_DEFAULT_BLOCK
+    end
+end
+
+@testset "a turned and shifted body has the same matrix" begin
+    # The faces of the turned bodies do not lie in coordinate planes. Triangles on
+    # one face have no interaction, and the two sheets of the flat body couple
+    # through half of the current however close they are.
+    c, s, u, v = cos(0.7), sin(0.7), sin(0.4), cos(0.4)
+    turn = [1 0 0; 0 v -u; 0 u v] * [c -s 0; s c 0; 0 0 1]
+    for (height, shift) in ((0.6, 30.0), (1e-5, 0.3))
+        body = box_mesh(1.0, 0.8, height, 2)
+        turned = TriMesh(turn * body.xyz .+ shift .* [1, -1, 2], body.tri)
+        rwg, turned_rwg = build_rwg(body; precheck=false), build_rwg(turned; precheck=false)
+        cache = DiffMoM._build_mfie_cache(body, rwg, 2.0)
+        turned_cache = DiffMoM._build_mfie_cache(turned, turned_rwg, 2.0)
+        same_face, facing = (
+            [(t, r) for t in 1:ntriangles(body) for r in 1:ntriangles(body)
+             if t != r && dot(cache.normals[t], cache.normals[r]) == side] for side in (1, -1))
+        @test length(same_face) == 6 * 8 * 7
+        @test all(((t, r),) -> iszero(DiffMoM._mfie_pair_block(turned_cache, t, r)), same_face)
+        scale = maximum(norm(DiffMoM._mfie_pair_block(cache, t, r)) for (t, r) in facing)
+        @test maximum(norm(DiffMoM._mfie_pair_block(turned_cache, t, r) -
+                           DiffMoM._mfie_pair_block(cache, t, r)) for (t, r) in facing) <
+              1e-9 * scale
+        height > 0.1 && @test assemble_Z_mfie(turned, turned_rwg, 2.0) ≈
+                              assemble_Z_mfie(body, rwg, 2.0) rtol = 1e-11
     end
 end
 

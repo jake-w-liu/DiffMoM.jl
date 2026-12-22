@@ -55,13 +55,19 @@ Both $\mathbf Z^E\mathbf I = \mathbf v^E$ and $\mathbf Z^M\mathbf I = \mathbf v^
 
 The Gram term $\langle\mathbf f_m,\mathbf f_n\rangle$ is integrated exactly by the three-point degree-two rule. The magnetic-field term is evaluated triangle pair by triangle pair, $(t_m, t_n)$:
 
-1. **Same triangle.** $\mathbf f_m\cdot[\hat{\mathbf n}\times(\nabla G\times\mathbf f_n)] = 0$ identically on a flat facet, because $\nabla G \parallel \mathbf r-\mathbf r'$ and $\mathbf f_n$ both lie in the facet plane. No singular integral remains.
-2. **Triangles sharing a vertex or an edge.** Split $\nabla G = \nabla G_s + \nabla\frac{1}{4\pi R}$. With $\mathbf f_n = s_n(\mathbf r' - \mathbf p_n)$ on $t_n$,
+1. **Same triangle or same flat face.** $\mathbf f_m\cdot[\hat{\mathbf n}\times(\nabla G\times\mathbf f_n)] = 0$ identically, because $\nabla G \parallel \mathbf r-\mathbf r'$ and $\mathbf f_n$ both lie in the common plane. No integral remains.
+2. **Triangles sharing a vertex or an edge.** Since $\nabla G \parallel \mathbf r-\mathbf r'$, the three functions $\mathbf f_n = s_n(\mathbf r' - \mathbf p_n)$ on $t_n$ need only one vector at each test point,
    ```math
-   \int_{t_n}\nabla_{\mathbf r}\frac1R\times(\mathbf r'-\mathbf p_n)\,dS' = \nabla S(\mathbf r)\times(\mathbf r-\mathbf p_n),
-   \qquad S(\mathbf r) = \int_{t_n}\frac{dS'}{R},
+   \int_{t_n}\nabla_{\mathbf r}G\times(\mathbf r'-\mathbf p_n)\,dS' = \mathbf A(\mathbf r)\times(\mathbf r-\mathbf p_n),
+   \qquad \mathbf A(\mathbf r) = \int_{t_n}\nabla_{\mathbf r}G\,dS' .
    ```
-   and $\nabla S$ is evaluated in closed form (`grad_analytical_integral_1overR`; Graglia 1993, Wilton et al. 1984). The bounded remainder $\nabla G_s$ uses the `near_quad_order` triangle rule. After this exact inner integration the outer integrand on $t_m$ is still logarithmically singular on the shared edge or vertex, so an ungraded outer rule converges only at first order. The outer integral therefore uses a tensor Gauss-Legendre rule with `singular_quad_points` points per direction, graded toward the shared edge or vertex by $y = u^3$, which turns $\log y\,dy$ into $9\,u^2\log u\,du$. When the projected panel interiors overlap at a fold, the polygon rule below also resolves the limiting jump across the source edges.
+   The parts $\frac{1}{4\pi R}$ and $-\frac{k^2R}{8\pi}$ of $G$ are not smooth at $R=0$. Their share of $\mathbf A$ is known in closed form (Graglia 1993, Wilton et al. 1984). With the projection $\boldsymbol\xi$ of $\mathbf r$ onto the plane of $t_n$ it is
+   ```math
+   \frac{1}{4\pi}\Big[\nabla S - \frac{k^2}{2}\big(S\,(\mathbf r-\boldsymbol\xi) - \mathbf M\big)\Big],
+   \qquad S(\mathbf r) = \int_{t_n}\frac{dS'}{R}, \qquad
+   \mathbf M(\mathbf r) = \int_{t_n}\frac{\mathbf r'-\boldsymbol\xi}{R}\,dS' .
+   ```
+   The rest of $G$ is smooth enough for the `near_quad_order` rule on both triangles. After the exact inner integration the outer integrand on $t_m$ is still logarithmically singular on the shared edge or vertex, so an ungraded outer rule converges only at first order. The outer integral therefore uses a tensor Gauss-Legendre rule with `singular_quad_points` points per direction, graded toward the shared edge or vertex by $y = u^3$, which turns $\log y\,dy$ into $9\,u^2\log u\,du$. When the projected panel interiors overlap at a fold, the polygon rule below also resolves the limiting jump across the source edges.
 3. **Close disjoint triangles.** A pair with no common vertex uses the same inner extraction when its bounding spheres intersect. Each sphere is centered at the triangle centroid and reaches the farthest vertex. The three source edge lines extend along the source normal to form planes that cut the test triangle into convex polygons. The outer rule divides each polygon into triangles about its vertex mean and grades the quadrature toward its edges. This resolves the magnetic half-jump over the overlapping footprint as a parallel gap closes.
 4. **Separated bounding spheres.** Disjoint triangles with separated spheres use product Gauss quadrature with `quad_order` points per triangle.
 

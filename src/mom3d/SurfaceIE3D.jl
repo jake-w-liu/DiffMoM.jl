@@ -4,8 +4,8 @@
 # electric and magnetic equivalent surface currents. The electric-current EFIE
 # blocks reuse the package's singularity-treated EFIE assembly. The magnetic
 # field K operator reuses the triangle-pair blocks of the MFIE with a different
-# test vector (MFIE.jl). Touching and close pairs take the static part of the
-# source integral in closed form and a graded outer rule.
+# test vector (MFIE.jl). Touching and close pairs take the part of the source
+# integral that is not smooth in closed form and a graded outer rule.
 
 export DielectricMedium3D, DielectricSIEResult3D
 export dielectric_medium_3d, assemble_magnetic_field_operator_3d
@@ -644,10 +644,11 @@ Assemble the dense magnetic-field principal-value operator
 `K[m,n] = <f_m, PV ∫ grad(G) x f_n dS'>`. This is the off-diagonal surface
 current coupling used in PMCHWT/Muller systems.
 
-Triangles that touch or lie closer than their own size take the static part of
-the source integral in closed form. `singular_quad_order` integrates the smooth
-rest, and a rule graded towards the common edge or vertex integrates over the
-test triangle. All other pairs use the product rule of order `quad_order`.
+Triangles that touch or lie closer than their own size take the part of the
+source integral that is not smooth in closed form, and a rule graded towards the
+common edge or vertex integrates it over the test triangle. `singular_quad_order`
+integrates the smooth rest over both triangles. All other pairs use the product
+rule of order `quad_order`.
 `max_near_pairs` limits the list of touching pairs.
 """
 function assemble_magnetic_field_operator_3d(mesh::TriMesh, rwg::RWGData, k;

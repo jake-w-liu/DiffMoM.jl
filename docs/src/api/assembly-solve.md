@@ -220,7 +220,7 @@ component is determined from its enclosed volume.
 | Parameter | Default | Description |
 |-----------|---------|-------------|
 | `quad_order` | `3` | Product rule for disjoint triangles with separated bounding spheres. |
-| `near_quad_order` | `7` | Inner rule for the bounded remainder on edge neighbors, vertex neighbors and disjoint triangles with intersecting bounding spheres. |
+| `near_quad_order` | `7` | Rule on both triangles for the smooth part of the kernel, used for edge neighbors, vertex neighbors and disjoint triangles with intersecting bounding spheres. |
 | `singular_quad_points` | `8` | Gauss points per direction of the outer rule, graded toward the shared edge, shared vertex or edges of each clipped polygon. |
 
 ### `assemble_Z_cfie(mesh, rwg, k; alpha=0.5, eta0=376.730313668, kwargs...)`

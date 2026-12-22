@@ -24,20 +24,20 @@
 # which the source-free interior problem has only the zero solution at real
 # frequencies; the CFIE therefore has no interior resonances.
 #
-# Discretization of the magnetic-field term on triangle pairs (t_m, t_n):
-#   * t_m == t_n: f_m · [n̂ × (∇G × f_n)] vanishes identically on a flat
-#     triangle, because ∇G ∥ (r - r') and f_n lie in the triangle plane. Only
+# Discretization of the magnetic-field term on triangle pairs (t_m, t_n). With
+# f_n = s_n (r' - p_n) on t_n and ∇G ∥ (r - r'),
+#       ∫_{t_n} ∇_r G × f_n dS' = s_n A(r) × (r - p_n),  A(r) = ∫_{t_n} ∇_r G dS',
+# so one vector A serves the three functions on t_n.
+#   * t_m == t_n, or two triangles on one flat face: f_m · [n̂ × (∇G × f_n)]
+#     vanishes identically, because ∇G and f_n lie in the common plane. Only
 #     the Gram term -(1/2)<f_m, f_n> remains; the three-point degree-two rule
 #     integrates the quadratic product exactly.
-#   * t_m and t_n share a vertex or an edge: ∇G = ∇G_s + ∇(1/(4πR)). With
-#     f_n = s_n (r' - p_n) on t_n, the singular part integrates in closed form,
-#       ∫_{t_n} ∇_r(1/R) × (r' - p_n) dS' = ∇S(r) × (r - p_n),
-#       S(r) = ∫_{t_n} dS'/R,
-#     and ∇S is evaluated analytically (grad_analytical_integral_1overR;
-#     Graglia 1993). The bounded remainder ∇G_s uses the `near_quad_order`
-#     triangle rule. The outer integrand is then logarithmically singular on
-#     the shared edge or vertex, so the outer integral uses a tensor
-#     Gauss-Legendre rule graded toward it (`_mfie_graded_rules`).
+#   * t_m and t_n share a vertex or an edge: the terms 1/(4πR) and -k²R/(8π) of G
+#     are not smooth at R = 0. Their part of A has a closed form (Graglia 1993).
+#     It is logarithmically singular on the shared edge or vertex, so the outer
+#     integral uses a tensor Gauss-Legendre rule graded toward it
+#     (`_mfie_graded_rules`). The rest of G uses the `near_quad_order` rule on
+#     both triangles.
 #   * folded neighbors with overlapping projections, or disjoint
 #     panels with overlapping centroid spheres: use the same
 #     inner extraction and split the outer rule at projected source edges.
@@ -70,7 +70,7 @@ struct MFIEApplyCache
     vertices::Vector{NTuple{3,Vec3}}
     wq::Vector{Float64}                # rule for pairs without a common vertex
     pts::Vector{Vector{Vec3}}
-    wq_hi::Vector{Float64}             # inner rule for ∇G_s on touching pairs
+    wq_hi::Vector{Float64}             # rule for the smooth part of ∇G on close pairs
     pts_hi::Vector{Vector{Vec3}}
     wq_gram::Vector{Float64}           # exact Gram rule
     pts_gram::Vector{Vector{Vec3}}
@@ -408,42 +408,34 @@ _magnetic_cache_with_wavenumber(cache::MFIEApplyCache, kc::ComplexF64) =
     MFIEApplyCache(cache.mesh, cache.rwg, kc,
                    (getfield(cache, i) for i in 4:fieldcount(MFIEApplyCache))...)
 
-# Inner moments of a source triangle t_n at an observation point r ∉ t_n:
-#   A(r) = ∫_{t_n} ∇_r G(r,r') dS',   B(r) = ∫_{t_n} ∇_r G(r,r') × (r' - c_n) dS',
-# so that ∫_{t_n} ∇_r G × f_n dS' = s_n [B - A × (p_n - c_n)].
-@inline function _mfie_inner_moments_far(cache::MFIEApplyCache, tn::Int, r::Vec3)
+# A(r) = ∫_{t_n} ∇_r G dS' at a test point r ∉ t_n with the product rule
+@inline function _mfie_gradient(cache::MFIEApplyCache, tn::Int, r::Vec3)
     A = zero(CVec3)
-    B = zero(CVec3)
-    cn = cache.centroids[tn]
-    twice_area = 2 * cache.areas[tn]
-    points = cache.pts[tn]
-    @inbounds for j in eachindex(cache.wq)
-        rp = points[j]
-        weight = cache.wq[j] * twice_area
-        gradient = weight * _grad_greens_unchecked(r, rp, cache.k)
-        A += gradient
-        B += cross(gradient, rp - cn)
+    @inbounds for (rp, w) in zip(cache.pts[tn], cache.wq)
+        A += w * _grad_greens_unchecked(r, rp, cache.k)
     end
-    return A, B
+    return 2 * cache.areas[tn] * A
 end
 
-@inline function _mfie_inner_moments_near(cache::MFIEApplyCache, tn::Int, r::Vec3)
+# The same for the terms 1/(4πR) - k²R/(8π) of G, in closed form
+@inline function _mfie_singular_gradient(cache::MFIEApplyCache, tn::Int, r::Vec3)
     V1, V2, V3 = cache.vertices[tn]
-    cn = cache.centroids[tn]
-    # Closed-form static part: ∫ ∇_r(1/(4πR)) dS' and ∫ ∇_r(1/(4πR)) × (r' - c) dS'.
-    static_gradient = grad_analytical_integral_1overR(r, V1, V2, V3) / (4π)
-    A = CVec3(static_gradient)
-    B = CVec3(cross(static_gradient, r - cn))
-    twice_area = 2 * cache.areas[tn]
-    points = cache.pts_hi[tn]
-    @inbounds for j in eachindex(cache.wq_hi)
-        rp = points[j]
-        weight = cache.wq_hi[j] * twice_area
-        gradient = weight * _grad_greens_smooth_unchecked(r, rp, cache.k)
-        A += gradient
-        B += cross(gradient, rp - cn)
+    S, moment, height = _analytical_integral_1overR_unchecked(
+        zero(Vec3), V1 - r, V2 - r, V3 - r, Val(true))
+    return _INV_FOUR_PI * (grad_analytical_integral_1overR(r, V1, V2, V3) -
+                           cache.k^2 / 2 * (S * height - moment))
+end
+
+# and for the other terms, with the `near_quad_order` rule
+@inline function _mfie_smooth_gradient(cache::MFIEApplyCache, tn::Int, r::Vec3)
+    A = zero(CVec3)
+    @inbounds for (rp, w) in zip(cache.pts_hi[tn], cache.wq_hi)
+        A += w * _grad_greens_smooth_unchecked(r, rp, cache.k)
+        distance = norm(r - rp)
+        iszero(distance) ||
+            (A += (w * cache.k^2 * _INV_FOUR_PI / 2distance) * (r - rp))
     end
-    return A, B
+    return 2 * cache.areas[tn] * A
 end
 
 # The MFIE and the CFIE test n̂ × I with f_m, the dielectric equations test I,
@@ -454,37 +446,55 @@ struct _DirectTest end
 @inline _mfie_test_vector(::_RotatedTest, f::Vec3, normal::Vec3) = cross(f, normal)
 @inline _mfie_test_vector(::_DirectTest, f::Vec3, ::Vec3) = f
 
+# Add the test point r with the weight W to the block, from A(r).
 @inline function _mfie_accumulate_point!(block::MMatrix{3,3,ComplexF64},
                                          cache::MFIEApplyCache,
                                          tm::Int, tn::Int, r::Vec3,
-                                         W::Float64, touching::Bool, test)
-    A, B = touching ? _mfie_inner_moments_near(cache, tn, r) :
-                      _mfie_inner_moments_far(cache, tn, r)
+                                         W::Float64, A, test)
     normal = cache.normals[tm]
-    cn = cache.centroids[tn]
+    tested = ntuple(Val(3)) do lm
+        @inbounds m, side_m = cache.tri_bases[lm, tm], cache.tri_sides[lm, tm]
+        @inbounds (W * cache.half_scale[side_m, m]) * _mfie_test_vector(
+            test, r - cache.half_vertex[side_m, m], normal)
+    end
     @inbounds for ln in 1:3
         n = cache.tri_bases[ln, tn]
         side_n = cache.tri_sides[ln, tn]
-        In = cache.half_scale[side_n, n] *
-             (B - cross(A, cache.half_vertex[side_n, n] - cn))
+        In = cache.half_scale[side_n, n] * cross(A, r - cache.half_vertex[side_n, n])
         for lm in 1:3
-            m = cache.tri_bases[lm, tm]
-            side_m = cache.tri_sides[lm, tm]
-            tm_vec = cache.half_scale[side_m, m] * _mfie_test_vector(
-                test, r - cache.half_vertex[side_m, m], normal)
-            block[lm, ln] += W * (tm_vec[1] * In[1] +
-                                  tm_vec[2] * In[2] +
-                                  tm_vec[3] * In[3])
+            block[lm, ln] += dot(tested[lm], In)
         end
     end
     return block
 end
 
 # True when two triangles lie in one coordinate plane, which certifies that they
-# are exactly coplanar. Both ∇G and the source half-RWG are tangent there, so
-# ∇G × f is normal to the plane and vanishes with either test vector.
+# are exactly coplanar.
 @inline _share_coordinate_plane(a, b) = any(1:3) do d
     a[1][d] == a[2][d] == a[3][d] == b[1][d] == b[2][d] == b[3][d]
+end
+
+# True when two triangles lie in one plane. Both ∇G and the source half-RWG are
+# tangent there, so ∇G × f is normal to the plane and vanishes with either test
+# vector. Triangles with the same outward normal lie on one flat face when their
+# offset is within the rounding errors of the coordinates. Opposite normals can
+# belong to the two sides of a gap. The field jumps across it however small it is,
+# so these triangles must be exactly coplanar.
+@inline function _coplanar_panels(cache::MFIEApplyCache, tm::Int, tn::Int)
+    na, nb = cache.normals[tm], cache.normals[tn]
+    alignment = dot(na, nb)
+    abs(alignment) > 0.999 || return false
+    alignment > 0 ||
+        return _share_coordinate_plane(cache.vertices[tm], cache.vertices[tn])
+    a, b = cache.centroids[tm], cache.centroids[tn]
+    ra, rb = cache.radii[tm], cache.radii[tn]
+    offset = b - a
+    reach = norm(offset) + ra + rb
+    # Rounded coordinates tilt a normal by eps·|x|·radius/area.
+    tolerance = 8eps(Float64) * (max(norm(a), norm(b)) + reach) * reach *
+                max(ra / cache.areas[tm], rb / cache.areas[tn])
+    return max(abs(dot(offset, na)), abs(dot(offset, nb)),
+               max(ra, rb) * norm(na - nb)) <= tolerance
 end
 
 function _mfie_close_block(cache, tm, tn, test)
@@ -496,8 +506,8 @@ function _mfie_close_block(cache, tm, tn, test)
         @inbounds for (x, y, w) in cache.edge_rule
             e = p + x * (q - p)
             r = e + y * (center - e)
-            _mfie_accumulate_point!(
-                block, cache, tm, tn, r, w * jac, true, test)
+            _mfie_accumulate_point!(block, cache, tm, tn, r, w * jac,
+                                    _mfie_singular_gradient(cache, tn, r), test)
         end
         return SMatrix(block)
     end
@@ -507,9 +517,9 @@ end
 Local 3×3 block of `<f_m, n̂ × ∫_{t_n} ∇G × f_n dS'>` restricted to the test
 triangle `tm` for the three RWG half-functions on `tm` (rows) and on `tn`
 (columns), `tm != tn`. Pairs sharing a vertex or an edge use the analytical
-inner integral of `∇(1/R)` and the graded outer rules. Folded neighbors with
-overlapping projections and disjoint pairs with overlapping centroid
-spheres use a graded polygon rule. Remaining pairs use
+inner integral of the terms of `∇G` that are not smooth, and the graded outer
+rules. Folded neighbors with overlapping projections and disjoint pairs with
+overlapping centroid spheres use a graded polygon rule. Remaining pairs use
 the product rule. With `test=_DirectTest()` the block is
 `<f_m, ∫_{t_n} ∇G × f_n dS'>`, the coupling of the dielectric equations.
 """
@@ -527,30 +537,32 @@ function _mfie_pair_block(cache::MFIEApplyCache, tm::Int, tn::Int,
     end
     shared <= 2 ||
         throw(ArgumentError("triangles $tm and $tn coincide"))
+    _coplanar_panels(cache, tm, tn) && return zero(SMatrix{3,3,ComplexF64,9})
     twice_area = 2 * cache.areas[tm]
-    vertices = cache.vertices[tm]
-    _share_coordinate_plane(vertices, cache.vertices[tn]) &&
-        return zero(SMatrix{3,3,ComplexF64,9})
-    if (shared == 0 && _panel_bounds_overlap(
-            cache.centroids[tm], cache.radii[tm], cache.centroids[tn], cache.radii[tn])) ||
-       (shared > 0 && _folded_panels(cache.mesh, tm, tn))
-        return _mfie_close_block(cache, tm, tn, test)
-    end
     block = zero(MMatrix{3,3,ComplexF64})
-    if shared == 0
-        points = cache.pts[tm]
-        @inbounds for q in eachindex(cache.wq)
-            _mfie_accumulate_point!(block, cache, tm, tn, points[q],
-                                    cache.wq[q] * twice_area, false, test)
+    if shared == 0 && !_panel_bounds_overlap(
+            cache.centroids[tm], cache.radii[tm], cache.centroids[tn], cache.radii[tn])
+        @inbounds for (r, w) in zip(cache.pts[tm], cache.wq)
+            _mfie_accumulate_point!(block, cache, tm, tn, r, w * twice_area,
+                                    _mfie_gradient(cache, tn, r), test)
         end
+        return SMatrix(block)
+    end
+    @inbounds for (r, w) in zip(cache.pts_hi[tm], cache.wq_hi)
+        _mfie_accumulate_point!(block, cache, tm, tn, r, w * twice_area,
+                                _mfie_smooth_gradient(cache, tn, r), test)
+    end
+    vertices = cache.vertices[tm]
+    if shared == 0 || _folded_panels(cache.mesh, tm, tn)
+        return SMatrix(block) + _mfie_close_block(cache, tm, tn, test)
     elseif shared == 1
         V = vertices[first_shared]
         A = vertices[mod1(first_shared + 1, 3)]
         B = vertices[mod1(first_shared + 2, 3)]
         @inbounds for (t, rho, w) in cache.vertex_rule
             r = V + rho * ((1 - t) * (A - V) + t * (B - V))
-            _mfie_accumulate_point!(block, cache, tm, tn, r,
-                                    w * twice_area, true, test)
+            _mfie_accumulate_point!(block, cache, tm, tn, r, w * twice_area,
+                                    _mfie_singular_gradient(cache, tn, r), test)
         end
     else
         P = vertices[first_shared]
@@ -559,8 +571,8 @@ function _mfie_pair_block(cache::MFIEApplyCache, tm::Int, tn::Int,
         @inbounds for (x, y, w) in cache.edge_rule
             E = P + x * (Q - P)
             r = E + y * (O - E)
-            _mfie_accumulate_point!(block, cache, tm, tn, r,
-                                    w * twice_area, true, test)
+            _mfie_accumulate_point!(block, cache, tm, tn, r, w * twice_area,
+                                    _mfie_singular_gradient(cache, tn, r), test)
         end
     end
     return SMatrix(block)
@@ -751,14 +763,15 @@ i.e. the same scattered-field/incident-field orientation as
 [`assemble_Z_efie`](@ref). The current coefficients `I` are the RWG
 coefficients used by every far- and near-field routine.
 
-Same-triangle magnetic-field terms vanish on flat facets. Triangle pairs
-sharing a vertex or an edge integrate `∇(1/R)` over the source triangle in
-closed form, the bounded remainder with the `near_quad_order` triangle rule,
-and the logarithmically singular outer integrand with a tensor Gauss-Legendre
-rule of `singular_quad_points` points per direction graded toward the shared
-edge or vertex. Folded neighbors with overlapping projections and disjoint
-triangles with overlapping centroid spheres use the same inner extraction
-and a graded outer rule split at projected source edges. Remaining pairs use the `quad_order` product rule. The mesh must
+Magnetic-field terms between triangles on one flat face vanish. Triangle pairs
+sharing a vertex or an edge integrate the gradients of `1/R` and `R` over the
+source triangle in closed form, and the logarithmically singular outer integrand
+with a tensor Gauss-Legendre rule of `singular_quad_points` points per direction
+graded toward the shared edge or vertex. The rest of the kernel is smooth and uses
+the `near_quad_order` rule on both triangles. Folded neighbors with overlapping
+projections and disjoint triangles with overlapping centroid spheres use the same
+inner extraction and a graded outer rule split at projected source edges.
+Remaining pairs use the `quad_order` product rule. The mesh must
 be a closed, orientable surface (every triangle edge shared by two
 triangles); each connected component is treated as the boundary of a solid
 conductor, and its outward normal is taken from the sign of its enclosed

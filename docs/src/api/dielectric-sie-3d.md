@@ -85,7 +85,7 @@ Assemble the dense magnetic-field principal-value operator
 K[m,n] = <f_m, PV integral{ grad(G(r,r')) x f_n(r') dS' }>
 ```
 
-where `G` is the homogeneous-medium Green function at wavenumber `k`. This is the off-diagonal surface-current coupling block used in the PMCHWT/Müller systems. Triangles that touch or lie closer than their own size take the static part of the source integral in closed form, `singular_quad_order` integrates the smooth rest, and a rule graded towards the common edge or vertex integrates over the test triangle. All other pairs use the product rule `quad_order`. The matrix is exactly symmetric.
+where `G` is the homogeneous-medium Green function at wavenumber `k`. This is the off-diagonal surface-current coupling block used in the PMCHWT/Müller systems. Triangles that touch or lie closer than their own size take the part of the source integral that is not smooth in closed form, and a rule graded towards the common edge or vertex integrates it over the test triangle. `singular_quad_order` integrates the smooth rest over both triangles. All other pairs use the product rule `quad_order`. The matrix is exactly symmetric.
 
 **Parameters:**
 
@@ -95,7 +95,7 @@ where `G` is the homogeneous-medium Green function at wavenumber `k`. This is th
 | `rwg` | `RWGData` | -- | RWG basis data (must be non-periodic, built from `mesh`). |
 | `k` | Real or Complex | -- | Wavenumber in the medium (rad/m). |
 | `quad_order` | `Int` | `3` | Quadrature order for separated triangle pairs. |
-| `singular_quad_order` | `Int` | `7` | Order of the source rule for the smooth part of the kernel on touching and close pairs. |
+| `singular_quad_order` | `Int` | `7` | Order of the rule on both triangles for the smooth part of the kernel of touching and close pairs. |
 | `mesh_precheck` | `Bool` | `true` | If `true`, assert mesh quality with `allow_boundary=false, require_closed=true`. |
 | `area_tol_rel` | `Float64` | `1e-12` | Relative tolerance for degenerate-triangle detection in the precheck. |
 | `max_output_bytes` | `Integer` | `Sys.free_memory()` | Raw-payload ceiling for the dense `N x N` result, checked before mesh and quadrature work. |
@@ -234,7 +234,7 @@ where `A11`/`A22` are the (row-weighted) EFIE `T` blocks for the electric/magnet
 | `mur_ext` | Real or Complex | `1.0 + 0im` | Exterior relative permeability. |
 | `formulation` | `Symbol` | `:pmchwt` | `:pmchwt` or `:muller`. |
 | `quad_order` | `Int` | `3` | Quadrature order for separated panel pairs. |
-| `singular_quad_order` | `Int` | `7` | Source rule for the smooth part of `grad(G)` on touching and close pairs. |
+| `singular_quad_order` | `Int` | `7` | Rule on both triangles for the smooth part of `grad(G)` of touching and close pairs. |
 | `eta0` | `Real` | `376.730313668` | Free-space impedance (Ohm). |
 | `mesh_precheck` | `Bool` | `true` | Assert closed-surface mesh quality before assembly. |
 | `area_tol_rel` | `Float64` | `1e-12` | Relative degenerate-triangle tolerance. |
@@ -396,7 +396,7 @@ The two currents and the two halves of the system differ by the wave impedance. 
 | `formulation` | `Symbol` | `:pmchwt` | `:pmchwt` or `:muller`. |
 | `solver` | `Symbol` | `:direct` | `:direct` (dense LU) or `:gmres` (matrix-free Krylov). |
 | `quad_order` | `Int` | `3` | Quadrature order for separated panel pairs. |
-| `singular_quad_order` | `Int` | `7` | Source rule for the smooth part of `grad(G)` on touching and close pairs. |
+| `singular_quad_order` | `Int` | `7` | Rule on both triangles for the smooth part of `grad(G)` of touching and close pairs. |
 | `eta0` | `Real` | `376.730313668` | Free-space impedance (Ohm). |
 | `mesh_precheck` | `Bool` | `true` | Assert closed-surface mesh quality before assembly. |
 | `area_tol_rel` | `Float64` | `1e-12` | Relative degenerate-triangle tolerance. |
