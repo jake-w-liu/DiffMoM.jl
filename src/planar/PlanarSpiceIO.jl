@@ -153,9 +153,11 @@ function _spice_expression(text,values,budget=nothing;dialect::Symbol=:spice)
         _spice_reserve!(budget,workspace);budget.used-=workspace
     end
     # Rewrite only numeric tokens; r2 and other parameter names stay intact.
+    # A token includes everything up to the next operator, so that 4k7 is
+    # refused as a whole instead of being read as 4k followed by the digit 7.
     number=dialect===:spectre ? _spectre_number : _spice_number
     t=replace(dialect===:spectre ? t : lowercase(t),
-        r"(?<![a-zA-Z0-9_])(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+\-]?[0-9]+)?[a-zA-Z_%]*"=>s->string(number(s)))
+        r"(?<![a-zA-Z0-9_])(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+\-]?[0-9]+)?[a-zA-Z0-9_%.]*"=>s->"($(number(s)))")
     ast=Meta.parse(t;raise=true);count=Ref(0)
     function evaluate(a,depth)
         count[]+=1;count[]<=512 && depth<=32 || throw(ArgumentError("SPICE expression exceeds bounds"))

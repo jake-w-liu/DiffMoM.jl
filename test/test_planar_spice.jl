@@ -12,6 +12,13 @@ const _spice_fixture=joinpath(@__DIR__,"fixtures","spice_linear_ngspice47")
     end
     @test DiffMoM._spice_expression("{r2 * 2 + 1k}",Dict("r2"=>25.))==1050
     @test DiffMoM._spice_expression("'sqrt(9)+2meg'",Dict{String,Float64}())==2000003
+    # Digits behind a scale letter (4k7 for 4.7k) are no SPICE number.
+    for text in ("4k7","2n2","1R5","{4k7+1}","1e5e3","1.5.2"),dialect in (:spice,:spectre)
+        @test_throws ArgumentError DiffMoM._spice_expression(text,Dict{String,Float64}();dialect)
+    end
+    for (text,value) in (("4.7k",4700.),("100R",100.),("{-3.k*2}",-6000.),("{1e-3*2MEG-3}",1997.),("{(1k+.5)/2}",500.25))
+        @test DiffMoM._spice_expression(text,Dict{String,Float64}())≈value
+    end
     for text in ("{run(`echo hi`)}","{open(\"file\")}","{[1,2]}","{unknown}","1e999",repeat("1+",3000)*"1",repeat("(",33)*"1"*repeat(")",33))
         @test_throws Exception DiffMoM._spice_expression(text,Dict{String,Float64}())
     end
