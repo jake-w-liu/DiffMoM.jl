@@ -57,6 +57,23 @@ function _planar_conformal_on_boundary(coordinates,level,segments,tolerance)
     return false
 end
 
+# Largest ratio of an edge of `face` to its target size (`he` at the boundary
+# or within `band` of it, `hi` elsewhere), and the position of that edge.
+function _planar_conformal_longest_edge(face,level,vertices,segments,tolerance,he,hi,band)
+    coordinates=map(i->vertices[i],face)
+    cx=sum(p[1] for p in coordinates)/3;cy=sum(p[2] for p in coordinates)/3
+    distance=minimum(_planar_conformal_segment_distance(cx,cy,a,b) for (segment_level,a,b) in segments if segment_level==level;init=Inf)
+    on_boundary=_planar_conformal_on_boundary(coordinates,level,segments,tolerance)
+    target=on_boundary || distance<=band ? he : hi
+    longest=(0.0,0)
+    for j in 1:3
+        p,q=coordinates[j],coordinates[mod1(j+1,3)]
+        ratio=hypot(p[1]-q[1],p[2]-q[2])/target
+        ratio>longest[1] && (longest=(ratio,j))
+    end
+    return longest
+end
+
 function _planar_conformal_mesher_budget(nv,nt,max_bytes)
     bytes=_checked_payload_sum("conformal meshing",
         _checked_array_payload_bytes(Float64,4,nv),
@@ -91,24 +108,15 @@ function planar_refine_conformal(mesh::PlanarConformalMesh;
     # physical segment distance, with a tolerance for Float64 midpoints.
     span=maximum(hypot(a[1]-b[1],a[2]-b[2]) for (_,a,b) in segments;init=he)
     tolerance=64eps(Float64)*span
+    # The size of a face depends on its own vertices and the boundary alone,
+    # so only the one or two faces that a bisection changes are measured again.
+    measure(t)=_planar_conformal_longest_edge(faces[t],levels[t],vertices,segments,tolerance,he,hi,band)
+    longest=[measure(t) for t in eachindex(faces)]
     while true
-        selected=nothing;selected_ratio=1+64eps(Float64)
-        for t in eachindex(faces)
-            ids=faces[t];triangle_coordinates=map(i->vertices[i],ids)
-            cx=sum(p[1] for p in triangle_coordinates)/3;cy=sum(p[2] for p in triangle_coordinates)/3
-            distance=minimum(_planar_conformal_segment_distance(cx,cy,a,b) for (level,a,b) in segments if level==levels[t];init=Inf)
-            on_boundary=_planar_conformal_on_boundary(triangle_coordinates,levels[t],segments,tolerance)
-            target=on_boundary || distance<=band ? he : hi
-            for j in 1:3
-                a,b=ids[j],ids[mod1(j+1,3)];p,q=vertices[a],vertices[b]
-                ratio=hypot(p[1]-q[1],p[2]-q[2])/target
-                if ratio>selected_ratio
-                    selected=(levels[t],min(a,b),max(a,b));selected_ratio=ratio
-                end
-            end
-        end
-        selected===nothing && break
-        level,a,b=selected;touching=Int[]
+        ratio,selected=findmax(r->r[1],longest)
+        ratio>1+64eps(Float64) || break
+        ids,edge=faces[selected],longest[selected][2];level=levels[selected]
+        a,b=minmax(ids[edge],ids[mod1(edge+1,3)]);touching=Int[]
         for t in eachindex(faces)
             levels[t]==level && a in faces[t] && b in faces[t] && push!(touching,t)
         end
@@ -120,6 +128,7 @@ function planar_refine_conformal(mesh::PlanarConformalMesh;
             face=faces[t];j=only(j for j in 1:3 if (face[j]==a && face[mod1(j+1,3)]==b)||(face[j]==b && face[mod1(j+1,3)]==a))
             first,last,opposite=face[j],face[mod1(j+1,3)],face[mod1(j+2,3)]
             faces[t]=(first,mid,opposite);push!(faces,(mid,last,opposite));push!(levels,level)
+            longest[t]=measure(t);push!(longest,measure(length(faces)))
         end
     end
     coords=Matrix{Float64}(undef,2,length(vertices));triangles=Matrix{Int}(undef,3,length(faces))
