@@ -217,3 +217,24 @@ end
     @test_throws ArgumentError PlanarConformalProblem(stack,mesh,[PlanarConformalPort(1,:internal,((0.,0.),(a/2,b/2)))])
     @test_throws ArgumentError PlanarConformalPort(1,:internal,((0.,0.),(0.,0.)))
 end
+
+@testset "default mode counts resolve the triangles and the ports" begin
+    a,b=4e-3,3e-3
+    stack=PlanarStackup([PlanarLayer(4.,1.,.5e-3),PlanarLayer(1.,1.,2e-3)],TERM_GND,TERM_GND,a,b)
+    # Square cells cut into two triangles get the two modes per cell of the
+    # rectangular solver.
+    split=PlanarConformalProblem(stack,conformal_line_mesh(a,b,64,16),[PlanarConformalPort(1,:west,(b/3,2b/3))])
+    @test DiffMoM._planar_conformal_mode_counts(split)==(128,96)
+    function response(polygon,size,span,f;kw...)
+        mesh=planar_conformal_mesh(polygon.*1e-3;edge_size=size,interior_size=size)
+        solve_planar_conformal(PlanarConformalProblem(stack,mesh,[PlanarConformalPort(1,:west,span)]),f;retain_matrix=false,kw...).s
+    end
+    # A stub of 0.6 mm by 0.3 mm at the wall, on triangles and on cells.
+    cells=sheet_level(1,80,60);cells.mask[1:12,28:33].=true;cells.connect_west[28:33].=true
+    reference=solve_planar(build_planar_problem(stack,CellGrid(a,b,80,60),[cells],[PlanarPort(1,:west,28:33,50.)]),5e9)
+    @test response([0. .6 .6 0.;1.35 1.35 1.65 1.65],.1e-3,(1.35e-3,1.65e-3),5e9)≈reference.s atol=.03
+    # A feed of 0.04 mm at a line of 0.3 mm. The triangles of the line alone
+    # ask for too few modes.
+    feed=[0. .05 .05 3. 3. .05 .05 0.;1.48 1.48 1.35 1.35 1.65 1.65 1.52 1.52]
+    @test response(feed,.3e-3,(1.48e-3,1.52e-3),20e9)≈response(feed,.3e-3,(1.48e-3,1.52e-3),20e9;mx=640,my=480) atol=.01
+end

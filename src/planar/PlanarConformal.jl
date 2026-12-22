@@ -414,11 +414,40 @@ function _planar_conformal_flush_batch!(Z,batch,groups,filled)
     nothing
 end
 
+# Numbers of modes along x and y that resolve the triangles. There are two
+# modes per cell as in the rectangular solver, and a triangle counts as half of
+# a square cell with the same longest side. The smallest tenth of the triangles
+# is left out, because a few small ones hardly change the result. Those at a
+# port always count: the charges on its two sides cancel in modes that are too
+# coarse, and the current gets far too large.
+function _planar_conformal_mode_counts(prob)
+    v,basis=prob.mesh.vertices,prob.basis
+    sides=[maximum(hypot(v[1,t[j]]-v[1,t[mod1(j+1,3)]],v[2,t[j]]-v[2,t[mod1(j+1,3)]]) for j in 1:3) for t in eachcol(prob.mesh.triangles)]
+    cell=partialsort!(sides,cld(length(sides),10))/sqrt(2)
+    for p in eachindex(prob.ports)
+        # The mean height of the triangles over the edges of the port.
+        width,inverse=0.,0.
+        for b in findall(==(p),basis.port),t in view(basis.triangles,:,b)
+            t==0 && continue
+            width+=basis.width[b];inverse+=basis.width[b]^2/2prob.mesh.areas[t]
+        end
+        cell=min(cell,width/inverse)
+    end
+    # Rounding must not add a mode to a whole number of cells.
+    modes(side)=max(64,ceil(Int,2side/cell-1e-6))
+    modes(prob.stack.a),modes(prob.stack.b)
+end
+
 """Exact finite TE/TM Galerkin modal sum for genuine triangular currents.
+`mx,my` are the numbers of box modes along x and y. The default resolves the
+triangles at the ports and nine tenths of the others with two modes per cell,
+where two triangles make a cell, and it is at least 64. Modes that are too
+coarse for the triangles at a port give useless results. Strips and gaps
+narrower than the triangles need more modes. The time grows with `mx*my`.
 `surface_zs` is a scalar or one scalar per physical triangle. No Green or
-surface quadrature is used. Arbitrary triangle sizes are supported."""
+surface quadrature is used."""
 function assemble_planar_conformal_z(prob::PlanarConformalProblem,freq::Number;
-        mx::Integer=64,my::Integer=64,surface_zs=0.,
+        mx::Integer=_planar_conformal_mode_counts(prob)[1],my::Integer=_planar_conformal_mode_counts(prob)[2],surface_zs=0.,
         max_bytes::Integer=_default_max_dense_payload_bytes())
     omega=2pi*ComplexF64(freq);nb=length(prob.basis.width);L=length(prob.stack.layers)
     isfinite(omega) && real(omega)>0 && mx>=1 && my>=1 || throw(ArgumentError("frequency and mode counts must be positive and finite"))
@@ -501,7 +530,9 @@ PlanarConformalResult(prob::PlanarConformalProblem,freq,omega,Z,F,scale,X,Y,S,re
 
 """Solve exact triangular Galerkin wall excitations and extract Y/S.
 The coefficients have the RWG convention A/m; their normal edge current is
-coefficient×edge length. Every port voltage drives all its boundary edges."""
+coefficient×edge length. Every port voltage drives all its boundary edges.
+`mx,my` set the numbers of box modes. By default the dense solve takes them
+from the size of the triangles, see [`assemble_planar_conformal_z`](@ref)."""
 function solve_planar_conformal(prob::PlanarConformalProblem,freq::Number;
         method::Symbol=:dense,retain_matrix::Bool=true,max_bytes::Integer=_default_max_dense_payload_bytes(),kw...)
     method in (:dense,:ufft) || throw(ArgumentError("conformal method must be :dense or :ufft"))

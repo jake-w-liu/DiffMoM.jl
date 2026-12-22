@@ -166,6 +166,15 @@ side. The conductor Gram is integrated exactly as an affine polynomial.
 using analytic simplex exponential moments, including repeated and zero
 phase limits. It uses no Green or surface quadrature.
 
+The numbers of modes `mx` and `my` decide which triangles this sum resolves.
+By default there are two modes per cell as in the rectangular solver, where
+two triangles make a cell, and at least 64. The triangles at the ports and
+nine tenths of the others set the cell. With too few modes the
+charges on the two sides of a port cancel in every mode, and the admittance
+comes out far too large. Strips and gaps that are narrower than the triangles
+need more modes. Mixed problems with a bulk grid take `mx` and `my` from the
+cells of this grid by default, so give both if the triangles are smaller.
+
 `planar_conformal_mesh(polygon; edge_size, interior_size)` triangulates a
 simple concave or convex polygon, then bisects sides that are longer than
 their size. After each bisection the vertices around it are connected again
