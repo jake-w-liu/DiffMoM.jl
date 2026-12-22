@@ -360,7 +360,7 @@ These sign conventions are consistent with the gradient formulas above.
 To verify that `gradient_impedance` returns the correct derivative for patch $p$, perturb $\theta_p$ by a small $\epsilon$ and compare with a central‑difference approximation:
 
 ```julia
-function check_single_patch(p, epsilon=1e-8)
+function check_single_patch(p, epsilon=1e-4)
     # Current parameters
     theta0 = copy(theta)
     

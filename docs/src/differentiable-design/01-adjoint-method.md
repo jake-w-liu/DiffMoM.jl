@@ -334,7 +334,7 @@ The gold‑standard test for adjoint implementation correctness is comparison wi
 g_adj = gradient_impedance(Mp, I, λ; reactive=true)
 
 # Finite‑difference approximation (central difference)
-ϵ = 1e-8
+ϵ = 1e-4   # ohm; a much smaller step is lost in rounding errors
 g_fd = zeros(length(theta))
 for p in 1:length(theta)
     θ_plus = copy(theta); θ_plus[p] += ϵ

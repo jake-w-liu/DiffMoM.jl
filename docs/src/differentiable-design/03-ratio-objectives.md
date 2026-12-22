@@ -562,7 +562,7 @@ which is a generalized eigenvalue problem. The gradient‑based approach iterati
 
 1. **Basic ratio optimization**: Run the example from Section 5.1 and visualize the optimization trace. Does the directivity ratio converge monotonically?
 2. **Target‑region sweep**: Vary the target cone half‑width (5°, 10°, 20°) and run optimizations for each. Compare the final directivity values and far‑field patterns. Explain the trade‑off between beam width and peak directivity.
-3. **Gradient verification**: Write a finite‑difference check for the ratio gradient. Perturb each parameter by $\epsilon = 10^{-8}$ and compare with the adjoint gradient from `optimize_directivity`. Ensure relative error $< 10^{-5}$.
+3. **Gradient verification**: Write a finite‑difference check for the ratio gradient. Perturb each parameter by $\epsilon = 10^{-4}\,\Omega$ and compare the norm of the result with `gnorm` in the first trace entry of `optimize_directivity` without bounds. Ensure relative error $< 10^{-5}$.
 
 ### 10.4 Advanced Challenges
 
