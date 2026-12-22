@@ -428,8 +428,9 @@ pure-shunt form is a fail-closed self-diagnostic (`tol`) — the solver's
 gap ports satisfy it to machine precision. Removing `yd` from the `len`
 standard then yields the connecting line's TEM-equivalent `zc` and
 `gamma*len` (electrical-length branch resolved so that
-`planar_line_abcd(zc, gamma_l)` reconstructs the measured section; keep
-standards under roughly a quarter wave so `acosh` does not wrap).
+`planar_line_abcd(zc, gamma_l)` reconstructs the measured section). Keep
+`len` below a quarter wave: the admittances of the `2*len` standard grow
+without bound toward half a wave.
 `deembed_double_delay_apply(Y, cal)` then removes `Md*L(len)` per port —
 moving each reference plane `len` into the DUT — or just `Md` with
 `line=false`.

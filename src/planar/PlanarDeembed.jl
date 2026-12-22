@@ -252,16 +252,13 @@ function _line_params_of_abcd(Tline::AbstractMatrix)
             "ABCD is not a symmetric line section " *
             "(B/Zc != C*Zc within 5%)"))
     # Short sections retain their first-order length in B/C after cosh(gl)
-    # has rounded to one. Invert sinh, then let cosh select the half-plane
-    # branch; both candidates have the retained sinh and differ in cosh's
-    # sign. The phase remains on the principal [-pi,pi] branch.
-    gl = asinh(s)
-    reconstructed_c=cosh(gl)
-    if abs(reconstructed_c-c)>abs(reconstructed_c+c)
-        gl = complex(0.,imag(s)<0 ? -pi : pi)-gl
-        reconstructed_c=-reconstructed_c
-    end
-    abs(reconstructed_c-c) <= 0.05*max(abs(c),1.0) || throw(ArgumentError(
+    # has rounded to one, so invert sinh there. Its slope cosh(gl) vanishes
+    # at a quarter wave, where asinh would keep half of the digits. Other
+    # sections use the larger of the two waves exp(+-gl)=cosh(gl)+-sinh(gl).
+    # The phase remains on the principal [-pi,pi] branch.
+    gl = abs(s)<0.5 && real(c)>0 ? asinh(s) :
+        abs(c+s)>=abs(c-s) ? log(c+s) : -log(c-s)
+    abs(cosh(gl)-c) <= 0.05*max(abs(c),1.0) || throw(ArgumentError(
         "reconstructed line does not match the given section"))
     abs(sinh(gl) - s) <= 0.05 * max(abs(s), 1.0) || throw(ArgumentError(
         "reconstructed line does not match the given section"))

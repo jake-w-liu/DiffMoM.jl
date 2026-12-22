@@ -26,4 +26,25 @@ end
     @test_throws ArgumentError DiffMoM._line_params_of_abcd(ComplexF64[1 0;0 1])
     @test_throws ArgumentError DiffMoM._line_params_of_abcd(ComplexF64[2 1;1 2])
 end
+
+@testset "Line phase keeps the digits of the data at a quarter wave" begin
+    function section(gl,zc=50)
+        c,s=cosh(Complex{BigFloat}(gl)),sinh(Complex{BigFloat}(gl))
+        ComplexF64[c zc*s;s/zc c],ComplexF64[c/s -1/s;-1/s c/s]/zc
+    end
+    for turn in (pi/2,-pi/2),offset in (0.,1e-12,-1e-9,1e-6,-1e-3),loss in (0.,1e-9,1e-4,.3,-.2)
+        expected=complex(loss,turn+offset)
+        _,gl=DiffMoM._line_params_of_abcd(section(expected)[1])
+        @test abs(gl-expected)<2e-15
+    end
+    # Relative errors of 1e-6, different in every entry, as an iterative
+    # solver leaves them, may move the phase only by the same amount.
+    for k in 1:40
+        expected=complex(1e-4,pi/2+1e-3*sin(7k))
+        Y=section(expected)[2].*(1 .+1e-6*[cis(k) cis(2k);cis(3k) cis(5k)])
+        line=planar_line_params(Y)
+        @test abs(line.gl-expected)<4e-6
+        @test line.zc≈50 rtol=4e-6
+    end
+end
 end
