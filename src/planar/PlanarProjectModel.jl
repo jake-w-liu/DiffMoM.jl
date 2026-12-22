@@ -446,7 +446,14 @@ function planar_project_frequencies(project::PlanarProject;variables::AbstractDi
         _enforce_payload_limit(_checked_array_payload_bytes(Float64,count),
             max_bytes,"project frequency grid","max_bytes")
         spacing=get(sweep,"spacing","linear");spacing in ("linear","log") || throw(ArgumentError("invalid sweep spacing"))
-        spacing=="linear" ? collect(range(lo,hi;length=count)) : exp.(range(log(lo),log(hi);length=count))
+        if spacing=="linear"
+            collect(range(lo,hi;length=count))
+        else
+            # exp(log(f)) rounds. The declared limits have to stay exact, or
+            # they leave the band of a network file that ends there.
+            knots=exp.(range(log(lo),log(hi);length=count))
+            knots[1]=lo;knots[end]=hi;knots
+        end
     end
     !isempty(fs) && all(k->fs[k]>fs[k-1],2:length(fs)) || throw(ArgumentError("sweep frequencies must be increasing"))
     return fs

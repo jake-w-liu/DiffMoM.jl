@@ -154,6 +154,11 @@ end
     abs=planar_project_sweep(project;mx=16,my=12)
     @test all(all(isfinite,S) for S in abs.dense_s)
     @test_throws ArgumentError solve_planar_project(project,1e9;max_bytes=1)
+    logarithmic=planar_project_dict(project)
+    logarithmic["sweep"]=Dict("start"=>"1 GHz","stop"=>"10 GHz","points"=>7,"spacing"=>"log")
+    knots=planar_project_frequencies(planar_project_from_dict(logarithmic))
+    @test first(knots)==1e9 && last(knots)==10e9
+    @test knots≈1e9 .*10 .^((0:6)./6) rtol=1e-14
     huge=planar_project_dict(project)
     huge["sweep"]=Dict("start"=>1e9,"stop"=>2e9,"points"=>"=10^12")
     @test_throws ArgumentError planar_project_frequencies(planar_project_from_dict(huge);max_bytes=64)
