@@ -559,10 +559,15 @@ end
         sie_surface_fixed_bytes,
         ntriangles(mesh),
         DiffMoM._adjacent_pair_count(A_pm_mf.K_ext.near_pairs))
+    # Every triangle of the tetrahedron is close to every other one.
+    product_bound = DiffMoM._dielectric_sie_product_bytes_3d(
+        N, ntriangles(mesh), efie_cache.Nq, ntriangles(mesh)^2, N^2)
+    @test Base.summarysize(A_pm_mf.product) <= product_bound
     aggregate_cache_bound = max(
         workspace_bound + efie_work_bound,
         workspace_bound + efie_geometry_bound + sie_surface_work_bound,
-        workspace_bound + efie_geometry_bound + magnetic_geometry_bound)
+        workspace_bound + efie_geometry_bound + magnetic_geometry_bound +
+            product_bound)
     @test_throws ArgumentError matrixfree_dielectric_sie_operator_3d(
         mesh, rwg, k0, eps_in;
         mur_in=mu_in,

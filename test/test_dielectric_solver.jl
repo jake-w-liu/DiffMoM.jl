@@ -40,6 +40,27 @@ relative(a, b) = norm(a - b) / norm(b)
     @test allocations(1.0 - 1e5im) < 2 * allocations(4.0 + 0im)
 end
 
+# A product that repeats the integrals over close triangles takes longer than the
+# assembly of the matrix.
+@testset "A product uses the integrals over close triangles again" begin
+    mesh = sphere(3)
+    rwg = closed_rwg(mesh)
+    N = rwg.nedges
+    x = [cis(n) * (n <= N ? 1.0 : 377.0) for n in 1:2N]
+    for (eps_r, mu_r, formulation) in ((4.0 + 0im, 1.0 + 0im, :pmchwt),
+                                       (2.5 - 0.5im, 2.0 + 0im, :muller),
+                                       (1.0 - 1e5im, 1.0 + 0im, :pmchwt))
+        options = (mur_in=mu_r, formulation=formulation)
+        dense() = assemble_dielectric_sie_3d(mesh, rwg, 1.0, eps_r; options...)
+        expected = dense() * x
+        operator = matrixfree_dielectric_sie_operator_3d(mesh, rwg, 1.0, eps_r; options...)
+        product = operator * x
+        @test product[1:N] ≈ expected[1:N] rtol = 1e-13
+        @test product[(N + 1):end] ≈ expected[(N + 1):end] rtol = 1e-13
+        @test @elapsed(operator * x) < @elapsed(dense()) / 5
+    end
+end
+
 @testset "GMRES solves for both surface currents" begin
     k = 1.0
     mesh = sphere(2)

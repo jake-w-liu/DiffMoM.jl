@@ -241,7 +241,11 @@ with a leading minus sign in the tested forcing, $\mathbf{v}_H[n] \mathrel{+}= -
 
 ## 8. Matrix-Free Operator
 
-For iterative (GMRES) solves the system can be applied without forming any dense $N \times N$ block. `matrixfree_dielectric_sie_operator_3d` returns a `MatrixFreeDielectricSIE3D` that wraps matrix-free EFIE operators (`Ze`/`Zh` for exterior/interior) and matrix-free magnetic-field operators (`K`), applies the row weights, and supports the 5-argument `mul!`. The off-diagonal Gram coefficients are stored as
+For iterative (GMRES) solves the system can be applied without forming any dense $N \times N$ block. `matrixfree_dielectric_sie_operator_3d` returns a `MatrixFreeDielectricSIE3D` that wraps matrix-free EFIE operators (`Ze`/`Zh` for exterior/interior) and matrix-free magnetic-field operators (`K`), applies the row weights, and supports the 5-argument `mul!`.
+
+The integrals over touching and close triangles take most of the work of an assembly. The operator evaluates them once and keeps them as a sparse matrix. For all other triangles, each product computes the fields of the two currents at the quadrature points and tests them. One product therefore costs far less than an assembly, but both grow with $N^2$.
+
+The off-diagonal Gram coefficients are stored as
 
 ```math
 c_{g,E} = -\,(c^{E}_{\text{ext}} - c^{E}_{\text{int}})\cdot\tfrac{1}{2}, \qquad

@@ -88,6 +88,23 @@ const _MFIE_MATVEC_FALLBACK_PRECISION_3D = 4352
 const _DEFAULT_MAX_SURFACE_NEAR_PAIRS_3D = 20_000_000
 const _SURFACE_EMPTY_VECTOR_BYTES_3D = Base.summarysize(Vec3[])
 
+# Data of the product A [J; M]. The parts of close triangle pairs are kept as 2-by-2
+# blocks that give E and H of a row from J and M of a column. All other pairs follow
+# from the fields of the currents at the quadrature points, with one Green function
+# per region for each pair of points.
+struct _DielectricSIEProduct3D
+    near::SparseMatrixCSC{SMatrix{2,2,ComplexF64,4},Int}
+    # For each region the factors of G in E from J, E from div J, H from M and
+    # H from div M, then the factors of ∇G × M in E and of ∇G × J in H.
+    weights::NTuple{2,SVector{6,ComplexF64}}
+    wavenumbers::NTuple{2,ComplexF64}
+    # Workspaces
+    input::Vector{SVector{2,ComplexF64}}
+    output::Vector{SVector{2,ComplexF64}}
+    currents::Vector{SVector{8,ComplexF64}}    # J, div J, M and div M at the points
+    fields::Vector{SMatrix{2,3,ComplexF64,6}}  # tested E and H on each triangle
+end
+
 """
     MatrixFreeDielectricSIE3D
 
@@ -127,6 +144,9 @@ mutable struct MatrixFreeDielectricSIE3D{
     tmp4::Vector{ComplexF64}
     tmp5::Vector{ComplexF64}
     row_sizes::Vector{Float64}   # workspace of the K products
+    # `nothing` if the numbers are so large or small that the product needs the
+    # region operators, which guard each entry
+    product::Union{Nothing,_DielectricSIEProduct3D}
     work_lock::ReentrantLock
 end
 
@@ -167,6 +187,7 @@ function MatrixFreeDielectricSIE3D(
         Gram, c_g_e, c_g_h,
         work_J, work_M, tmp1, tmp2, tmp3, tmp4, tmp5,
         Vector{Float64}(undef, length(work_J)),
+        nothing,
         ReentrantLock(),
     )
 end
@@ -1277,7 +1298,7 @@ function matrixfree_dielectric_sie_operator_3d(mesh::TriMesh, rwg::RWGData,
             normals=_dielectric_outward_normals_3d(mesh, rwg),
             max_storage_bytes=max_gram_storage_bytes) :
         zeros(ComplexF64, 0, 0)
-    return MatrixFreeDielectricSIE3D(
+    A = MatrixFreeDielectricSIE3D(
         formulation, exterior, interior,
         Ze_ext, Ze_int, Zh_ext, Zh_int, K_ext, K_int,
         ComplexF64(c_ze_ext), ComplexF64(c_ze_int),
@@ -1288,6 +1309,8 @@ function matrixfree_dielectric_sie_operator_3d(mesh::TriMesh, rwg::RWGData,
         zeros(ComplexF64, N), zeros(ComplexF64, N),
         zeros(ComplexF64, N),
     )
+    A.product = _build_dielectric_sie_product_3d(A, cache_limit - total_cache_bytes)
+    return A
 end
 
 Base.size(A::MatrixFreeDielectricSIE3D) = (2 * A.Ze_ext.cache.rwg.nedges,
@@ -1436,6 +1459,226 @@ function Base.getindex(A::MatrixFreeDielectricSIE3D, row::Int, col::Int)
     end
 end
 
+function _dielectric_sie_weights_3d(Ze, Zh, c_e::ComplexF64, c_h::ComplexF64)
+    electric = -1im * c_e * Ze.cache.omega_mu0
+    magnetic = -1im * c_h * Zh.cache.omega_mu0
+    return SVector(electric, -electric * Ze.cache.inv_k2,
+                   magnetic, -magnetic * Zh.cache.inv_k2, -c_e, c_h)
+end
+
+# Factors of the fields of one region for two points at the distance `R`, where
+# ∇G = D (r - r').
+@inline function _dielectric_sie_kernel_3d(weights::SVector{6,ComplexF64},
+                                           k::ComplexF64, R::Float64)
+    phase = -1im * k * R
+    G = exp(phase) / (4π * R)
+    D = (phase - 1) / R^2 * G
+    return weights .* SVector(G, G, G, G, D, D)
+end
+
+# Memory for `pairs` close pairs of triangles that give `entries` blocks: the lists
+# of the neighbors and of the rows, the matrix and the workspaces.
+function _dielectric_sie_product_bytes_3d(edges::Int, triangles::Int, points::Int,
+                                          pairs::Int, entries::Int)
+    bytes = BigInt(pairs) * sizeof(Int) +
+            BigInt(entries) * (sizeof(SMatrix{2,2,ComplexF64,4}) + 2sizeof(Int)) +
+            BigInt(edges) * (2sizeof(SVector{2,ComplexF64}) + sizeof(Int) +
+                             _SURFACE_EMPTY_VECTOR_BYTES_3D) +
+            BigInt(triangles) * (points * sizeof(SVector{8,ComplexF64}) +
+                                 sizeof(SMatrix{2,3,ComplexF64,6}) +
+                                 _SURFACE_EMPTY_VECTOR_BYTES_3D)
+    bytes <= typemax(Int) ||
+        throw(ArgumentError("dielectric SIE product estimate overflows Int"))
+    return Int(bytes)
+end
+
+function _build_dielectric_sie_product_3d(A::MatrixFreeDielectricSIE3D, max_bytes::Int)
+    e, c = A.Ze_ext.cache, A.K_ext.cache
+    N, Nt = size(c.tri_ids, 2), length(c.areas)
+    weights = (_dielectric_sie_weights_3d(A.Ze_ext, A.Zh_ext, A.c_ze_ext, A.c_zh_ext),
+               _dielectric_sie_weights_3d(A.Ze_int, A.Zh_int, A.c_ze_int, A.c_zh_int))
+    if any(w -> any(_matrixfree_extreme_factor, w), weights) ||
+       _outside_safe_scale(minimum(c.radii), _SAFE_LENGTH_EXPONENT) ||
+       _outside_safe_scale(maximum(abs, c.mesh.xyz), _SAFE_LENGTH_EXPONENT)
+        return nothing
+    end
+
+    check(pairs, entries) = _enforce_payload_limit(
+        _dielectric_sie_product_bytes_3d(N, Nt, length(c.wq), pairs, entries),
+        max_bytes, "dielectric SIE product", "remaining max_cache_bytes")
+    check(sum(t -> count(s -> _near_panels(e, t, s), 1:Nt), 1:Nt), 0)
+    near = [findall(s -> _near_panels(e, t, s), 1:Nt) for t in 1:Nt]
+    rows = [sort!(unique!(vec(c.tri_bases[:, near[t1] ∪ near[t2]])))
+            for (t1, t2) in eachcol(c.tri_ids)]
+    check(sum(length, near), sum(length, rows))
+    P = _DielectricSIEProduct3D(
+        SparseMatrixCSC(N, N, cumsum([1; length.(rows)]), reduce(vcat, rows),
+                        zeros(SMatrix{2,2,ComplexF64,4}, sum(length, rows))),
+        weights, (A.K_ext.k, A.K_int.k),
+        zeros(SVector{2,ComplexF64}, N), zeros(SVector{2,ComplexF64}, N),
+        zeros(SVector{8,ComplexF64}, Nt * length(c.wq)),
+        zeros(SMatrix{2,3,ComplexF64,6}, Nt))
+
+    # Triangles of one color share no basis function, so each thread writes its
+    # own columns.
+    for class in _mfie_triangle_color_classes(c)
+        Threads.@threads for tn in class
+            for tm in near[tn]
+                block = _dielectric_sie_near_block_3d(A, weights, tm, tn)
+                for ln in 1:3, lm in 1:3
+                    _add_near_block_3d!(P.near, c.tri_bases[lm, tm],
+                                        c.tri_bases[ln, tn], block[lm, ln])
+                end
+            end
+        end
+    end
+    if A.c_g_e != 0 || A.c_g_h != 0
+        for (m, n, value) in zip(A.Gram.rows, A.Gram.cols, A.Gram.vals)
+            _add_near_block_3d!(P.near, m, n, SMatrix{2,2,ComplexF64,4}(
+                0, A.c_g_h * value, A.c_g_e * value, 0))
+        end
+    end
+    return P
+end
+
+function _add_near_block_3d!(near::SparseMatrixCSC, m::Int, n::Int, block)
+    column = nzrange(near, n)
+    position = searchsortedfirst(view(rowvals(near), column), m)
+    nonzeros(near)[column[position]] += block
+    return nothing
+end
+
+# Entries of the basis functions on the triangles `tm` (rows) and `tn` (columns)
+function _dielectric_sie_near_block_3d(A::MatrixFreeDielectricSIE3D, weights,
+                                       tm::Int, tn::Int)
+    c = A.K_ext.cache
+    block = zero(MMatrix{3,3,SMatrix{2,2,ComplexF64,4},9})
+    for (w, e, k) in ((weights[1], A.Ze_ext.cache, A.K_ext.cache),
+                      (weights[2], A.Ze_int.cache, A.K_int.cache))
+        K = tm == tn ? zero(SMatrix{3,3,ComplexF64,9}) :
+            _magnetic_pair_block_3d(k, tm, tn)
+        @inbounds for ln in 1:3, lm in 1:3
+            m, itm = c.tri_bases[lm, tm], c.tri_sides[lm, tm]
+            n, itn = c.tri_bases[ln, tn], c.tri_sides[ln, tn]
+            T = _close_cell(e, tm, tn, _rwg_vals_hi(e, m, itm), _rwg_vals_hi(e, n, itn),
+                            e.div_vals[itm, m], e.div_vals[itn, n])
+            block[lm, ln] += SMatrix{2,2,ComplexF64,4}(
+                w[1] * T, w[6] * K[lm, ln], w[5] * K[lm, ln], w[3] * T)
+        end
+    end
+    return SMatrix(block)
+end
+
+# E and H at the point `r` of the triangle `tm` from the currents on all triangles
+# that are not close to it, each followed by the number that belongs to the
+# divergence of the test function.
+@inline function _dielectric_sie_far_fields_3d(P::_DielectricSIEProduct3D,
+                                               e::EFIEApplyCache, c::MFIEApplyCache,
+                                               tm::Int, r::Vec3)
+    E = H = zero(CVec3)
+    phi_E = phi_H = zero(ComplexF64)
+    first_region, second_region = P.weights
+    k_first, k_second = P.wavenumbers
+    Nq = length(c.wq)
+    @inbounds for tn in eachindex(c.areas)
+        _near_panels(e, tm, tn) && continue
+        points = c.pts[tn]
+        for q in 1:Nq
+            s = P.currents[(tn - 1) * Nq + q]
+            J, M = SVector(s[1], s[2], s[3]), SVector(s[5], s[6], s[7])
+            d = r - points[q]
+            R = sqrt(dot(d, d))
+            g = _dielectric_sie_kernel_3d(first_region, k_first, R) +
+                _dielectric_sie_kernel_3d(second_region, k_second, R)
+            E += g[1] * J + g[5] * cross(d, M)
+            phi_E += g[2] * s[4]
+            H += g[3] * M + g[6] * cross(d, J)
+            phi_H += g[4] * s[8]
+        end
+    end
+    return E, phi_E, H, phi_H
+end
+
+function _dielectric_sie_tested_fields_3d(P::_DielectricSIEProduct3D,
+                                          e::EFIEApplyCache, c::MFIEApplyCache, tm::Int)
+    tested = zero(MMatrix{2,3,ComplexF64,6})
+    @inbounds for p in eachindex(c.wq)
+        r = c.pts[tm][p]
+        E, phi_E, H, phi_H = _dielectric_sie_far_fields_3d(P, e, c, tm, r)
+        for l in 1:3
+            m, side = c.tri_bases[l, tm], c.tri_sides[l, tm]
+            scale = 2 * c.areas[tm] * c.wq[p] * c.half_scale[side, m]
+            f = r - c.half_vertex[side, m]
+            tested[1, l] += scale * (dot(f, E) + 2 * phi_E)
+            tested[2, l] += scale * (dot(f, H) + 2 * phi_H)
+        end
+    end
+    return SMatrix(tested)
+end
+
+# P.output = A P.input
+function _apply_dielectric_sie_3d!(P::_DielectricSIEProduct3D,
+                                   e::EFIEApplyCache, c::MFIEApplyCache)
+    x, y, Nq = P.input, P.output, length(c.wq)
+    @inbounds for t in eachindex(c.areas), q in 1:Nq
+        r = c.pts[t][q]
+        J = M = zero(CVec3)
+        div_J = div_M = zero(ComplexF64)
+        for l in 1:3
+            n, side = c.tri_bases[l, t], c.tri_sides[l, t]
+            scale = 2 * c.areas[t] * c.wq[q] * c.half_scale[side, n]
+            f = scale * (r - c.half_vertex[side, n])
+            J += x[n][1] * f
+            M += x[n][2] * f
+            div_J += 2 * scale * x[n][1]
+            div_M += 2 * scale * x[n][2]
+        end
+        P.currents[(t - 1) * Nq + q] =
+            SVector(J[1], J[2], J[3], div_J, M[1], M[2], M[3], div_M)
+    end
+    # Threads allocate, so small products run without them.
+    if Threads.nthreads() > 1 && length(c.areas) > 200
+        Threads.@threads for t in eachindex(c.areas)
+            P.fields[t] = _dielectric_sie_tested_fields_3d(P, e, c, t)
+        end
+    else
+        for t in eachindex(c.areas)
+            P.fields[t] = _dielectric_sie_tested_fields_3d(P, e, c, t)
+        end
+    end
+    mul!(y, P.near, x)
+    @inbounds for t in eachindex(c.areas), l in 1:3
+        y[c.tri_bases[l, t]] += P.fields[t][:, l]
+    end
+    return y
+end
+
+# Products of lengths and vector components in these ranges with operator factors in
+# 2^±128 neither overflow nor lose digits to underflow.
+const _SAFE_LENGTH_EXPONENT = 64
+const _SAFE_CURRENT_EXPONENT = 500
+
+# Leaves D A D x in the output of `A.product`, see below. Returns `false` if the
+# numbers are too large or too small for this product.
+function _scaled_dielectric_sie_product_3d!(A::MatrixFreeDielectricSIE3D,
+                                            x::AbstractVector{ComplexF64},
+                                            impedance::Float64)
+    P = A.product
+    if P === nothing ||
+       _outside_safe_scale(_largest_component(x), _SAFE_CURRENT_EXPONENT)
+        return false
+    end
+    N = length(P.input)
+    @inbounds for n in 1:N
+        P.input[n] = SVector(x[n], impedance * x[N + n])
+    end
+    _apply_dielectric_sie_3d!(P, A.Ze_ext.cache, A.K_ext.cache)
+    return all(P.output) do row
+        all(value -> isfinite(value) &&
+                     !(0 < _largest_component(value) < _TINY_RESULT), row)
+    end
+end
+
 @inline function _copy_block_inputs_3d!(J::Vector{ComplexF64}, M::Vector{ComplexF64},
                                        x::AbstractVector)
     N = length(J)
@@ -1576,6 +1819,19 @@ function _dielectric_sie_product_3d!(y::AbstractVector{ComplexF64},
     overwrite = iszero(beta_scale)
     lock(A.work_lock)
     try
+        if _scaled_dielectric_sie_product_3d!(A, x, impedance)
+            fields = (A.product::_DielectricSIEProduct3D).output
+            @inbounds for j in 1:N
+                E, H = fields[j]
+                y[j] = _surface_sie_scaled_output_3d(
+                    E, y[j], alpha_scale, beta_scale, overwrite, j)
+                y[N + j] = _surface_sie_scaled_output_3d(
+                    H, y[N + j], impedance * alpha_scale, beta_scale,
+                    overwrite, N + j)
+            end
+            return y
+        end
+
         _copy_block_inputs_3d!(A.work_J, A.work_M, x)
         isone(impedance) || (A.work_M .*= impedance)
 

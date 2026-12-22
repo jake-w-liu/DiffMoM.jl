@@ -297,7 +297,7 @@ A_mu = assemble_muller_3d(mesh, rwg, k0, 2.5 + 0im; mur_in=1.6 + 0im)
 
 ### `matrixfree_dielectric_sie_operator_3d(mesh, rwg, k0, epsr_in=1.0 + 0im; mur_in=1.0 + 0im, epsr_ext=1.0 + 0im, mur_ext=1.0 + 0im, formulation=:pmchwt, quad_order=3, singular_quad_order=7, eta0=376.730313668, mesh_precheck=true, area_tol_rel=1e-12, max_gram_storage_bytes=Sys.free_memory(), max_cache_bytes=Sys.free_memory(), max_adjacency_pairs=20_000_000, max_near_pairs=20_000_000)`
 
-Build a matrix-free `2N x 2N` dielectric SIE operator without forming any dense block. The returned `MatrixFreeDielectricSIE3D` wraps matrix-free EFIE operators (`Ze`/`Zh` for exterior/interior) and matrix-free magnetic-field operators (`K`), applies the formulation-specific row weights, and (for Müller) precomputes a compact local `nhat x` Gram matrix. The four EFIE blocks share one geometry cache, and the two magnetic-field blocks share another. `max_cache_bytes` is an aggregate estimated ceiling for those two retained geometry caches plus the seven reusable work vectors. `max_gram_storage_bytes` independently bounds the optional Müller Gram triplets. Other parameters match `assemble_dielectric_sie_3d`.
+Build a matrix-free `2N x 2N` dielectric SIE operator without forming any dense block. The returned `MatrixFreeDielectricSIE3D` wraps matrix-free EFIE operators (`Ze`/`Zh` for exterior/interior) and matrix-free magnetic-field operators (`K`), applies the formulation-specific row weights, and (for Müller) precomputes a compact local `nhat x` Gram matrix. The four EFIE blocks share one geometry cache, and the two magnetic-field blocks share another. The integrals over close triangle pairs are evaluated once and kept, about 2 kB per edge on a smooth surface. `max_cache_bytes` is an aggregate estimated ceiling for the two geometry caches, these integrals and the reusable work arrays. `max_gram_storage_bytes` independently bounds the optional Müller Gram triplets. Other parameters match `assemble_dielectric_sie_3d`.
 
 **Returns:** `MatrixFreeDielectricSIE3D`.
 
@@ -341,6 +341,7 @@ mutable struct MatrixFreeDielectricSIE3D{TZe,TZh,TK,TG} <: AbstractMatrix{Comple
     tmp4::Vector{ComplexF64}
     tmp5::Vector{ComplexF64}
     row_sizes::Vector{Float64}
+    product::Union{Nothing,_DielectricSIEProduct3D}
     work_lock::ReentrantLock
 end
 ```
@@ -363,6 +364,7 @@ end
 | `work_J`, `work_M` | `Vector{ComplexF64}` | Length-`N` input buffers for the `J`/`M` sub-blocks. |
 | `tmp1`-`tmp5` | `Vector{ComplexF64}` | Length-`N` scratch buffers for the matvec. |
 | `row_sizes` | `Vector{Float64}` | Length-`N` workspace of the `K` products. |
+| `product` | `Union{Nothing,_DielectricSIEProduct3D}` | Integrals over close triangle pairs and workspaces of the matvec. `nothing` for material constants or lengths of extreme size, where each matvec evaluates and guards all entries and is far slower. |
 | `work_lock` | `ReentrantLock` | Serializes access to the reusable work buffers for thread-safe shared use. |
 
 Construct with `matrixfree_dielectric_sie_operator_3d`. For PMCHWT the weights are all `1` and the Gram term is skipped; for Müller they are the mu/eps weights and the Gram term is active.
