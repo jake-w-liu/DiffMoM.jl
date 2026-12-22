@@ -1,5 +1,27 @@
 using DiffMoM,Test,LinearAlgebra
 
+@testset "Version 1 records keep their line structure" begin
+    mktempdir() do directory
+        read_text(text,extension)=(path=joinpath(directory,"data"*extension);write(path,text);planar_read_touchstone(path))
+        header="# GHz S RI R 50\n"
+        # 201 samples of one port are also 67 complete two-port records.
+        one=header*join(("$(k/10) .5 $(k/1000)\n" for k in 1:201))
+        @test length(read_text(one,".s1p").frequencies)==201
+        @test_throws ArgumentError read_text(one,".s2p")
+        @test_throws ArgumentError read_text(header*join(("$k .1 0 .2 0 .3 0 .4 0\n" for k in 1:3)),".s1p")
+        @test_throws ArgumentError read_text(header*join(("$k .1 0 .2 0 .3 0 .4 0\n" for k in 1:19)),".s3p")
+        # Lines may be wrapped between pairs; a pair stays on one line.
+        expected=ComplexF64[.1+.2im .5+.6im;.3+.4im .7+.8im]
+        for text in ("1 .1 .2 .3 .4 .5 .6 .7 .8\n","1 .1 .2\n.3 .4 ! S21\n\n.5 .6 .7 .8\n","1\n.1 .2 .3 .4\n.5 .6 .7 .8\n")
+            data=read_text(header*text*replace(text,"1"=>"2";count=1)*"1 1 .1 2 .3\n",".s2p") # one noise record
+            @test data.frequencies==[1e9,2e9] && first(data.s)≈expected
+        end
+        @test_throws ArgumentError read_text(header*"1 .1 .2 .3\n.4 .5 .6 .7 .8\n",".s2p")
+        four=join((join((" .$i 0" for i in 1:4))*"\n" for _ in 1:4))
+        @test read_text(header*"1"*four*"2"*four,".s4p").s[2]≈[j/10 for i in 1:4,j in 1:4]
+    end
+end
+
 # Independent constitutive equations with physical Thevenin sources.
 function _legacy_reference_source(Z,refs)
     n=length(refs);roots=sqrt.(refs)

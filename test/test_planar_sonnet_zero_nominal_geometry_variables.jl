@@ -128,7 +128,8 @@ end
     @test_throws ArgumentError resolve("z_inact.son")
     # Archived native comparisons (manifest): parameter run is
     # bit-identical to the no-move literal and to the +-350 literal.
-    read_s2p(file)=planar_read_touchstone(joinpath(directory,file)).s
+    # The files hold one-port data in spite of their extension.
+    read_s2p(file)=planar_read_touchstone(joinpath(directory,file);nports=1).s
     sdiff(a,b)=maximum(x->maximum(abs,x),a .- b)
     @test read_s2p("z_w_native.s2p")==read_s2p("litA_native.s2p")
     @test read_s2p("z_w600_native.s2p")==read_s2p("l_delta_native.s2p")

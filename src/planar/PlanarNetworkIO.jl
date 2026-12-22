@@ -682,7 +682,9 @@ uses Sonnet's parallel capacitance. Wrapped `&` continuations are consumed
 before network data. These extensions require single-ended S data.
 `max_bytes` bounds owned numeric storage and conversion workspace. Numeric
 records are counted before parsing/appending; version 2 matrix records
-retain their permitted arbitrary physical line length."""
+retain their permitted arbitrary physical line length. A version 1 record
+starts on a new line and is wrapped between number pairs only; data of
+another port count than the filename or `nports` states is rejected."""
 function planar_read_touchstone(path::AbstractString;nports::Union{Nothing,Integer}=nothing,
         max_bytes::Integer=_default_max_dense_payload_bytes())
     isfile(path) || throw(ArgumentError("network file not found: $path"))
@@ -800,7 +802,16 @@ function planar_read_touchstone(path::AbstractString;nports::Union{Nothing,Integ
         target=state==:reference ? refs : state==:network ? payload : state==:noise ? noise : nothing
         target===nothing && throw(ArgumentError("unexpected numeric data before [Network Data]"))
         owned=_checked_payload_sum("Touchstone numeric input",length(payload),length(refs),length(noise),length(termination_values),length(options))
+        filled=length(target)
         _touchstone_append_numbers!(target,text,owned-length(target),max_bytes)
+        if version<2 && state==:network && n>0
+            # A version 1 record starts on a new line with its frequency, and
+            # lines keep number pairs together: only its first line has an odd
+            # count. Data of another port count breaks this rule.
+            record=1+2n^2;width=length(payload)-filled
+            isodd(width)==iszero(filled%record) && filled%record+width<=record || throw(ArgumentError(
+                "line $line_no does not fit the records of $n-port Touchstone data"))
+        end
     end
     end
     termination_continued && throw(ArgumentError("unfinished Sonnet termination continuation"))
