@@ -175,3 +175,15 @@ end
     @test_throws ArgumentError centers("%ABD20*%"*dot)
     @test_throws ArgumentError centers("%SRX2Y1I2J0*%G36*X0Y0D02*X1000000Y0D01*")
 end
+
+@testset "Gerber region with incremental coordinates" begin
+    # A 0.7 mm square in seven steps for each side, in two units and two forms.
+    steps=repeat([(1,0),(0,1),(-1,0),(0,-1)];inner=7)
+    for (units,format,scale) in (("MM","24",1000),("IN","25",10000)),origin in ((0,0),(3,-11))
+        corners=accumulate((p,s)->p.+s,steps;init=origin)
+        word(p)="X$(p[1]*scale)Y$(p[2]*scale)"
+        read_form(form,points)=_test_gerber_text("G36*"*word(origin)*"D02*"*join(word(p)*"D01*" for p in points)*"G37*M02*";
+            header="%FSL$(form)X$(format)Y$(format)*%%MO$(units)*%").objects[1].shape.segments
+        @test [s.stop for s in read_form("I",steps)]==[s.stop for s in read_form("A",corners)]
+    end
+end

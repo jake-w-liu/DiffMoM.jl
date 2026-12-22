@@ -157,6 +157,9 @@ function _gerber_coordinate(value,digits,zero,unit)
     isfinite(result) || throw(ArgumentError("nonfinite Gerber coordinate"))
     return result
 end
+# Nearest point of the decimal lattice of the file, with the rounding of
+# _gerber_coordinate. Sums of incremental steps close a contour only there.
+_gerber_lattice(value,digits,unit)=round(value/unit*10.0^digits[2])*10.0^(-digits[2])*unit
 function _gerber_arc(a,b,i,j,clockwise,single,resolution)
     # Legacy G74 specifies a zero-length arc when endpoints coincide;
     # G75 specifies a full circle. Its zero-length swept image is the
@@ -433,7 +436,7 @@ function read_gerber(path::AbstractString;layer::AbstractString=splitext(basenam
                 any(c->c.kind==:ab,contexts) || (legacy_started=true)
                 x=haskey(coordinates,'X') ? _gerber_coordinate(coordinates['X'],xdigits,zero,unit) : incremental ? 0. : a[1]
                 y=haskey(coordinates,'Y') ? _gerber_coordinate(coordinates['Y'],ydigits,zero,unit) : incremental ? 0. : a[2]
-                b=incremental ? (a[1]+x,a[2]+y) : (x,y)
+                b=incremental ? (_gerber_lattice(a[1]+x,xdigits,unit),_gerber_lattice(a[2]+y,ydigits,unit)) : (x,y)
                 if action==2
                     region && (finish_contour(position);regionstart=b)
                 elseif action==3
