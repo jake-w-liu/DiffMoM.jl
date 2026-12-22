@@ -228,7 +228,9 @@ cross kernels before alias folding. It stores no dense cross block.
 The exact diagonal and power-conjugate trace scaling precondition GMRES;
 bounded iterative refinement handles charge/current cancellation while
 retaining the unchanged complete voltage-residual gate and iteration cap.
-`planar_hybrid_current_maps` returns both physical representations.
+`planar_hybrid_current_maps` returns both physical representations. By
+default the mode counts follow the finer of the two geometries; a triangle
+smaller than the bulk cells raises them.
 Contact footprints should constrain the triangle mesh so sheet divergence
 resolves the galvanic footprint. Independent grounded/interlevel contact
 and finite-conductivity via resistance tests exercise actual solves.

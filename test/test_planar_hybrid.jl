@@ -141,3 +141,25 @@ end
     b=solve_planar_conformal(bare.conformal,1e9;method=:ufft,nx=4,ny=4,mx=19,my=23,memory=100,rtol=1e-10)
     @test a.y≈b.y rtol=1e-11
 end
+
+@testset "default modes resolve triangles finer than the bulk grid" begin
+    a=8e-3;f=1e9;bulk=CellGrid(a,a,8,8)
+    stack=PlanarStackup([PlanarLayer(4.,1.,.5e-3),PlanarLayer(1.,1.,2e-3)],TERM_GND,TERM_GND,a,a)
+    post=via_level(1,8,8);post.uni[6,4:5].=true
+    # Plate of 6 x 2 bulk cells, driven at the west wall and grounded by the
+    # post. Each bulk cell holds r x r pairs of triangles.
+    function plate(r)
+        n=6r;id(i,j)=i+1+(n+1)*j;h=a/8r
+        vertices=reduce(hcat,[[i*h,3e-3+j*h] for j in 0:2r for i in 0:n])
+        triangles=reduce(hcat,[t for j in 0:2r-1 for i in 0:n-1 for t in
+            ([id(i,j),id(i+1,j),id(i+1,j+1)],[id(i,j),id(i+1,j+1),id(i,j+1)])])
+        sheet=PlanarConformalProblem(stack,PlanarConformalMesh(vertices,triangles),
+            [PlanarConformalPort(1,:west,(3e-3,5e-3))])
+        PlanarHybridProblem(sheet,bulk;vias=[post])
+    end
+    inductance(p;kw...)=imag(inv(solve_planar_hybrid(p,f;kw...).y[1,1]))/(2pi*f)
+    fine=plate(3);converged=inductance(fine;mx=96,my=96)
+    @test .5e-9<converged<2e-9
+    @test inductance(fine)≈converged rtol=5e-3
+    @test inductance(plate(1))≈converged rtol=.05
+end

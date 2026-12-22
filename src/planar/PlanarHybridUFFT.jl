@@ -46,11 +46,12 @@ end
 
 """Build an exact mixed triangle/via/volume FFT operator. Triangular
 vertices must lie on the bulk grid's declared physical lattice. High
-`mx,my` modes retain their analytic transforms before alias folding.
+`mx,my` modes retain their analytic transforms before alias folding; the
+defaults are those of [`assemble_planar_hybrid_z`](@ref).
 Owned numerical array payloads and construction work are reserved across
 both geometry operators and the cross kernels before allocation."""
 function planar_hybrid_ufft_operator(prob::PlanarHybridProblem,freq::Number;
-        mx::Integer=2prob.bulk.grid.nx,my::Integer=2prob.bulk.grid.ny,
+        mx::Integer=_planar_hybrid_modes(prob)[1],my::Integer=_planar_hybrid_modes(prob)[2],
         surface_zs=0.,via_sigma=Inf,volume_sigma=Inf,block::Integer=512,
         max_bytes::Integer=_default_max_dense_payload_bytes())
     mx>=1 && my>=1 && block>=1 || throw(ArgumentError("hybrid FFT mode counts and block must be positive"))
