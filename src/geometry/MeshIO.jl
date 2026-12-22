@@ -323,6 +323,9 @@ small positive value (e.g.
 noise between shared vertices. A positive tolerance merges vertices whose
 Euclidean distance is no greater than `merge_tol`.
 
+An ASCII file must end with `endsolid`, so that a file that was cut off between
+two facets is not taken for a complete surface.
+
 Returns a `TriMesh`.
 
 Vertex, triangle, raw output-payload, input-file, and ASCII line limits are
@@ -460,11 +463,17 @@ function _read_stl_ascii(io::IO, path::AbstractString; merge_tol::Float64=0.0,
     ntri = 0
     inside_facet = false
     facet_vertex_count = 0
+    solid_ended = false
 
     for line in eachline(io)
         s = strip(line)
         first, last, position = _ascii_field_bounds(s, firstindex(s))
         keyword = iszero(first) ? nothing : SubString(s, first, last)
+        if keyword == "solid" || keyword == "facet"
+            solid_ended = false
+        elseif keyword == "endsolid"
+            solid_ended = true
+        end
         if keyword == "facet"
             qualifier, _ = _required_ascii_field(
                 s, position, "STL facet declaration", path)
@@ -517,6 +526,9 @@ function _read_stl_ascii(io::IO, path::AbstractString; merge_tol::Float64=0.0,
     !inside_facet ||
         error("STL ASCII has an unterminated facet $(ntri + 1) in $path.")
     ntri > 0 || error("STL ASCII file has 0 facets: $path")
+    solid_ended ||
+        error("STL ASCII file has no endsolid after facet $ntri and may be " *
+              "cut off: $path")
 
     # Copy out of the geometrically grown vector so the returned mesh does not
     # retain unused capacity from ASCII parsing.

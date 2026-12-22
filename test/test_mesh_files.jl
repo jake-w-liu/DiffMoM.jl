@@ -44,6 +44,26 @@ obj_vertices(xyz) = join("v $(join(point, ' '))\n" for point in eachcol(xyz))
     @test sum(triangle_area(repaired, t) for t in 1:ntriangles(repaired)) ≈ 1
 end
 
+@testset "A text STL file that was cut off is an error" begin
+    facet(a, b, c) = "facet normal 0 0 1\nouter loop\nvertex $a\nvertex $b\nvertex $c\nendloop\nendfacet\n"
+    first_solid = "solid a\n" * facet("0 0 0", "1 0 0", "1 1 0")
+    text = first_solid * facet("0 0 0", "1 1 0", "0 1 0") * "endsolid a\n"
+    @test ntriangles(read_text(read_stl_mesh, "whole.stl", text)) == 2
+    for stop in 1:length(text)-1
+        part = text[1:stop]
+        any(startswith("endsolid"), split(part, '\n')) && continue
+        @test_throws ErrorException read_text(read_stl_mesh, "part.stl", part)
+    end
+    @test_throws "may be cut off" read_text(read_stl_mesh, "part.stl", first_solid)
+
+    second_solid = "solid b\n" * facet("1 0 0", "2 0 0", "1 1 0")
+    both = read_text(read_stl_mesh, "two.stl", text * second_solid * "endsolid b\n")
+    @test ntriangles(both) == 3
+    for part in (text * "solid b\n", text * second_solid)
+        @test_throws "may be cut off" read_text(read_stl_mesh, "part.stl", part)
+    end
+end
+
 @testset "A byte-order mark does not hide the first record" begin
     # The last vertex is not used, so a lost first vertex would shift all faces.
     obj = "v 0 0 0\nv 1 0 0\nv 1 1 0\nv 0 1 0\nv 5 5 5\nf 1 2 3\nf 1 3 4\n"

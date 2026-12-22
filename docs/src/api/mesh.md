@@ -676,7 +676,8 @@ STL stores three vertices per facet with no shared-vertex topology, so duplicate
 
 Positive merge tolerances are evaluated relative to the imported geometry,
 so translating a mesh does not make the spatial index overflow. Each ASCII
-facet must contain exactly three vertex records.
+facet must contain exactly three vertex records. An ASCII file must end with
+`endsolid`; a file that was cut off between two facets is an error.
 
 Binary STL input is streamed one 50-byte facet record at a time, and all binary integers and Float32 fields are decoded as little-endian as required by the format.
 
