@@ -303,7 +303,7 @@ of the O(N^2) dense interaction matrix and produces an identical matvec.
 **Example:**
 
 ```julia
-A_op = dda_operator_3d(grid, k, fill(2.5 + 0.1im, grid.nvoxels))
+A_op = dda_operator_3d(grid, k, fill(2.5 - 0.1im, grid.nvoxels))
 y = zeros(ComplexF64, size(A_op, 1))
 mul!(y, A_op, x)
 ```
@@ -888,7 +888,7 @@ replacing the dense all-pairs sum by the zero-padded block-Toeplitz convolution.
 **Example:**
 
 ```julia
-A_fft = fft_dda_operator_3d(grid, k, fill(2.2 + 0.03im, grid.nvoxels))
+A_fft = fft_dda_operator_3d(grid, k, fill(2.2 - 0.03im, grid.nvoxels))
 y = zeros(ComplexF64, size(A_fft, 1))
 mul!(y, A_fft, x)   # matches dda_operator_3d matvec to machine precision
 ```
