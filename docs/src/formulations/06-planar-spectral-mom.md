@@ -286,12 +286,13 @@ sweep cost is the small set of adaptively placed full solves, not the
 dense evaluation grid. It returns a `PlanarSweep` with the analysis
 frequencies plus dense frequency/S samples.
 
-`planar_box_resonances(stack, grid, fspan; mx=..., my=...) ` scans the
-modal cascade for box resonances without solving a system: for every
-existing TE/TM mode it tracks the parallel impedance `Zdn + Zup` at each
-interface and reports a `PlanarResonance` (mode indices, polarization,
-interface, frequency, `|Zdn + Zup|` minimum) wherever the pole condition
-`Zdn + Zup -> 0` is bracketed over the span. Results agree with the
+`planar_box_resonances(stack, fmin, fmax; walls=..., mmax=..., nmax=...)`
+finds the natural resonances of the box without solving a system. For every
+existing TE/TM mode up to `(mmax, nmax)` it carries the boundary condition
+of the bottom cover through the layers and looks for the frequencies between
+`fmin` and `fmax` at which the condition of the top cover is met as well.
+Each `PlanarResonance` holds the frequency `freq`, the mode numbers `m`, `n`
+and the polarization `pol`. Results agree with the
 analytic cavity eigenfrequencies on empty boxes and locate the resonances
 a frequency sweep must resolve or step over.
 

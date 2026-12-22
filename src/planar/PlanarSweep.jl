@@ -449,15 +449,16 @@ end
 
 Scan the shielded stackup for natural resonances in `[fmin, fmax]`: for
 every existing transverse mode `(m, n, pol)` with `m <= mmax`,
-`n <= nmax`, find frequencies where the parallel modal impedance
-the bottom and top boundary conditions agree. Candidates are refined by
+`n <= nmax`, find the frequencies at which one modal field satisfies both
+the bottom and the top boundary condition. Candidates are refined by
 bracketed bisection/golden-section on a bounded characteristic residual.
 Lossless PEC, PMC and reactive covers have real resonances; lossy/open
 stacks only report a real-frequency candidate when its residual meets
 `rtol`. Complex resonance frequencies are not extracted by this scan.
 
 Keywords: `walls=WALL_PEC`, `mmax=8`, `nmax=8`, `nsamp=1024` scan points,
-`rtol=1e-9` residual acceptance relative to the modal scale.
+`rtol=1e-9` residual acceptance relative to the modal scale. The result
+does not depend on the interface `iface`, which is only checked.
 """
 function planar_box_resonances(stack::PlanarStackup{T},
         fmin::Real, fmax::Real; walls::SidewallKind=WALL_PEC,
