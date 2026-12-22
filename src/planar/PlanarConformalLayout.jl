@@ -81,14 +81,16 @@ end
 # of a circle, where two rotated strips abut, or in a port given in another unit. The
 # exact arrangement would turn such a difference into a real gap or a real sliver of
 # metal, which opens or shorts a circuit. Give coordinates of one level within the precision
-# of the layout one common value, and make every vertex that lies on an edge a vertex of it.
-function _planar_conformal_snap(polygons,holes,constraints,box)
+# of the layout one common value, and make every vertex that lies on an edge a vertex of it. The
+# points where edges cross are such vertices too.
+function _planar_conformal_snap(polygons,holes,constraints,box,crossings)
     shapes=PlanarPolygon[polygons;holes]
     segments=[(Int(level),Float64.(Tuple(a)),Float64.(Tuple(b))) for (level,(a,b)) in constraints]
     points=[(p.level,(Float64(v[1]),Float64(v[2]))) for p in shapes for v in p.vertices];nown=length(points)
     for (level,a,b) in segments
         push!(points,(level,a),(level,b))
     end
+    append!(points,crossings)
     tolerance=64eps(Float64)*maximum(((_,p),)->max(abs(p[1]),abs(p[2])),points)
     # Adding zero turns -0.0, which a dictionary tells apart, into 0.0.
     coordinate((level,p),axis)=(level,p[axis]+0.)
@@ -134,7 +136,7 @@ function _planar_conformal_snap(polygons,holes,constraints,box)
             a==b && continue
             push!(vertices,_P2(a...));append!(vertices,(_P2(c...) for c in between(p.level,a,b)))
         end
-        PlanarPolygon(p.name,p.level,p.metal,p.net,vertices,p.bbox)
+        PlanarPolygon(p.name,p.level,p.metal,p.net,vertices,isempty(vertices) ? p.bbox : _p2_bbox(vertices))
     end
     pieces=Tuple{Int,NTuple{2,NTuple{2,Float64}}}[]
     for (level,a,b) in segments
@@ -144,13 +146,29 @@ function _planar_conformal_snap(polygons,holes,constraints,box)
     snapped[1:length(polygons)],snapped[length(polygons)+1:end],pieces
 end
 
+# The points where two edges of one level cross.
+function _planar_conformal_crossings(edges)
+    crossings=Tuple{Int,NTuple{2,Float64}}[]
+    order=sort(edges;by=((_,a,b),)->min(a[1],b[1]))
+    for i in eachindex(order)
+        level,a,b=order[i]
+        for j in i+1:length(order)
+            other,c,d=order[j];min(c[1],d[1])<max(a[1],b[1]) || break
+            other==level && min(a[2],b[2])<=max(c[2],d[2]) && min(c[2],d[2])<=max(a[2],b[2]) || continue
+            point=_planar_conformal_cross_point(a,b,c,d)
+            point===nothing || push!(crossings,(level,point))
+        end
+    end
+    unique!(crossings)
+end
+
 """Triangulate the exact union of physical sheet polygons, preserving
 overlap boundaries and material seams. `holes` subtracts explicitly named
 void polygons. `constraints` is a vector of `(interface,((ax,ay),(bx,by)))`
 segments, such as diagonal source cuts or galvanic contact boundaries.
-Vertical slab decomposition uses actual vertex and segment-intersection
-coordinates; its trapezoids become conforming genuine triangles. There is
-no rasterization or staircase geometry. Coordinates that agree within the
+A constrained Delaunay triangulation connects the actual vertices and
+segment intersections of each interface. There is no rasterization or
+staircase geometry. Coordinates that agree within the
 precision of the layout, `64eps` of its largest coordinate, count as equal,
 and a vertex this close to an edge lies on it. Independent edge/interior sizing
 then refines the shared mesh. Different materials overlapping on one
@@ -176,105 +194,53 @@ function planar_conformal_mesh(polygons::AbstractVector{PlanarPolygon};
         throw(ArgumentError("conformal clip box must fit positive finite Float64 extents"))
     all(isfinite,(x for (_,(a,b)) in constraints for x in (a...,b...))) ||
         throw(ArgumentError("conformal constraint must be finite, nonzero and on a sheet interface"))
-    edge_count()=sum(length(p.vertices) for p in polygons)+sum((length(p.vertices) for p in holes);init=0)+length(constraints)+
-        (box===nothing ? 0 : 4length(levels))
-    ne=edge_count()
-    _planar_conformal_arrangement_budget(ne,2ne,0,0,0,max_bytes)
-    polygons,holes,constraints=_planar_conformal_snap(polygons,holes,constraints,box)
-    ne=edge_count()
-    _planar_conformal_arrangement_budget(ne,2ne,0,0,0,max_bytes)
-    edges=Tuple{Int,NTuple{2,Float64},NTuple{2,Float64}}[]
-    for p in Iterators.flatten((polygons,holes)),i in eachindex(p.vertices)
-        a,b=p.vertices[i],p.vertices[mod1(i+1,length(p.vertices))]
-        push!(edges,(p.level,Tuple(a),Tuple(b)))
-    end
-    for (level,(a,b)) in constraints
-        level in levels && all(isfinite,(a...,b...)) && a!=b || throw(ArgumentError("conformal constraint must be finite, nonzero and on a sheet interface"))
-        push!(edges,(Int(level),(Float64(a[1]),Float64(a[2])),(Float64(b[1]),Float64(b[2]))))
-    end
+    sides=Tuple[constraints...]
     if box!==nothing
-        a,b=box;corners=((0.,0.),(a,0.),(a,b),(0.,b))
-        for level in levels,i in 1:4
-            push!(edges,(level,corners[i],corners[mod1(i+1,4)]))
-        end
+        corners=((0.,0.),(box[1],0.),box,(0.,box[2]))
+        append!(sides,((level,(corners[i],corners[mod1(i+1,4)])) for level in levels for i in 1:4))
     end
-    vertices=NTuple{2,Float64}[];faces=NTuple{3,Int}[];interfaces=Int[]
-    canonical=Dict{NTuple{2,Float64},Int}()
+    # Edges that cross get a common vertex, and are then snapped to it.
+    crossings=Tuple{Int,NTuple{2,Float64}}[];shapes,voids=polygons,holes
+    edges=Tuple{Int,NTuple{2,Float64},NTuple{2,Float64}}[];ne=0
+    while true
+        ne=sum(p->length(p.vertices),Iterators.flatten((shapes,voids)))+length(sides)+length(crossings)
+        _planar_conformal_arrangement_budget(ne,2ne,0,0,0,max_bytes)
+        shapes,voids,pieces=_planar_conformal_snap(polygons,holes,sides,box,crossings)
+        empty!(edges)
+        for p in Iterators.flatten((shapes,voids)),i in eachindex(p.vertices)
+            push!(edges,(p.level,minmax(Tuple(p.vertices[i]),Tuple(p.vertices[mod1(i+1,length(p.vertices))]))...))
+        end
+        for (level,(a,b)) in pieces
+            level in levels && a!=b || throw(ArgumentError("conformal constraint must be finite, nonzero and on a sheet interface"))
+            push!(edges,(level,minmax(a,b)...))
+        end
+        found=setdiff(_planar_conformal_crossings(unique!(edges)),crossings)
+        isempty(found) && break
+        append!(crossings,found)
+    end
+    covers(p,point)=p.bbox[1]<=point[1]<=p.bbox[3] && p.bbox[2]<=point[2]<=p.bbox[4] && _p2_point_in_poly(point,p.vertices,0.)
+    parts=_PlanarTriangulation[];interfaces=Int[]
     for level in levels
-        ledges=[(a,b) for (l,a,b) in edges if l==level]
-        cuts=sort!(unique([p[1] for edge in ledges for p in edge]));intersections=Dict{Tuple{Int,Float64},Float64}()
-        for i in eachindex(ledges),j in i+1:length(ledges)
-            point=_planar_conformal_cross_point(ledges[i]...,ledges[j]...);point===nothing && continue
-            x,y=point
-            _planar_conformal_arrangement_budget(ne,length(cuts)+2length(intersections)+5,0,length(vertices),length(faces),max_bytes)
-            push!(cuts,x);intersections[(i,x)]=y;intersections[(j,x)]=y
+        number=Dict{NTuple{2,Float64},Int}();points=NTuple{2,Float64}[]
+        ends=[map(p->get!(()->length(push!(points,p)),number,p),(a,b)) for (l,a,b) in edges if l==level]
+        isempty(points) && continue
+        _planar_conformal_arrangement_budget(ne,2ne,0,length(points)+4,2length(points)+2,max_bytes)
+        m=_planar_triangulate(points,ends)
+        metal=map(m.faces) do (a,b,c)
+            x,y=(m.vertices[a].+m.vertices[b].+m.vertices[c])./3;point=_P2(x,y)
+            box===nothing || (0<x<box[1] && 0<y<box[2]) || return false
+            any(p.level==level && covers(p,point) for p in voids) && return false
+            filled=[p.metal for p in shapes if p.level==level && covers(p,point)]
+            allequal(filled) || throw(ArgumentError("different conformal sheet materials overlap on interface $level"))
+            return !isempty(filled)
         end
-        edge_y(e,x)=get(intersections,(e,x)) do
-            _planar_conformal_line_y(ledges[e]...,x)
-        end
-        sort!(unique!(cuts));traps=Tuple{Int,NTuple{2,Float64},NTuple{2,Float64},NTuple{2,Float64},NTuple{2,Float64}}[]
-        box===nothing || filter!(x->0<=x<=box[1],cuts)
-        seam=[Float64[] for _ in cuts]
-        for (a,b) in ledges
-            if a[1]==b[1]
-                box!==nothing && !(0<=a[1]<=box[1]) && continue
-                index=searchsortedfirst(cuts,a[1]);append!(seam[index],(a[2],b[2]))
-            end
-        end
-        for slab in 1:length(cuts)-1
-            xl,xr=cuts[slab],cuts[slab+1];mid=xl+(xr-xl)/2
-            xl<mid<xr || throw(ArgumentError("polygon intersection spacing is below Float64 mesh resolution"))
-            active=[e for (e,(a,b)) in enumerate(ledges) if min(a[1],b[1])<mid<max(a[1],b[1])]
-            sort!(active;by=e->edge_y(e,mid))
-            for i in 1:length(active)-1
-                low,high=active[i],active[i+1];yl=edge_y(low,mid);yu=edge_y(high,mid)
-                yl<yu || continue
-                box!==nothing && !(0<=yl<yu<=box[2]) && continue
-                point=_P2(mid,yl+(yu-yl)/2)
-                any(p.level==level && _p2_point_in_poly(point,p.vertices,0.) for p in holes) && continue
-                filled=[p.metal for p in polygons if p.level==level && _p2_point_in_poly(point,p.vertices,0.)]
-                isempty(filled) && continue
-                all(==(first(filled)),filled) || throw(ArgumentError("different conformal sheet materials overlap on interface $level"))
-                bl=(xl,edge_y(low,xl));br=(xr,edge_y(low,xr))
-                tl=(xl,edge_y(high,xl));tr=(xr,edge_y(high,xr))
-                _planar_conformal_arrangement_budget(ne,length(cuts)+2length(intersections),length(traps)+1,length(vertices),length(faces),max_bytes)
-                push!(traps,(slab,bl,br,tr,tl));append!(seam[slab],(bl[2],tl[2]));append!(seam[slab+1],(br[2],tr[2]))
-            end
-        end
-        foreach(x->sort!(unique!(x)),seam)
-        for (slab,bl,br,tr,tl) in traps
-            boundary=NTuple{2,Float64}[bl,br]
-            append!(boundary,[(br[1],y) for y in seam[slab+1] if br[2]<y<tr[2]])
-            push!(boundary,tr,tl)
-            append!(boundary,[(bl[1],y) for y in reverse(seam[slab]) if bl[2]<y<tl[2]])
-            cleaned=NTuple{2,Float64}[]
-            for point in boundary
-                (isempty(cleaned)||last(cleaned)!=point) && push!(cleaned,point)
-            end
-            first(cleaned)==last(cleaned) && pop!(cleaned)
-            center=((bl[1]+br[1])/2,(bl[2]+br[2]+tr[2]+tl[2])/4)
-            _planar_conformal_arrangement_budget(ne,length(cuts)+2length(intersections),length(traps),length(vertices)+length(cleaned)+1,length(faces)+length(cleaned),max_bytes)
-            length(faces)+length(cleaned)<=max_triangles || throw(ArgumentError("polygon arrangement exceeds max_triangles=$max_triangles"))
-            ids=Int[]
-            for point in (center,cleaned...)
-                id=get(canonical,point,0)
-                if id==0
-                    push!(vertices,point);id=length(vertices);canonical[point]=id
-                end
-                push!(ids,id)
-            end
-            for j in 1:length(cleaned)
-                push!(faces,(ids[1],ids[j+1],ids[mod1(j+1,length(cleaned))+1]));push!(interfaces,level)
-            end
-        end
+        any(metal) && (push!(parts,_planar_part(m,metal));push!(interfaces,level))
     end
-    if isempty(faces)
+    if isempty(parts)
         allow_empty || throw(ArgumentError("conformal layout has no metal after subtracting voids"))
         return PlanarConformalMesh(zeros(Float64,2,0),zeros(Int,3,0),Int[],Float64[])
     end
-    coords=hcat((collect(p) for p in vertices)...);triangles=hcat((collect(t) for t in faces)...)
-    mesh=PlanarConformalMesh(coords,triangles;interfaces,max_bytes)
-    planar_refine_conformal(mesh;edge_size,interior_size,edge_band,max_triangles,max_bytes)
+    _planar_refined_mesh(parts,interfaces;edge_size,interior_size,edge_band,max_triangles,max_bytes)
 end
 
 """Exact polygon layout on genuine triangles, optionally coupled to

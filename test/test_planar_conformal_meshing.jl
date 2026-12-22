@@ -1,4 +1,4 @@
-using DiffMoM,Test,Random
+using DiffMoM,Test,Random,LinearAlgebra
 
 function exact_orientation(a,b,c)
     q(x)=Rational{BigInt}(x)
@@ -25,49 +25,78 @@ end
     @test collinear>500
 end
 
-# The refinement by its definition: bisect the edge that is longest relative
-# to its target size and measure every triangle again after each bisection.
-function bisect_by_definition(mesh,edge_size,interior_size,edge_band)
-    vertices=[Tuple(v) for v in eachcol(mesh.vertices)];faces=[Tuple(t) for t in eachcol(mesh.triangles)]
-    sides(f)=((f[1],f[2]),(f[2],f[3]),(f[3],f[1]))
-    function distance(p,a,b)
-        along=b.-a;s=clamp(sum((p.-a).*along)/sum(along.*along),0,1)
-        hypot((p.-a.-s.*along)...)
+function sheet(points;level=1)
+    vertices,bounds=planar_normalize_polygon(points);PlanarPolygon("sheet",level,"pec","",vertices,bounds)
+end
+corner(mesh,i)=mesh.vertices[:,i]
+sides(t)=((t[1],t[2],t[3]),(t[2],t[3],t[1]),(t[3],t[1],t[2]))   # with the opposite vertex
+angle(mesh,o,a,b)=(u=corner(mesh,a)-corner(mesh,o);w=corner(mesh,b)-corner(mesh,o);atand(abs(u[1]*w[2]-u[2]*w[1]),dot(u,w)))
+angles(mesh)=[minimum(angle(mesh,o,a,b) for (a,b,o) in sides(t)) for t in eachcol(mesh.triangles)]
+distance(p,a,b)=(s=clamp(dot(p-a,b-a)/sum(abs2,b-a),0,1);norm(p-a-s*(b-a)))
+function opposite_vertices(mesh)
+    found=Dict{NTuple{2,Int},Vector{Int}}()
+    for t in eachcol(mesh.triangles),(a,b,o) in sides(t)
+        push!(get!(found,minmax(a,b),Int[]),o)
     end
-    while true
-        uses=Dict{NTuple{2,Int},Int}()
-        for f in faces,s in sides(f)
-            uses[minmax(s...)]=get(uses,minmax(s...),0)+1
-        end
-        rim=[(vertices[a],vertices[b]) for ((a,b),n) in uses if n==1]
-        longest=1+1e-12;selected=(0,0)
-        for f in faces
-            center=(vertices[f[1]].+vertices[f[2]].+vertices[f[3]])./3
-            near=any(uses[minmax(s...)]==1 for s in sides(f)) || minimum(distance(center,a,b) for (a,b) in rim)<=edge_band
-            for (a,b) in sides(f)
-                ratio=hypot((vertices[a].-vertices[b])...)/(near ? edge_size : interior_size)
-                ratio>longest && ((longest,selected)=(ratio,minmax(a,b)))
-            end
-        end
-        selected==(0,0) && break
-        a,b=selected;push!(vertices,(vertices[a].+vertices[b])./2);middle=length(vertices)
-        for t in findall(f->a in f && b in f,faces)
-            j=findfirst(s->minmax(s...)==selected,sides(faces[t]));first,last,opposite=faces[t][j],faces[t][mod1(j+1,3)],faces[t][mod1(j+2,3)]
-            faces[t]=(first,middle,opposite);push!(faces,(middle,last,opposite))
-        end
+    found
+end
+# Longest side of each triangle relative to its target: the edge size at the
+# rim and within the band around it, the interior size elsewhere.
+function relative_sizes(mesh,edge_size,interior_size,edge_band)
+    opposite=opposite_vertices(mesh);rim=[corner.(Ref(mesh),e) for (e,o) in opposite if length(o)==1]
+    map(eachcol(mesh.triangles)) do t
+        center=sum(corner(mesh,i) for i in t)/3
+        near=any(length(opposite[minmax(a,b)])==1 for (a,b,_) in sides(t)) || minimum(distance(center,e...) for e in rim)<=edge_band
+        maximum(norm(corner(mesh,a)-corner(mesh,b)) for (a,b,_) in sides(t))/(near ? edge_size : interior_size)
     end
-    PlanarConformalMesh(reduce(hcat,collect.(vertices)),reduce(hcat,collect.(faces)))
 end
 
-@testset "bisection by measured changes gives the mesh of the definition" begin
-    # A pentagon with a hole-free fan of triangles, and a finer size at its rim.
+@testset "triangles of a strip are compact in every direction" begin
+    counts=map((0.,17.2,45.,107.2,163.)) do degrees
+        along,across=[cosd(degrees),sind(degrees)],[-sind(degrees),cosd(degrees)]
+        at(s,q)=Tuple([2.,2.]+s*along+q*across)
+        strip=sheet([at(-1.2,-.15),at(1.2,-.15),at(1.2,.15),at(-1.2,.15)])
+        mesh=planar_conformal_mesh([strip];constraints=[(1,(at(.2,-.15),at(.2,.15)))],edge_size=.15,interior_size=.15)
+        @test sum(mesh.areas)≈.72 rtol=1e-12
+        @test maximum(relative_sizes(mesh,.15,.15,.3))<=1+1e-12
+        @test minimum(angles(mesh))>25
+        length(mesh.areas)
+    end
+    @test maximum(counts)<1.1minimum(counts)
+end
+
+@testset "a line keeps compact triangles next to other metal" begin
+    line=sheet([(0.,1.85),(4.,1.85),(4.,2.15),(0.,2.15)]);pad=sheet([(1+.4cos(t),3.2+.4sin(t)) for t in 2pi*(0:63)/64])
+    on_line(mesh)=[corner(mesh,t[1])[2]<2.2 for t in eachcol(mesh.triangles)]
+    alone=planar_conformal_mesh([line];edge_size=.15,interior_size=.15)
+    both=planar_conformal_mesh([line,pad];edge_size=.15,interior_size=.15)
+    @test sum(both.areas[on_line(both)])≈1.2 rtol=1e-12
+    @test count(on_line(both))<1.05length(alone.areas)
+    @test minimum(angles(both)[on_line(both)])>25
+    # The size changes at the edge of the band. The refinement has to end there.
+    graded=planar_conformal_mesh([line,pad];edge_size=.12,interior_size=.3,max_triangles=4000)
+    @test maximum(relative_sizes(graded,.12,.3,.24))<=1+1e-12
+end
+
+@testset "refinement divides the edges of a mesh and keeps them" begin
+    # A pentagon as a fan of triangles.
     corners=[(cos(t),sin(t)).*(1+.3sin(3t)) for t in 2pi*(0:4)/5 .+.2]
     mesh=PlanarConformalMesh(hcat([.1,.05],collect.(corners)...),hcat(([1,j+1,mod1(j+1,5)+1] for j in 1:5)...))
     for (edge_size,interior_size,edge_band) in ((.35,.35,.1),(.12,.5,.05),(.2,.45,0.))
         refined=planar_refine_conformal(mesh;edge_size,interior_size,edge_band)
-        expected=bisect_by_definition(mesh,edge_size,interior_size,edge_band)
-        @test length(refined.areas)>40
-        @test refined.vertices==expected.vertices
-        @test refined.triangles==expected.triangles
+        @test sum(refined.areas)≈sum(mesh.areas) rtol=1e-12
+        @test maximum(relative_sizes(refined,edge_size,interior_size,edge_band))<=1+1e-12
+        given=collect(keys(opposite_vertices(mesh)));kept=zeros(length(given));largest=0.
+        for (e,o) in opposite_vertices(refined)
+            k=findfirst(g->all(distance(corner(refined,i),corner.(Ref(mesh),g)...)<1e-12 for i in e),given)
+            if k===nothing
+                largest=max(largest,sum(angle(refined,v,e...) for v in o))
+            else
+                kept[k]+=norm(corner(refined,e[1])-corner(refined,e[2]))
+            end
+        end
+        @test kept≈[norm(corner(mesh,a)-corner(mesh,b)) for (a,b) in given] rtol=1e-12
+        # Up to 180 degrees the other diagonal has no larger smallest angle.
+        @test largest<=180+1e-6
     end
 end

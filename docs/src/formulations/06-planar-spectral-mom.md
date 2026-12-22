@@ -167,7 +167,10 @@ using analytic simplex exponential moments, including repeated and zero
 phase limits. It uses no Green or surface quadrature.
 
 `planar_conformal_mesh(polygon; edge_size, interior_size)` triangulates a
-simple concave or convex polygon, then bisects shared edges conformingly.
+simple concave or convex polygon, then bisects sides that are longer than
+their size. After each bisection the vertices around it are connected again
+such that the smallest angle gets as large as possible, so that a sloped
+strip gets the same compact triangles as one along an axis.
 Sloped physical boundaries remain straight polygon segments. Boundary
 triangles and a configurable `edge_band` use the smaller edge size. A
 provided constrained triangle mesh can represent holes or multiple sheet
@@ -242,8 +245,10 @@ acceptance work.
 
 `build_planar_conformal_layout` preserves the exact union of normalized
 polygons, explicit void holes, material seams and interior source constraints.
-Its vertical slab partition uses actual vertices and line intersections;
-the resulting genuine triangles retain sloped boundaries. Rectangular bulk
+Its constrained Delaunay triangulation uses the actual vertices and line
+intersections of each interface, and the resulting triangles retain sloped
+boundaries. Metal elsewhere on the interface does not cut the triangles of
+a conductor. Rectangular bulk
 contact footprints add physical constraints before refinement. Generated
 contact coordinates preserve a unique polygon or source coordinate within
 one neighboring Float64 value of the lattice calculation. Distinct physical

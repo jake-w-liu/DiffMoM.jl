@@ -304,12 +304,10 @@ translated native EM or continuum-convergence acceptance is inferred.
 
 ### Bounded conformal modal assembly and refinement
 
-Conformal mesh refinement avoids captured boundary-loop coordinates. In
-matched warmed public fine-ground imports, Julia allocations fell from
-16.34/16.40 GB to 2.069 GB on Julia 1.13.1/1.12.7, at least 87.3 percent,
-with identical vertex, triangle, interface and area bytes. Eighteen
-adaptive/uniform/interface/band/interior/budget controls matched exactly
-on each version. This is Julia allocation telemetry for these calls;
+Conformal mesh refinement measures only the triangles that a bisection
+changes. The fine-ground import in `test_planar_sonnet_endpoints.jl` gives
+two sheets with 912 triangles in 0.3 seconds and allocates 0.4 GB. This is
+Julia allocation telemetry for this call;
 per-call opaque memory and global optimization remain unverified. A
 first process-level acceptance now exists separately: the fresh-process
 probe `test/peak_rss_probe.jl` drives a dense native solve, the

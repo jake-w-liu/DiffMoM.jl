@@ -227,11 +227,11 @@ end
     measured=@timed fine_ground_import(p)
     @test measured.bytes<3*1024^3
     mesh=measured.value.layout.problem.conformal.mesh
-    # Original pre-fix geometry, matching both qualified Julia versions.
-    @test bytes2hex(sha256(reinterpret(UInt8,vec(mesh.interfaces))))=="67a6faed14c52a018ad93c07d9144a3d3ec71fca19ec622fb5f2b8a9472d60c3"
-    @test bytes2hex(sha256(reinterpret(UInt8,vec(mesh.triangles))))=="02710c660861b79909d2737f7f831ba07ba84e1336f0f9d3255bff34736b1b7d"
-    @test bytes2hex(sha256(reinterpret(UInt8,vec(mesh.vertices))))=="3e5cc164495404b4196ffdeb4f15e64ac0e7e865cebc377669792d2b4d166e3e"
-    @test bytes2hex(sha256(reinterpret(UInt8,vec(mesh.areas))))=="70685987547787d6e1dd2b2c84c134c429ecbc28d282fb4ffb8f88e53c531fbf"
+    @test sort(unique(mesh.interfaces))==[1,2]
+    # Two half-cell sheets of 0.06 mm^2, and no triangle larger than asked for.
+    @test all(sum(mesh.areas[mesh.interfaces.==level])≈6e-8 for level in (1,2))
+    side(t,j)=norm(mesh.vertices[:,mesh.triangles[j,t]]-mesh.vertices[:,mesh.triangles[mod1(j+1,3),t]])
+    @test maximum(side(t,j) for t in eachindex(mesh.areas) for j in 1:3)<=50e-6*(1+1e-12)
     @test all(q.vertices==v for (q,v) in zip(p.polygons,before))
 end
 
