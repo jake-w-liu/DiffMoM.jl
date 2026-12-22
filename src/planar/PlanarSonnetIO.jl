@@ -684,16 +684,13 @@ function _sonnet_cup_terminal(p::SonnetProject,ps,poly,mask,padmask,level,gr,var
     termwr=filter(r->uppercase(r.tokens[1])=="TERMW",ps.records)
     length(termwr)<=1 || throw(ArgumentError("native CUP port carries more than one TERMW record"))
     termw=isempty(termwr) ? "FEED" : join(only(termwr).tokens[2:end]," ")
-    # CUP electrical rows share the standard grammar plus a terminal-position
-    # field: <num> <z0> <r> <x> <l> <xp> <position> [<type> <len>], so the
-    # position is field 7, not the row tail (ref-plane fields may follow).
+    # Fields 6 and 7 of the row are the x and y of the port, as for every
+    # native port; reference-plane fields may follow.
     length(ps.values)>=7 || throw(ArgumentError("incomplete native CUP port row"))
-    position=parse(Float64,ps.values[7])
-    isfinite(position) && 0<=position<=1 ||
-        throw(ArgumentError("native CUP port position is invalid"))
-    transverse=lo+position*(hi-lo)
+    transverse=parse(Float64,ps.values[xaxis ? 7 : 6])*p.length_scale
+    isfinite(transverse) || throw(ArgumentError("native CUP port position is invalid"))
     first_cell,last_cell=_sonnet_termw_cells(p,first(ps.records),termw,lo,hi,
-        transverse,xaxis ? gr.dy : gr.dx,variables,freq)
+        clamp(transverse,lo,hi),xaxis ? gr.dy : gr.dx,variables,freq)
     span=first_cell:last_cell
     axis_count=xaxis ? gr.nx : gr.ny
     metal(shift)=1<=edge+shift<=axis_count &&

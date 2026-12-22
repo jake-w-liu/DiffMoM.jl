@@ -998,6 +998,61 @@ end
     end
 end
 
+@testset "the row of a co-calibrated port holds its coordinates" begin
+    # Installed examples such as corporate_feed_array.son write the x and y of
+    # the port in the length unit of the file. The terminal here is one cell
+    # wide, so its cell must follow the coordinate, whatever the unit and axis.
+    function pad(directory,unit,scale;swap=false)
+        xy(x,y)=join(round.(scale.*(swap ? (y,x) : (x,y));sigdigits=12)," ")
+        ring(points)=join(xy(q...)*"\n" for q in vcat(points,points[1:1]))
+        path=joinpath(directory,"pad.son")
+        write(path,"""
+            FTYP SONPROJ 19
+            DIM
+            FREQ GHZ
+            LNG $unit
+            END DIM
+            GEO
+            TMET "Lossless" 0 SUP 0 0 0 0
+            BMET "Lossless" 0 SUP 0 0 0 0
+            BOX 2 $(xy(1,1)) 40 40 20 0
+            $(.1scale) 1 1 0 0 0 0
+            $(.1scale) 1 1 0 0 0 0
+            $(.1scale) 1 1 0 0 0 0
+            POR1 CUP g1
+            SIMPLE Y
+            GNDREF BOX AUTO
+            TERMW CELL
+            POLY 9 1
+            3
+            1 50 0 0 0 $(xy(.3,.31))
+            CUPGRP g1
+            END
+            POR1 STD
+            POLY 10 1
+            1
+            2 50 0 0 0 $(xy(1,.5))
+            NUM 2
+            0 5 -1 N 9 1 1 100 100 0 0 0 Y
+            $(ring([(.3,.1),(.45,.1),(.45,.5),(.3,.5)]))END
+            1 5 -1 N 10 1 1 100 100 0 0 0 Y
+            $(ring([(.35,.45),(1.,.45),(1.,.55),(.35,.55)]))END
+            END GEO
+            """)
+        return read_sonnet_project(path)
+    end
+    mktempdir() do directory
+        reference=solve_sonnet_project(pad(directory,"MM",1.),2e10;raw=true)
+        # The port is at (0.3,0.31) mm on cells of 0.05 mm.
+        terminal=only(filter(q->q.wall===:via,reference.raw.problem.ports))
+        @test only(terminal.cells)==LinearIndices((20,20))[7,7]
+        for (unit,scale,swap) in (("UM",1000.,false),("IN",1/25.4,false),("MM",1.,true))
+            result=solve_sonnet_project(pad(directory,unit,scale;swap),2e10;raw=true)
+            @test result.s≈reference.s atol=1e-9
+        end
+    end
+end
+
 @testset "Native CUP calibration-group solve (E2)" begin
     # Lite 18.53 archived evidence: an interior open-edge simplified
     # co-calibrated port de-embeds a pure lumped launch-junction
