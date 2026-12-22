@@ -153,7 +153,7 @@ The kernel $\nabla G$ grows as $1/R^2$, so a product rule fails for triangles th
 
 - The parts $1/(4\pi R)$ and $-k^2R/(8\pi)$ of $G$ are not smooth at $R = 0$. Their source integrals are known in closed form. For the first one, $\int \nabla\tfrac{1}{R} \times (\mathbf{r}'-\mathbf{p})\, dS' = \nabla S(\mathbf{r}) \times (\mathbf{r}-\mathbf{p})$ with $S(\mathbf{r}) = \int dS'/R$.
 - These source integrals still have a logarithmic singularity at the common edge or vertex. The rule over the test triangle has 8 by 8 points that crowd there.
-- The rule `singular_quad_order` (default 7) integrates the smooth rest of the kernel over both triangles.
+- The rule `singular_quad_order` (default 7) integrates the smooth rest of the kernel over both triangles. This rest is not smooth if $|k|\sqrt A$ exceeds 1.5 for a triangle of area $A$, for example in a strongly lossy body, where the wave decays within a fraction of a triangle. The source integral then covers the whole wave.
 
 Triangles that do not touch but lie closer than their own size are treated in the same way, with a rule that is graded towards all edges of the test triangle. This rule also serves triangles with one common vertex and a gap of less than about 17° between them, as on the walls of a thin slab. All other pairs use the product rule `quad_order` (default 3). The available rules are restricted to the package's quadrature orders (1, 3, 4, 7, 28, 112).
 

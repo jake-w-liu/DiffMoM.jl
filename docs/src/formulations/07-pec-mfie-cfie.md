@@ -69,7 +69,13 @@ The Gram term $\langle\mathbf f_m,\mathbf f_n\rangle$ is integrated exactly by t
    ```
    The rest of $G$ is smooth enough for the `near_quad_order` rule on both triangles. After the exact inner integration the outer integrand on $t_m$ is still logarithmically singular on the shared edge or vertex, so an ungraded outer rule converges only at first order. The outer integral therefore uses a tensor Gauss-Legendre rule with `singular_quad_points` points per direction, graded toward the shared edge or vertex by $y = u^3$, which turns $\log y\,dy$ into $9\,u^2\log u\,du$. When the projected panel interiors overlap at a fold, the polygon rule below also resolves the limiting jump across the source edges. The same rule is used if an angle below about 17° separates two triangles at their only common vertex, as on a thin plate whose walls are one cell high. A long flat wall triangle stays close to a face triangle along a whole edge.
 3. **Close disjoint triangles.** A pair with no common vertex uses the same inner extraction when its bounding spheres intersect. Each sphere is centered at the triangle centroid and reaches the farthest vertex. The three source edge lines extend along the source normal to form planes that cut the test triangle into convex polygons. The outer rule divides each polygon into triangles about its vertex mean and grades the quadrature toward its edges. This resolves the magnetic half-jump over the overlapping footprint as a parallel gap closes.
-4. **Separated bounding spheres.** Disjoint triangles with separated spheres use product Gauss quadrature with `quad_order` points per triangle.
+4. **Large triangles and decaying waves.** The rest of $G$ in items 2 and 3 is smooth only if $|k|\sqrt A \le 1.5$ for the area $A$ of both triangles, that is for edges up to about a third of the wavelength or 1.6 skin depths. Above this limit the source integral covers the whole wave,
+   ```math
+   \int_{t_n}\nabla_{\mathbf r}\frac{e^{-ikR}}{R}\,dS' = -\oint\hat{\mathbf u}\,\frac{e^{-ikR}}{R}\,dl
+   -\operatorname{sgn}(h)\,\hat{\boldsymbol\nu}\oint\Big[e^{-ik|h|}-\frac{|h|}{R}\,e^{-ikR}\Big]d\varphi ,
+   ```
+   with the outward normal $\hat{\mathbf u}$ of the edges in the plane of $t_n$, the height $h$ of $\mathbf r$ above this plane along its normal $\hat{\boldsymbol\nu}$, and the polar angle $\varphi$ about the projection of $\mathbf r$. At the distance $s = R_0\sinh u$ along an edge both integrands are smooth in $u$ however fast the wave decays. The graded outer rule covers the layer of eight skin depths next to the shared edge or vertex.
+5. **Separated bounding spheres.** Disjoint triangles with separated spheres use product Gauss quadrature with `quad_order` points per triangle.
 
 Each touching-pair block is checked in the test suite against an independent reference that integrates the full kernel with polar coordinates about the closest source point (sinh-mapped radius) and a geometrically graded outer rule.
 

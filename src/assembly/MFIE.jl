@@ -37,7 +37,8 @@
 #     It is logarithmically singular on the shared edge or vertex, so the outer
 #     integral uses a tensor Gauss-Legendre rule graded toward it
 #     (`_mfie_graded_rules`). The rest of G uses the `near_quad_order` rule on
-#     both triangles.
+#     both triangles. If a triangle is not small against the wavelength and the
+#     skin depth, this rest is not smooth either. A then contains the whole wave.
 #   * folded neighbors with overlapping projections, neighbors with a small
 #     angle between them at their only common vertex, or disjoint panels with
 #     overlapping centroid spheres: use the same inner extraction and split the
@@ -418,16 +419,75 @@ _magnetic_cache_with_wavenumber(cache::MFIEApplyCache, kc::ComplexF64) =
     return 2 * cache.areas[tn] * A
 end
 
-# The same for the terms 1/(4πR) - k²R/(8π) of G, in closed form
-@inline function _mfie_singular_gradient(cache::MFIEApplyCache, tn::Int, r::Vec3)
+# G without the terms 1/(4πR) - k²R/(8π) is smooth on a pair of triangles only below
+# this limit of |k|·sqrt(area). Above it the graded rules integrate all of G.
+const _MFIE_WAVE_LIMIT = 1.5
+@inline _spans_wave(cache::MFIEApplyCache, tm::Int, tn::Int) =
+    abs(cache.k) * sqrt(max(cache.areas[tm], cache.areas[tn])) > _MFIE_WAVE_LIMIT
+
+const _WAVE_EDGE_RULE = Tuple(zip(gauss_legendre(8)...))
+const _WAVE_EDGE_PANEL = 3.0
+
+"""
+`∫ ∇_r (e^{-ikR}/R) dS'` over the flat triangle `(V1, V2, V3)` for the observation
+point `r = 0`.
+
+The component along the plane of the triangle is `-∮ n_edge e^{-ikR}/R dl`. In polar
+coordinates about the projection of `r` the radial integral of the normal component
+is elementary. For the height `h` of `r` above the plane it leaves
+
+    -sign(h) ∮ [e^{-ik|h|} - (|h|/R) e^{-ikR}] dφ .
+
+This holds however fast the wave decays. With `s = R0 sinh(u)` along an edge at the
+distance `R0` from `r`, both integrands are smooth in `u`.
+"""
+function _wave_source_gradient(V1::Vec3, V2::Vec3, V3::Vec3, k::ComplexF64)
+    normal = cross(V2 - V1, V3 - V1)
+    normal /= norm(normal)
+    h = -dot(V1, normal)
+    abs_h = abs(h)
+    ik = im * k
+    front = exp(-ik * abs_h)
+    in_plane = zero(CVec3)
+    across = zero(ik)
+    for (A, B) in ((V1, V2), (V2, V3), (V3, V1))
+        len = norm(B - A)
+        along = (B - A) / len
+        outward = cross(along, normal)
+        d, s = dot(A, outward), dot(A, along)
+        R0 = sqrt(d^2 + h^2 + (eps() * len)^2)
+        u0, u1 = asinh(s / R0), asinh((s + len) / R0)
+        panels = max(1, ceil(Int, (u1 - u0) / _WAVE_EDGE_PANEL))
+        half = (u1 - u0) / (2panels)
+        line = angle = zero(ik)
+        for panel in 1:panels, (x, w) in _WAVE_EDGE_RULE
+            R = R0 * cosh(u0 + (2panel - 1 + x) * half)
+            wave = exp(-ik * R)
+            phase = ik * (R - abs_h)
+            slope = abs2(phase) > 0.25 ? (front - wave) / (R - abs_h) :
+                    ik * front * _green_exprel(-phase)
+            line += w * wave
+            angle += w * (wave + R * slope) / (R + abs_h)
+        end
+        in_plane -= half * line * outward
+        across += half * d * angle
+    end
+    return in_plane - sign(h) * across * normal
+end
+
+# A(r) for the terms 1/(4πR) - k²R/(8π) of G in closed form, or for all of G
+@inline function _mfie_singular_gradient(cache::MFIEApplyCache, tn::Int, r::Vec3,
+                                         whole_wave::Bool)
     V1, V2, V3 = cache.vertices[tn]
+    whole_wave && return _INV_FOUR_PI * _wave_source_gradient(
+        V1 - r, V2 - r, V3 - r, cache.k)
     S, moment, height = _analytical_integral_1overR_unchecked(
         zero(Vec3), V1 - r, V2 - r, V3 - r, Val(true))
     return _INV_FOUR_PI * (grad_analytical_integral_1overR(r, V1, V2, V3) -
                            cache.k^2 / 2 * (S * height - moment))
 end
 
-# and for the other terms, with the `near_quad_order` rule
+# and for the other terms with the `near_quad_order` rule
 @inline function _mfie_smooth_gradient(cache::MFIEApplyCache, tn::Int, r::Vec3)
     A = zero(CVec3)
     @inbounds for (rp, w) in zip(cache.pts_hi[tn], cache.wq_hi)
@@ -517,7 +577,11 @@ end
                _wedge_distance(c, a, b), _wedge_distance(d, a, b)) < 0.3
 end
 
-function _mfie_close_block(cache, tm, tn, test)
+# Part of the height of a triangle above a corner or an edge that a wave from there
+# reaches before it has decayed by a factor of 3000
+@inline _wave_reach(k, height) = 8 / max(8.0, -imag(k) * height)
+
+function _mfie_close_block(cache, tm, tn, whole_wave, test)
     a, b = cache.vertices[tm], cache.vertices[tn]
     init = zero(SMatrix{3,3,ComplexF64,9})
     normal = triangle_normal(cache.mesh, tn)
@@ -526,8 +590,9 @@ function _mfie_close_block(cache, tm, tn, test)
         @inbounds for (x, y, w) in cache.edge_rule
             e = p + x * (q - p)
             r = e + y * (center - e)
-            _mfie_accumulate_point!(block, cache, tm, tn, r, w * jac,
-                                    _mfie_singular_gradient(cache, tn, r), test)
+            _mfie_accumulate_point!(
+                block, cache, tm, tn, r, w * jac,
+                _mfie_singular_gradient(cache, tn, r, whole_wave), test)
         end
         return SMatrix(block)
     end
@@ -540,8 +605,9 @@ triangle `tm` for the three RWG half-functions on `tm` (rows) and on `tn`
 inner integral of the terms of `∇G` that are not smooth, and the graded outer
 rules. Folded neighbors with overlapping projections, vertex neighbors with a
 small angle between them and disjoint pairs with overlapping centroid spheres
-use a graded polygon rule. Remaining pairs use the product rule. With
-`test=_DirectTest()` the block is `<f_m, ∫_{t_n} ∇G × f_n dS'>`, the coupling of
+use a graded polygon rule. If a triangle is not small against the wavelength and
+the skin depth, these pairs integrate the whole wave over the source triangle.
+Remaining pairs use the product rule. With `test=_DirectTest()` the block is `<f_m, ∫_{t_n} ∇G × f_n dS'>`, the coupling of
 the dielectric equations.
 """
 function _mfie_pair_block(cache::MFIEApplyCache, tm::Int, tn::Int,
@@ -571,33 +637,42 @@ function _mfie_pair_block(cache::MFIEApplyCache, tm::Int, tn::Int,
         end
         return SMatrix(block)
     end
-    @inbounds for (r, w) in zip(cache.pts_hi[tm], cache.wq_hi)
-        _mfie_accumulate_point!(block, cache, tm, tn, r, w * twice_area,
-                                _mfie_smooth_gradient(cache, tn, r), test)
+    whole_wave = _spans_wave(cache, tm, tn)
+    if !whole_wave
+        @inbounds for (r, w) in zip(cache.pts_hi[tm], cache.wq_hi)
+            _mfie_accumulate_point!(block, cache, tm, tn, r, w * twice_area,
+                                    _mfie_smooth_gradient(cache, tn, r), test)
+        end
     end
     vertices = cache.vertices[tm]
     if shared == 0 || _folded_panels(cache.mesh, tm, tn) ||
        (shared == 1 && _narrow_vertex_gap(
            vertices, cache.vertices[tn], first_shared, source_shared))
-        return SMatrix(block) + _mfie_close_block(cache, tm, tn, test)
+        return SMatrix(block) + _mfie_close_block(cache, tm, tn, whole_wave, test)
     elseif shared == 1
         V = vertices[first_shared]
         A = vertices[mod1(first_shared + 1, 3)]
         B = vertices[mod1(first_shared + 2, 3)]
+        reach = whole_wave ? _wave_reach(cache.k, twice_area / norm(B - A)) : 1.0
         @inbounds for (t, rho, w) in cache.vertex_rule
-            r = V + rho * ((1 - t) * (A - V) + t * (B - V))
-            _mfie_accumulate_point!(block, cache, tm, tn, r, w * twice_area,
-                                    _mfie_singular_gradient(cache, tn, r), test)
+            r = V + reach * rho * ((1 - t) * (A - V) + t * (B - V))
+            _mfie_accumulate_point!(
+                block, cache, tm, tn, r, reach^2 * w * twice_area,
+                _mfie_singular_gradient(cache, tn, r, whole_wave), test)
         end
     else
         P = vertices[first_shared]
         Q = vertices[second_shared]
         O = vertices[6 - first_shared - second_shared]
+        reach = whole_wave ? _wave_reach(cache.k, twice_area / norm(Q - P)) : 1.0
         @inbounds for (x, y, w) in cache.edge_rule
             E = P + x * (Q - P)
-            r = E + y * (O - E)
-            _mfie_accumulate_point!(block, cache, tm, tn, r, w * twice_area,
-                                    _mfie_singular_gradient(cache, tn, r), test)
+            r = E + reach * y * (O - E)
+            # The weights contain the width 1 - y of the triangle at the height y.
+            width = (1 - reach * y) / (1 - y)
+            _mfie_accumulate_point!(
+                block, cache, tm, tn, r, reach * width * w * twice_area,
+                _mfie_singular_gradient(cache, tn, r, whole_wave), test)
         end
     end
     return SMatrix(block)
@@ -796,7 +871,9 @@ graded toward the shared edge or vertex. The rest of the kernel is smooth and us
 the `near_quad_order` rule on both triangles. Folded neighbors with overlapping
 projections, vertex neighbors with a small angle between them and disjoint
 triangles with overlapping centroid spheres use the same inner extraction and a
-graded outer rule split at projected source edges.
+graded outer rule split at projected source edges. If a triangle is not small
+against the wavelength and the skin depth (`abs(k) * sqrt(area) > 1.5`), these
+pairs integrate the whole kernel over the source triangle.
 Remaining pairs use the `quad_order` product rule. The mesh must
 be a closed, orientable surface (every triangle edge shared by two
 triangles); each connected component is treated as the boundary of a solid

@@ -365,6 +365,35 @@ end
         tn == edge_pair &&
             @test relerr(Matrix(DiffMoM._mfie_pair_block(ungraded, tm, tn)), reference) > 10 * TOL_DEFAULT_BLOCK
     end
+    # Edges of 0.7 wavelengths, and edges of 7 and 26 skin depths. The magnetic term
+    # is at most 2 % of the Gram term there, so its last digits do not matter.
+    for (k, tolerance) in ((8.0, 5e-4), (12.0 - 12.0im, 5e-3), (48.0 - 48.0im, 2e-2)),
+        tn in (edge_pair, vertex_pair)
+
+        cache = DiffMoM._build_mfie_cache(mesh, rwg, k)
+        reference = reference_pair_block(
+            mesh, rwg, tm, tn, Tuple(cache.tri_bases[:, tm]),
+            Tuple(cache.tri_bases[:, tn]), k; n=6, levels=12, nt=16, ns=24)
+        @test relerr(Matrix(DiffMoM._mfie_pair_block(cache, tm, tn)), reference) < tolerance
+    end
+end
+
+@testset "source integral of the whole wave" begin
+    a, b, c = Vec3(0, 0, 0), Vec3(1, 0.1, 0), Vec3(0.3, 0.9, 0.2)
+    normal = normalize(cross(b - a, c - a))
+    # Points above the triangle, above an edge and beside the triangle
+    for foot in ((a + b + c) / 3, 0.4a + 0.6b, 1.2b - 0.2c), h in (0.3, 1e-3, -1e-3, -0.3)
+        r = foot + h * normal
+        @test DiffMoM._wave_source_gradient(a - r, b - r, c - r, 0.0im) ≈
+              grad_analytical_integral_1overR(r, a, b, c) rtol = 1e-6
+        # The three free vertices of `ref_inner` differ only in ∫ ∇G × p dS'.
+        k = 6.0 - 9.0im
+        gradient = DiffMoM._wave_source_gradient(a - r, b - r, c - r, k) / 4π
+        expected = ref_inner(r, (a, b, c), (a, b, c), k; nt=40, ns=40)
+        for (p, value) in zip((a, b, c), expected)
+            @test norm(cross(gradient, r - p) - value) < 1e-4 * norm(gradient)
+        end
+    end
 end
 
 @testset "both orders of integration agree on the narrow walls of a thin body" begin

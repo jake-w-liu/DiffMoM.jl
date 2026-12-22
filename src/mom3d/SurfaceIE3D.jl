@@ -647,7 +647,8 @@ current coupling used in PMCHWT/Muller systems.
 Triangles that touch or lie closer than their own size take the part of the
 source integral that is not smooth in closed form, and a rule graded towards the
 common edge or vertex integrates it over the test triangle. `singular_quad_order`
-integrates the smooth rest over both triangles. All other pairs use the product
+integrates the smooth rest over both triangles. If the wave decays within such a
+triangle, the closed form covers the whole kernel. All other pairs use the product
 rule of order `quad_order`.
 `max_near_pairs` limits the list of touching pairs.
 """
