@@ -1126,7 +1126,7 @@ function sonnet_materialize_project(linked::SonnetLinkedProject;
         push!(skip,row.line)
     end
     dims=_sonnet_section(linked.records,"DIM",linked.source)
-    lng=only(filter(x->x.tokens[1]=="LNG",dims)).tokens[2]
+    lng=only(filter(x->uppercase(x.tokens[1])=="LNG",dims)).tokens[2]
     ls=get(Dict("M"=>1.,"CM"=>1e-2,"MM"=>1e-3,"UM"=>1e-6,"NM"=>1e-9,"MIL"=>25.4e-6,"MILS"=>25.4e-6,"IN"=>.0254),uppercase(lng),NaN)
     isfinite(ls) || throw(ArgumentError("unsupported linked-project length units"))
     for record in linked.records

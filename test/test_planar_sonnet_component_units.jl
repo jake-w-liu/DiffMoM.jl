@@ -86,6 +86,17 @@ end
             @test left[end].jz≈right[end].jz rtol=1e-10
         end
     end
+    @testset "Unit records in lower case" begin
+        source=read(joinpath(fixture,"res","kohm_same_literal","kohm_same_literal.son"),String)
+        lower=replace(source,(record=>lowercase(record) for record in
+            ("RES KOH","CAP PF","IND NH","LNG MIL","FREQ MHZ"))...)
+        p=mktempdir() do dir
+            path=joinpath(dir,"lower.son");write(path,lower)
+            read_sonnet_project(path)
+        end
+        @test p.units==projects["kohm_same_literal"].units
+        @test only(sonnet_component_model(p,200e6).circuit.elements).r==16770.
+    end
     base=projects["ohm"]
     @testset "Scalar, frequency and callback preflight" begin
         calls=Ref(0)

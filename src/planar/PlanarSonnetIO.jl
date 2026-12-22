@@ -240,7 +240,7 @@ function _sonnet_read_records(source::String,records::Vector{SonnetRecord})
     units=Dict{String,String}()
     for r in dims
         length(r.tokens)==2 || _sonnet_error(source,r.line,"invalid DIM record")
-        units[r.tokens[1]]=uppercase(r.tokens[2])
+        units[uppercase(r.tokens[1])]=uppercase(r.tokens[2])
     end
     ls=get(Dict("M"=>1.,"CM"=>1e-2,"MM"=>1e-3,"UM"=>1e-6,
         "NM"=>1e-9,"MIL"=>25.4e-6,"MILS"=>25.4e-6,"IN"=>.0254),get(units,"LNG",""),NaN)

@@ -1811,6 +1811,7 @@ ladder remain open.
 | Layer divided by thick metal changes its loss or loses a brick / materials | a TMM strip in a 1 mm layer with `SRVY` 200 Ω/sq moved `S` by 0.18 against the same layer with 5 S/m, as each part got the resistance of the whole layer; a brick next to thick metal was refused with a level that is not in the file | the parts keep the conductivity of the layer, and a brick gets one piece in each part; the two loss forms agree to 1e-12 and the brick project agrees to 1e-10 with the one that writes out both faces, the side wall and both bricks |
 | Component projects refused by a preflight that counted an array for every polygon, layer and pin / memory preflight | installed examples of 40000 to 3.1 million cells asked for 3.3 to 57 GB: `param_combline` 6.1 GB, `rfid_tag_pro` 54 GB, although their models keep 2 and 112 MB | the preflight uses the raster estimate of the actual levels and via spans (1.4 and 133 MB) plus the pins; the basis is still checked before it is built |
 | A chain of dependent variables needs exponential time / expressions | every use of a variable evaluated its definition again: 20 variables that each use the one before twice took 3.7 s, 40 would take days | the value of each variable is kept during one evaluation; the same 20 take 0.3 ms |
+| Unit records in lower case fell back to the default unit / file reader | `res koh` in the DIM section made a component of 10 ohms out of 10 kilohms, without a message | the names of the unit records are read in either case, like all other keywords |
 
 ## Completion gates
 
