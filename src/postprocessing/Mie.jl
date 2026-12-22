@@ -1285,6 +1285,10 @@ parameter and `cosγ` is the cosine of the scattering angle.
 
 The coefficients use outgoing spherical Hankel functions of the second kind,
 matching the package-wide `exp(+iωt)` convention.
+
+At angles where the series cancels, the sum is repeated in extended precision, up to
+868 terms or `x` of about 830. A larger sphere keeps the ordinary sum there. Its
+error is then small against the size of the terms, but not against a deep null.
 """
 function mie_s1s2_dielectric(x::Float64, cosγ::Float64, eps_r;
                              mu_r=1.0 + 0im, nmax=nothing)
@@ -1342,6 +1346,9 @@ function mie_s1s2_dielectric(x::Float64, cosγ::Float64, eps_r;
     S2_magnitude = 0.0
     S1_coefficient_error = 0.0
     S2_coefficient_error = 0.0
+    beyond_exact_work =
+        nstop * _MIE_EXACT_SERIES_PRECISION > _MAX_MIE_EXACT_WORK
+    term_size = 0.0
 
     for n in 1:nstop
         psi_nm1 = x * j_nm1
@@ -1407,6 +1414,9 @@ function mie_s1s2_dielectric(x::Float64, cosγ::Float64, eps_r;
             (abs(π_n) * a_n_error + abs(τ_n) * b_n_error)
         S2_coefficient_error += abs(c) *
             (abs(τ_n) * a_n_error + abs(π_n) * b_n_error)
+        if beyond_exact_work
+            term_size += c * (abs(π_n) + abs(τ_n)) * (abs(a_n) + abs(b_n))
+        end
 
         if n >= 2
             π_prev2, π_prev1 = π_prev1, π_n
@@ -1436,6 +1446,13 @@ function mie_s1s2_dielectric(x::Float64, cosγ::Float64, eps_r;
            S1, S1_coefficient_error) ||
        _mie_coefficient_error_requires_exact(
            S2, S2_coefficient_error)
+        # The extended sums of a large sphere exceed the work limit. Its ordinary
+        # sums stay, as long as their error is small against the size of the terms.
+        beyond_exact_work && isfinite(S1) && isfinite(S2) &&
+            isfinite(term_size) &&
+            max(S1_coefficient_error, S2_coefficient_error) <=
+                _MIE_CANCELLATION_THRESHOLD * term_size &&
+            return S1, S2
         _validate_mie_exact_work(nstop)
         return _mie_s1s2_dielectric_exact_exterior(
             x, cosγ, epsc, muc, nstop)

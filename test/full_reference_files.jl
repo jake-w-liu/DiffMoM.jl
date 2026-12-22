@@ -321,6 +321,7 @@ const FULL_REFERENCE_AFTER_CORE = [
     "test_monopole_fields.jl",
     "test_edge_diffraction.jl",
     "test_loop_currents.jl",
+    "test_mie_large_spheres.jl",
     "test_junctions.jl",
     "test_sheet_power.jl",
     "test_medium_constants.jl",
