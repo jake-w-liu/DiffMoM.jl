@@ -8,14 +8,17 @@ Reference for the 3D material volume scattering subsystem. Unlike the surface
 EFIE path (which solves for RWG surface currents on a triangulated boundary),
 this subsystem discretizes a material volume into a uniform Cartesian grid of
 voxels and solves a vector discrete-dipole / volume-integral-equation (DDA /
-VIE-style) system. The unknowns are the three components of the total electric
-field (or six components of the total electric and magnetic fields) at each
-voxel center.
+VIE-style) system. The unknowns are the three components of the electric field
+that excites each voxel (or six components of the exciting electric and magnetic
+fields): the incident field plus the field of all other voxels.
+[`total_field_dda_3d`](@ref) and [`total_fields_em_dda_3d`](@ref) return the
+fields inside the material.
 
 The package convention is `exp(+i omega t)`, so the scalar Green phase is
 `exp(-i k R)`. Each voxel is assigned a normalized polarizability
 `alpha = p / (eps0 * E)` (in cubic meters) from a Clausius-Mossotti model, and
-the induced normalized dipole is `q = alpha * E`. The coupled system
+the induced normalized dipole is `q = alpha * E`, where `E` is the exciting field.
+The coupled system
 
 ```
 E_i - sum_{j != i} G_EE(r_i, r_j) alpha_j E_j = E_inc_i
@@ -154,10 +157,10 @@ Result from a 3D electric discrete-dipole material solve, returned by
 
 | Field | Type | Description |
 |-------|------|-------------|
-| `E_total` | `Vector{CVec3}` | Total electric field at each voxel center. |
+| `E_exc` | `Vector{CVec3}` | Electric field that excites each voxel: the incident field plus the field of all other voxels. The field inside the material is `total_field_dda_3d(result)`. |
 | `E_inc` | `Vector{CVec3}` | Incident electric field at each voxel center (the right-hand side). |
 | `eps_r` | `AbstractVector` | Per-voxel relative permittivity (scalar or tensor). |
-| `alpha` | `AbstractVector` | Per-voxel normalized polarizability `p / (eps0 * E)` in m^3, so induced dipoles are `alpha[j] * E_total[j]`. |
+| `alpha` | `AbstractVector` | Per-voxel normalized polarizability `p / (eps0 * E)` in m^3, so induced dipoles are `alpha[j] * E_exc[j]`. A tensor for tensor materials and for voxels with unequal edges. |
 | `A` | `AbstractMatrix{ComplexF64}` | The solved operator: a dense `Matrix` for `:direct`, or a `DDAOperator3D` for `:gmres`. |
 | `A_LU` | -- | Stored verified dense factorization for `:direct` (reused by the adjoint solve), or `nothing` for `:gmres`. |
 | `solver` | `Symbol` | `:direct` or `:gmres`. |
@@ -170,8 +173,8 @@ Result from a 3D electric discrete-dipole material solve, returned by
 
 ### `EMDDAOperator3D`
 
-Matrix-free coupled electric-magnetic DDA operator. Unknowns are the total
-electric and magnetic fields at each voxel, stored as six components per voxel
+Matrix-free coupled electric-magnetic DDA operator. Unknowns are the electric
+and magnetic fields that excite each voxel, stored as six components per voxel
 in the order `(Ex, Ey, Ez, Hx, Hy, Hz)`. Behaves as an
 `AbstractMatrix{ComplexF64}` of size `(6*nvoxels, 6*nvoxels)`. Construct with
 `em_dda_operator_3d`.
@@ -197,8 +200,8 @@ Result from a coupled electric-magnetic DDA solve, returned by
 
 | Field | Type | Description |
 |-------|------|-------------|
-| `E_total` | `Vector{CVec3}` | Total electric field at each voxel center. |
-| `H_total` | `Vector{CVec3}` | Total magnetic field at each voxel center. |
+| `E_exc` | `Vector{CVec3}` | Electric field that excites each voxel. The fields inside the material are `total_fields_em_dda_3d(result)`. |
+| `H_exc` | `Vector{CVec3}` | Magnetic field that excites each voxel. |
 | `E_inc` | `Vector{CVec3}` | Incident electric field at each voxel center. |
 | `H_inc` | `Vector{CVec3}` | Incident magnetic field at each voxel center. |
 | `alpha` | `AbstractVector` | Per-voxel `6x6` polarizability. |
@@ -225,7 +228,8 @@ volume `volume`. The default is the Clausius-Mossotti polarizability
 alpha0 = 3V * (eps_r - 1) / (eps_r + 2)
 ```
 
-(the exact electrostatic polarizability of a sphere of the same volume). With
+(the exact electrostatic polarizability of a sphere of the same volume), which
+belongs to a cubic voxel. `dda_polarizabilities` also covers unequal edges. With
 `radiative_correction=true`, a leading-order radiation-reaction correction
 consistent with `exp(+i omega t)` is applied: `alpha0 / (1 + i k^3 alpha0 / (6 pi))`.
 
@@ -256,6 +260,13 @@ Compute the normalized electric polarizability for every voxel in `grid`. The
 `3x3` tensor, a diagonal tensor tuple, or a `Vector` of per-voxel
 scalars/tensors (see [material-models-3d.md](material-models-3d.md) for the
 accepted material specifications).
+
+Cubic voxels get the Clausius-Mossotti polarizability. For voxels with unequal
+edges the function uses `V * (eps_r - 1) / (1 + N_i * (eps_r - 1))` along axis `i`,
+with factors `N_i` from a lattice sum, and returns tensors even for an isotropic
+material. Voxels too elongated for the material raise an `ArgumentError`. Prefer
+cubic voxels: they need fewer cells and fewer iterations for the same accuracy (see
+Section 4.2 of [3D Volume Material Scattering](../formulations/02-3d-volume-dda.md)).
 
 **Parameters:**
 
@@ -381,8 +392,9 @@ be `<= 1e-10`, else an error is raised).
 
 ### `solve_dda_3d(grid, k0, eps_r, E_inc; radiative_correction=false, solver=:direct, max_matrix_bytes=Sys.free_memory(), tol=1e-8, maxiter=200, memory=20, verbose=false, check_gmres_convergence=true)`
 
-Solve the 3D vector electric material scattering problem for the total electric
-field at voxel centers.
+Solve the 3D vector electric material scattering problem for the electric fields
+that excite the voxels. `total_field_dda_3d` converts the result to the field inside
+the material.
 
 **Parameters:**
 
@@ -428,6 +440,31 @@ for each voxel of a `DDAResult3D`.
 | `result` | `DDAResult3D` | -- | A solved electric DDA result. |
 
 **Returns:** `Vector{CVec3}` of length `grid.nvoxels`.
+
+---
+
+### `total_field_dda_3d(result)`
+
+Return the electric field inside the material at every voxel. The solved field
+`result.E_exc` lacks the field of the voxel itself. In a cubic voxel the field
+inside is `3 / (eps_r + 2) * E_exc`. The function also covers voxels with unequal
+edges, tensor materials and the radiative correction.
+
+**Parameters:**
+
+| Parameter | Type | Default | Description |
+|-----------|------|---------|-------------|
+| `result` | `DDAResult3D` | -- | A solved electric DDA result. |
+
+**Returns:** `Vector{CVec3}` of length `grid.nvoxels`.
+
+**Example:**
+
+```julia
+E = total_field_dda_3d(res)
+# absorption cross-section (m^2) for an incident wave of unit amplitude
+sigma_abs = -k * sum(res.grid.volumes .* imag.(res.eps_r) .* [real(dot(e, e)) for e in E])
+```
 
 ---
 
@@ -483,7 +520,7 @@ sigma = 4pi * real(dot(F, F))   # bistatic RCS (m^2)
 
 ### `BianisotropicPolarizability3D(alpha6)`
 
-Validated per-voxel `6 x 6` polarizability mapping total fields
+Validated per-voxel `6 x 6` polarizability mapping exciting fields
 `(Ex, Ey, Ez, Hx, Hy, Hz)` to normalized electric and magnetic dipoles
 `(qx, qy, qz, mx, my, mz)`. The single field `alpha` stores the validated
 `SMatrix{6,6,ComplexF64}`.
@@ -555,7 +592,8 @@ methods are available:
 
 - `em_dda_polarizabilities(grid, k0, eps_r, mu_r; radiative_correction=false)`:
   block-diagonal `6x6` matrices for magnetodielectric voxels from separate
-  `eps_r` and `mu_r` specifications.
+  `eps_r` and `mu_r` specifications. Voxels with unequal edges are treated as in
+  `dda_polarizabilities`.
 - `em_dda_polarizabilities(grid, k0, alpha6; radiative_correction=false)`:
   coerce explicit per-voxel `6x6` polarizabilities (a single matrix, a
   `BianisotropicPolarizability3D`, or a vector of either).
@@ -702,6 +740,21 @@ electric and magnetic halves.
 | `result` | `EMDDAResult3D` | -- | A solved coupled EM DDA result. |
 
 **Returns:** Tuple `(q, m)`, each a `Vector{CVec3}` of length `grid.nvoxels`.
+
+---
+
+### `total_fields_em_dda_3d(result)`
+
+Return `(E, H)`: the electric and magnetic field inside the material at every
+voxel, the counterpart of `total_field_dda_3d` for the coupled solver.
+
+**Parameters:**
+
+| Parameter | Type | Default | Description |
+|-----------|------|---------|-------------|
+| `result` | `EMDDAResult3D` | -- | A solved coupled EM DDA result. |
+
+**Returns:** Tuple `(E, H)`, each a `Vector{CVec3}` of length `grid.nvoxels`.
 
 ---
 
@@ -936,12 +989,15 @@ These functions provide material design sensitivities for the electric DDA path
 via the adjoint method, mirroring the surface-EFIE adjoint workflow in
 [adjoint-optimize.md](adjoint-optimize.md).
 
-### `solve_dda_adjoint_3d(result, grad_E_flat; solver=:direct, tol=1e-8, maxiter=200, memory=20, verbose=false, check_gmres_convergence=true)`
+### `solve_dda_adjoint_3d(result, grad_E_flat; field=:exciting, solver=:direct, tol=1e-8, maxiter=200, memory=20, verbose=false, check_gmres_convergence=true)`
 
 Solve the 3D DDA adjoint system `A' * lambda = grad_E_flat` for an existing
 `DDAResult3D`. For an objective `J = real(E' * Q * E)`, pass
 `grad_E_flat = Q * E`; `gradient_epsr_dda_3d` applies the corresponding factor
-of two for real design parameters. The `:direct` mode reuses the stored
+of two for real design parameters. `E` is the exciting field `result.E_exc` by
+default. For an objective of the field inside the material,
+`E = reduce(vcat, total_field_dda_3d(result))`, use `field=:total` and pass the same
+derivative to `gradient_epsr_dda_3d` as `grad_E_total`. The `:direct` mode reuses the stored
 verified dense factorization from the forward solve (O(N^2) per call) when
 available. It does not materialize a matrix-free forward operator: use
 `solver=:gmres` for a result produced by a matrix-free forward solve.
@@ -952,6 +1008,7 @@ available. It does not materialize a matrix-free forward operator: use
 |-----------|------|---------|-------------|
 | `result` | `DDAResult3D` | -- | A solved electric DDA result. |
 | `grad_E_flat` | `AbstractVector` | -- | Adjoint RHS, length `nvoxels` (of `CVec3`) or `3*nvoxels` (flat). |
+| `field` | `Symbol` | `:exciting` | Field of the objective: `:exciting` (`result.E_exc`) or `:total` (`total_field_dda_3d(result)`). |
 | `solver` | `Symbol` | `:direct` | `:direct` (LU/adjoint solve) or `:gmres`. |
 | `tol` | `Float64` | `1e-8` | GMRES relative tolerance. |
 | `maxiter` | `Int` | `200` | Maximum GMRES iterations. |
@@ -963,7 +1020,7 @@ available. It does not materialize a matrix-free forward operator: use
 
 ---
 
-### `gradient_epsr_dda_3d(result, lambda)`
+### `gradient_epsr_dda_3d(result, lambda; grad_E_total=nothing)`
 
 Return the real gradient with respect to one real scalar `eps_r` design
 parameter per voxel, using
@@ -973,7 +1030,8 @@ alpha = 3V * (eps_r - 1) / (eps_r + 2)
 d alpha / d eps_r = 9V / (eps_r + 2)^2
 ```
 
-and the DDA system convention `A_ij = delta_ij - G_ij * alpha_j`. This function
+for cubic voxels, the matching derivative for voxels with unequal edges, and the
+DDA system convention `A_ij = delta_ij - G_ij * alpha_j`. This function
 requires scalar-permittivity results with the uncorrected Clausius-Mossotti
 polarizability. It rejects tensor-material results and directs callers to
 re-solve with `radiative_correction=false` when necessary.
@@ -984,6 +1042,7 @@ re-solve with `radiative_correction=false` when necessary.
 |-----------|------|---------|-------------|
 | `result` | `DDAResult3D` | -- | A solved electric DDA result. |
 | `lambda` | `AbstractVector` | -- | Adjoint variable from `solve_dda_adjoint_3d` (length `nvoxels` or `3*nvoxels`). |
+| `grad_E_total` | `AbstractVector` or `nothing` | `nothing` | For an objective of the field inside the material: the derivative that was passed to `solve_dda_adjoint_3d(...; field=:total)`. It adds the direct dependence of that field on the permittivity of its voxel. |
 
 **Returns:** `Vector{Float64}` real gradient of length `nvoxels`.
 
@@ -991,7 +1050,7 @@ re-solve with `radiative_correction=false` when necessary.
 
 ```julia
 res = solve_dda_3d(grid, k0, epsr, E_inc)
-E = reduce(vcat, res.E_total)
+E = reduce(vcat, res.E_exc)
 lambda = solve_dda_adjoint_3d(res, weights .* E)
 grad = gradient_epsr_dda_3d(res, lambda)   # d J / d eps_r per voxel
 ```
@@ -1003,8 +1062,8 @@ grad = gradient_epsr_dda_3d(res, lambda)   # d J / d eps_r per voxel
 | File | Contents |
 |------|----------|
 | `src/mom3d/Types3D.jl` | `VoxelGrid3D`, `make_voxel_grid_3d`, `DDAOperator3D`, `DDAAdjointOperator3D`, `DDAResult3D`, `EMDDAOperator3D`, `EMDDAResult3D` |
-| `src/mom3d/DDA3D.jl` | `clausius_mossotti_polarizability`, `dda_polarizabilities`, `dda_operator_3d`, `electric_dipole_dyadic_3d`, `assemble_dda_3d`, `solve_dda_3d`, `planewave_dda_3d`, `induced_dipoles_dda_3d`, `scattered_field_dda_3d`, `farfield_dda_3d` |
-| `src/mom3d/EMDDA3D.jl` | `BianisotropicPolarizability3D`, `magnetic_clausius_mossotti_polarizability`, `bianisotropic_clausius_mossotti_polarizability`, `em_dda_polarizabilities`, `em_dda_operator_3d`, `assemble_em_dda_3d`, `solve_em_dda_3d`, `planewave_em_dda_3d`, `induced_dipoles_em_dda_3d`, `scattered_fields_em_dda_3d`, `farfield_em_dda_3d` |
+| `src/mom3d/DDA3D.jl` | `clausius_mossotti_polarizability`, `dda_polarizabilities`, `dda_operator_3d`, `electric_dipole_dyadic_3d`, `assemble_dda_3d`, `solve_dda_3d`, `planewave_dda_3d`, `induced_dipoles_dda_3d`, `total_field_dda_3d`, `scattered_field_dda_3d`, `farfield_dda_3d` |
+| `src/mom3d/EMDDA3D.jl` | `BianisotropicPolarizability3D`, `magnetic_clausius_mossotti_polarizability`, `bianisotropic_clausius_mossotti_polarizability`, `em_dda_polarizabilities`, `em_dda_operator_3d`, `assemble_em_dda_3d`, `solve_em_dda_3d`, `planewave_em_dda_3d`, `induced_dipoles_em_dda_3d`, `total_fields_em_dda_3d`, `scattered_fields_em_dda_3d`, `farfield_em_dda_3d` |
 | `src/mom3d/FFTDDA3D.jl` | `FFTDDAKernel3D`, `FFTDDAOperator3D`, `fft_dda_kernel_3d`, `fft_dda_operator_3d`, `FFTEMDDAKernel3D`, `FFTEMDDAOperator3D`, `fft_em_dda_kernel_3d`, `fft_em_dda_operator_3d` |
 | `src/mom3d/Adjoint3D.jl` | `solve_dda_adjoint_3d`, `gradient_epsr_dda_3d` |
 

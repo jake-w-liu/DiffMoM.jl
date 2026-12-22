@@ -9,7 +9,7 @@ function _axis_dda_gradient_reference(res, lambda)
         map(1:res.grid.nvoxels) do source
             derivative = 9 * BigFloat(res.grid.volumes[source]) /
                          (Complex{BigFloat}(res.eps_r[source]) + 2)^2
-            moment = derivative .* Complex{BigFloat}.(res.E_total[source])
+            moment = derivative .* Complex{BigFloat}.(res.E_exc[source])
             total = zero(BigFloat)
             for observation in 1:res.grid.nvoxels
                 observation == source && continue

@@ -24,12 +24,12 @@ println("\n-- Test: 3D DDA material adjoint sensitivities --")
 
     function objective(epsv)
         res = solve_dda_3d(grid, k0, epsv, E_inc)
-        E = reduce(vcat, res.E_total)
+        E = reduce(vcat, res.E_exc)
         return real(dot(E, weights .* E))
     end
 
     res = solve_dda_3d(grid, k0, epsr, E_inc)
-    E = reduce(vcat, res.E_total)
+    E = reduce(vcat, res.E_exc)
     @test_throws ArgumentError solve_dda_adjoint_3d(
         res, ComplexF64[]; solver=:unsupported)
     malformed_result = DDAResult3D(
@@ -45,7 +45,7 @@ println("\n-- Test: 3D DDA material adjoint sensitivities --")
     nonfinite_system = copy(res.A)
     nonfinite_system[1, 1] = ComplexF64(NaN, 0.0)
     nonfinite_system_result = DDAResult3D(
-        res.E_total, res.E_inc, res.eps_r, res.alpha,
+        res.E_exc, res.E_inc, res.eps_r, res.alpha,
         nonfinite_system, res.A_LU, res.solver, res.stats,
         res.grid, res.k0, res.radiative_correction)
     nonfinite_system_error = try
@@ -124,9 +124,9 @@ println("\n-- Test: 3D DDA material adjoint sensitivities --")
     @test matrixfree_result.A_LU === nothing
     @test !(matrixfree_result.A isa Matrix)
     @test_throws ArgumentError solve_dda_adjoint_3d(
-        matrixfree_result, weights .* reduce(vcat, matrixfree_result.E_total))
+        matrixfree_result, weights .* reduce(vcat, matrixfree_result.E_exc))
 
-    @test_throws ErrorException solve_dda_adjoint_3d(
+    @test_throws GMRESConvergenceError solve_dda_adjoint_3d(
         res, weights .* E;
         solver=:gmres, tol=1e-14, maxiter=1, memory=1,
     )
@@ -159,7 +159,7 @@ println("\n-- Test: 3D DDA material adjoint sensitivities --")
             derivative = 9 * BigFloat(extreme_grid.volumes[j]) /
                          (Complex{BigFloat}(extreme_result.eps_r[j]) + 2)^2
             dipole = [
-                derivative * Complex{BigFloat}(extreme_result.E_total[j][a])
+                derivative * Complex{BigFloat}(extreme_result.E_exc[j][a])
                 for a in 1:3
             ]
             transverse = Complex{BigFloat}[0, dipole[2], dipole[3]]

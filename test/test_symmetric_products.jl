@@ -54,10 +54,10 @@ triple_errors(value, reference) =
     em = em_dda_operator_3d(grid, k, permittivity, permeability)
     cases = (
         (dda, fft_dda_operator_3d(grid, k, permittivity),
-         unknowns(dda_result.E_total), unknowns(electric),
+         unknowns(dda_result.E_exc), unknowns(electric),
          DiffMoM._dda_operator_field_bigfloat_3d),
         (em, fft_em_dda_operator_3d(grid, k, permittivity, permeability),
-         unknowns(em_result.E_total, em_result.H_total),
+         unknowns(em_result.E_exc, em_result.H_exc),
          unknowns(electric, magnetic),
          DiffMoM._em_dda_operator_field_bigfloat_3d))
     for (direct, transformed, input, excitation, exact_row) in cases

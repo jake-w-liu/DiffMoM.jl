@@ -136,8 +136,8 @@ end
     direct = solve_dda_3d(grid, k, epsr, incident)
     iterative = solve_dda_3d(grid, k, epsr, incident;
         solver=:gmres, tol=1e-11, maxiter=40, memory=24)
-    @test reduce(vcat, direct.E_total) ≈ dense \ reduce(vcat, incident) rtol=1e-12
-    @test reduce(vcat, iterative.E_total) ≈ reduce(vcat, direct.E_total) rtol=1e-9
+    @test reduce(vcat, direct.E_exc) ≈ dense \ reduce(vcat, incident) rtol=1e-12
+    @test reduce(vcat, iterative.E_exc) ≈ reduce(vcat, direct.E_exc) rtol=1e-9
     # Full off-diagonal material coupling must survive both operator paths.
     tensor = ComplexF64[2.4-0.02im 0.03 0.01im; 0.03 1.7-0.01im 0; 0.01im 0 1.2]
     tensor_dense, _, _ = assemble_dda_3d(grid, k, tensor)

@@ -11,7 +11,7 @@
 export clausius_mossotti_polarizability, dda_polarizabilities
 export dda_operator_3d
 export electric_dipole_dyadic_3d, assemble_dda_3d, solve_dda_3d
-export planewave_dda_3d, induced_dipoles_dda_3d
+export planewave_dda_3d, induced_dipoles_dda_3d, total_field_dda_3d
 export scattered_field_dda_3d, farfield_dda_3d
 
 using MPFR_jll: libmpfr
@@ -619,8 +619,10 @@ The default is the Clausius-Mossotti polarizability
     alpha0 = 3V * (eps_r - 1) / (eps_r + 2)
 
 which gives the exact electrostatic polarizability of a sphere with the same
-volume. If `radiative_correction=true`, a leading-order radiation-reaction
-correction consistent with the package's `exp(+i omega t)` convention is used.
+volume. It is the right polarizability of a cubic voxel;
+[`dda_polarizabilities`](@ref) also treats voxels with unequal edges. If
+`radiative_correction=true`, a leading-order radiation-reaction correction
+consistent with the package's `exp(+i omega t)` convention is used.
 """
 function clausius_mossotti_polarizability(eps_r::Number, volume::Real;
                                           k0::Real=0.0,
@@ -681,10 +683,115 @@ function clausius_mossotti_polarizability(eps_r::AbstractMatrix, volume::Real;
     return _CMat3DDA(Tuple(converted))
 end
 
+# Edges that differ by less than this belong to a cube.
+const _CUBIC_VOXEL_TOLERANCE = 1e-9
+const _MAX_VOXEL_EDGE_RATIO = 1000.0
+
+"""
+Factors `N` of `E_exc = E + N P/eps0` in a uniformly polarized lattice of point
+dipoles, one per box cell with the given edges, from an Ewald sum. They add up
+to one and are 1/3 for a cube.
+"""
+function _lattice_depolarization_3d(edges::Vec3)
+    cell = edges / cbrt(prod(edges))
+    # Terms beyond exp(-pi*12) = 4e-17 do not count.
+    direct, reciprocal = ceil.(Int, sqrt(12) ./ cell), ceil.(Int, sqrt(12) .* cell)
+    total = zero(Vec3)
+    @inbounds for i in -direct[1]:direct[1], j in -direct[2]:direct[2],
+                  l in -direct[3]:direct[3]
+        i == j == l == 0 && continue
+        r = Vec3(i, j, l) .* cell
+        r2 = sum(abs2, r)
+        gaussian = 2 * exp(-pi * r2)
+        screened = erfc(sqrt(pi * r2)) / (r2 * sqrt(r2))
+        radial = screened + gaussian / r2
+        total = total .+ ((3screened + gaussian * (3 / r2 + 2pi)) .* r.^2 ./ r2 .-
+                          radial) ./ (4pi)
+    end
+    @inbounds for i in -reciprocal[1]:reciprocal[1], j in -reciprocal[2]:reciprocal[2],
+                  l in -reciprocal[3]:reciprocal[3]
+        i == j == l == 0 && continue
+        g = Vec3(i, j, l) ./ cell
+        g2 = sum(abs2, g)
+        total = total .- exp(-pi * g2) .* g.^2 ./ g2
+    end
+    return total .+ 1 / 3
+end
+
+"""
+Depolarization factors of the voxels of `grid`, or `nothing` for cubes, whose
+polarizability has the usual closed form.
+"""
+function _voxel_depolarization_3d(grid::VoxelGrid3D)
+    edges = Vec3(grid.dx, grid.dy, grid.dz)
+    ratio = maximum(edges) / minimum(edges)
+    ratio <= 1 + _CUBIC_VOXEL_TOLERANCE && return nothing
+    ratio <= _MAX_VOXEL_EDGE_RATIO || throw(ArgumentError(
+        "voxel edges $(Tuple(edges)) differ by more than a factor of " *
+        "$_MAX_VOXEL_EDGE_RATIO; use voxels with nearly equal edges."))
+    return _lattice_depolarization_3d(edges)
+end
+
+"""
+Polarizability `V chi (I + N chi)^-1` of a voxel with the diagonal
+depolarization factors `N`, for a relative material tensor `I + chi`.
+"""
+function _box_voxel_polarizability_3d(
+        material::SMatrix{S,S,ComplexF64,L}, volume::Real,
+        depolarization::SVector{S,Float64}, k::Float64,
+        radiative_correction::Bool) where {S,L}
+    V = _finite_positive_real_3d(volume, "volume")
+    identity = SMatrix{S,S,ComplexF64,L}(I)
+    chi = material - identity
+    denominator = identity + depolarization .* chi
+    for i in 1:S
+        real(chi[i, i]) > 0 && real(denominator[i, i]) <= 0 &&
+            throw(ArgumentError(
+                "voxels this elongated cannot represent the relative material " *
+                "constant $(material[i, i]); use voxels with nearly equal edges."))
+    end
+    inverse = _validated_clausius_mossotti_inverse_3d(
+        denominator, "Clausius-Mossotti denominator of a box voxel")
+    inverse === nothing && error(
+        "Clausius-Mossotti denominator of a box voxel is singular.")
+    alpha = chi * inverse
+    if radiative_correction
+        alpha = alpha / (identity + (1im * (k * cbrt(V))^3 / (6pi)) * alpha)
+    end
+    alpha = V * alpha
+    all(isfinite, alpha) || throw(OverflowError(
+        "Clausius-Mossotti polarizability is outside the representable ComplexF64 range."))
+    return alpha
+end
+
+_voxel_polarizability_3d(material, volume::Real, ::Nothing, k::Float64,
+                         radiative_correction::Bool) =
+    clausius_mossotti_polarizability(material, volume; k0=k, radiative_correction)
+
+_voxel_polarizability_3d(material::Number, volume::Real, depolarization::Vec3,
+                         k::Float64, radiative_correction::Bool) =
+    _voxel_polarizability_3d(ComplexF64(material) * _CI3_DDA, volume,
+                             depolarization, k, radiative_correction)
+
+_voxel_polarizability_3d(material::AbstractMatrix, volume::Real,
+                         depolarization::Vec3, k::Float64,
+                         radiative_correction::Bool) =
+    _box_voxel_polarizability_3d(_as_cmat3(material, "eps_r"), volume,
+                                 depolarization, k, radiative_correction)
+
 """
     dda_polarizabilities(grid, k0, eps_r; radiative_correction=false)
 
 Compute normalized electric polarizability for every voxel in `grid`.
+
+Cubic voxels have the Clausius-Mossotti polarizability of
+[`clausius_mossotti_polarizability`](@ref), which holds because the voxels
+around a voxel of a cube grid add nothing to the field of a uniform
+polarization `P` beyond `P/(3 eps0)`. In a grid of box voxels that field is
+`N_i P_i/eps0` with three different factors from a lattice sum, and the
+polarizability becomes `V (eps_r - 1)/(1 + N_i (eps_r - 1))` along axis `i`,
+a tensor even for an isotropic material. Cubic voxels are more accurate, and
+elongated voxels are rejected when they cannot represent the material.
 """
 function dda_polarizabilities(grid::VoxelGrid3D, k0::Real, eps_r;
                               radiative_correction::Bool=false)
@@ -703,19 +810,20 @@ function _dda_polarizabilities_from_coerced(
     length(epsv) == grid.nvoxels ||
         throw(DimensionMismatch(
             "eps_r length ($(length(epsv))) must match nvoxels ($(grid.nvoxels))."))
-    first_alpha = clausius_mossotti_polarizability(
-        epsv[1], grid.volumes[1];
-        k0=k,
-        radiative_correction=radiative_correction,
-    )
+    return _dda_polarizabilities_from_depolarization(
+        grid, k, epsv, radiative_correction, _voxel_depolarization_3d(grid))
+end
+
+function _dda_polarizabilities_from_depolarization(
+        grid::VoxelGrid3D, k::Float64, epsv::AbstractVector,
+        radiative_correction::Bool, depolarization)
+    first_alpha = _voxel_polarizability_3d(
+        epsv[1], grid.volumes[1], depolarization, k, radiative_correction)
     alpha = Vector{typeof(first_alpha)}(undef, grid.nvoxels)
     alpha[1] = first_alpha
     @inbounds for j in 2:grid.nvoxels
-        alpha[j] = clausius_mossotti_polarizability(
-            epsv[j], grid.volumes[j];
-            k0=k,
-            radiative_correction=radiative_correction,
-        )
+        alpha[j] = _voxel_polarizability_3d(
+            epsv[j], grid.volumes[j], depolarization, k, radiative_correction)
     end
     return alpha
 end
@@ -1649,8 +1757,10 @@ end
 """
     solve_dda_3d(grid, k0, eps_r, E_inc; radiative_correction=false)
 
-Solve the 3D vector material scattering problem for total electric fields at
-voxel centers.
+Solve the 3D vector material scattering problem for the electric fields that
+excite the voxels. [`total_field_dda_3d`](@ref) converts the result to the field
+inside the material.
+
 For `solver=:direct`, `max_matrix_bytes` bounds the combined raw payload of
 the retained dense system, LU factors and pivots, worst-case material vectors,
 and simultaneous flattened/returned field buffers.
@@ -1695,12 +1805,12 @@ function solve_dda_3d(grid::VoxelGrid3D, k0::Real, eps_r, E_inc::AbstractVector;
         fac = _factor_dense_linear_system(
             A, ComplexF64, "direct DDA factorization";
             exact_fallback_check=enforce_exact_work)
-        E_total_flat = _solve_factored_linear_system(
+        E_exc_flat = _solve_factored_linear_system(
             fac, A, rhs, "direct DDA solution";
             exact_fallback_check=enforce_exact_work)
-        E_total = _unflatten_fields_3d(E_total_flat, grid.nvoxels)
+        E_exc = _unflatten_fields_3d(E_exc_flat, grid.nvoxels)
         verified_factor = _ConditioningFactorization(fac, A)
-        return DDAResult3D(E_total, _unflatten_fields_3d(rhs, grid.nvoxels),
+        return DDAResult3D(E_exc, _unflatten_fields_3d(rhs, grid.nvoxels),
                            epsv, alpha, A, verified_factor, :direct, nothing,
                            grid, Float64(k0), radiative_correction)
     elseif solver == :gmres
@@ -1708,7 +1818,7 @@ function solve_dda_3d(grid::VoxelGrid3D, k0::Real, eps_r, E_inc::AbstractVector;
             grid, k0, eps_r;
             radiative_correction=radiative_correction,
         )
-        E_total_flat, stats = solve_gmres(
+        E_exc_flat, stats = solve_gmres(
             A, rhs;
             memory=memory,
             tol=tol,
@@ -1717,8 +1827,8 @@ function solve_dda_3d(grid::VoxelGrid3D, k0::Real, eps_r, E_inc::AbstractVector;
             check_gmres_convergence=check_gmres_convergence,
             check_true_residual=check_gmres_convergence,
         )
-        E_total = _unflatten_fields_3d(E_total_flat, grid.nvoxels)
-        return DDAResult3D(E_total, _unflatten_fields_3d(rhs, grid.nvoxels),
+        E_exc = _unflatten_fields_3d(E_exc_flat, grid.nvoxels)
+        return DDAResult3D(E_exc, _unflatten_fields_3d(rhs, grid.nvoxels),
                            A.eps_r, A.alpha, A, nothing, :gmres, stats,
                            grid, Float64(k0), radiative_correction)
     end
@@ -1740,9 +1850,9 @@ function _validate_dda_result_3d(
         throw(DimensionMismatch(
             "DDAResult3D grid has $(length(res.grid.volumes)) volumes, " *
             "expected $N."))
-    length(res.E_total) == N ||
+    length(res.E_exc) == N ||
         throw(DimensionMismatch(
-            "DDAResult3D E_total length $(length(res.E_total)) != $N."))
+            "DDAResult3D E_exc length $(length(res.E_exc)) != $N."))
     length(res.E_inc) == N ||
         throw(DimensionMismatch(
             "DDAResult3D E_inc length $(length(res.E_inc)) != $N."))
@@ -1764,9 +1874,9 @@ function _validate_dda_result_3d(
             throw(ArgumentError(
                 "DDAResult3D grid volume $j must be finite and positive, " *
                 "got $volume."))
-        all(isfinite, res.E_total[j]) ||
+        all(isfinite, res.E_exc[j]) ||
             throw(ArgumentError(
-                "DDAResult3D E_total[$j] must be finite."))
+                "DDAResult3D E_exc[$j] must be finite."))
         all(isfinite, res.E_inc[j]) ||
             throw(ArgumentError(
                 "DDAResult3D E_inc[$j] must be finite."))
@@ -1817,10 +1927,42 @@ function induced_dipoles_dda_3d(res::DDAResult3D)
     q = Vector{CVec3}(undef, N)
     for j in 1:N
         q[j] = _scaled_alpha_apply_3d(
-            res.alpha[j], res.E_total[j], 1.0,
+            res.alpha[j], res.E_exc[j], 1.0,
             "DDA induced dipole", j)
     end
     return q
+end
+
+# Factors s of the field that a voxel loses to its own dipole: E = E_exc - s .* q.
+function _voxel_own_field_factors_3d(
+        grid::VoxelGrid3D, k0::Float64, radiative_correction::Bool)
+    depolarization = something(_voxel_depolarization_3d(grid), Vec3(1/3, 1/3, 1/3))
+    return CVec3(depolarization / grid.volumes[1]) .+
+           (radiative_correction ? 1im * k0^3 / (6pi) : 0)
+end
+
+"""
+    total_field_dda_3d(result)
+
+Electric field inside the material at every voxel, as a `Vector{CVec3}`.
+
+The solver works with the field that excites each voxel, `result.E_exc`. The
+polarization of the voxel itself reduces it: for a cubic voxel the field inside
+is `3/(eps_r + 2) * E_exc`. Use this field for maps of the internal field and for
+absorbed power. A voxel of volume `V` absorbs `-k0*V*imag(eps_r)*norm(E)^2` times
+the power density of an incident plane wave of unit amplitude.
+"""
+function total_field_dda_3d(res::DDAResult3D)
+    dipoles = induced_dipoles_dda_3d(res)
+    factors = _voxel_own_field_factors_3d(res.grid, res.k0, res.radiative_correction)
+    return [_checked_total_field_3d(E - factors .* q, j)
+            for (j, (E, q)) in enumerate(zip(res.E_exc, dipoles))]
+end
+
+function _checked_total_field_3d(field::CVec3, voxel::Int)
+    all(isfinite, field) || throw(OverflowError(
+        "field inside voxel $voxel is outside the representable ComplexF64 range."))
+    return field
 end
 
 @noinline function _scattered_field_sum_bigfloat_dda_3d(
@@ -1836,7 +1978,7 @@ end
         @inbounds for j in 1:res.grid.nvoxels
             iszero(res.alpha[j]) && continue
             dipole = _alpha_apply_bigfloat_vector_3d(
-                res.alpha[j], res.E_total[j])
+                res.alpha[j], res.E_exc[j])
             contribution = _electric_dipole_value_bigfloat_3d(
                 observation, res.grid.centers[j], res.k0, dipole)
             for component in 1:3
@@ -1864,7 +2006,7 @@ function _scattered_field_sum_dda_3d(
             iszero(res.alpha[j]) && continue
             contribution = _electric_dipole_alpha_apply_3d(
                 observation, res.grid.centers[j], res.k0,
-                res.alpha[j], res.E_total[j])
+                res.alpha[j], res.E_exc[j])
             total += contribution
         end
     catch err
@@ -2033,7 +2175,7 @@ end
         @inbounds for j in 1:res.grid.nvoxels
             iszero(res.alpha[j]) && continue
             q = _alpha_apply_bigfloat_vector_3d(
-                res.alpha[j], res.E_total[j])
+                res.alpha[j], res.E_exc[j])
             projected = cross(cross(direction, q), direction) /
                         direction_norm_squared
             phase_argument = BigFloat(res.k0) * sum(
@@ -2073,7 +2215,7 @@ function _farfield_sum_dda_3d(
         @inbounds for j in 1:res.grid.nvoxels
             iszero(res.alpha[j]) && continue
             contribution = _farfield_alpha_contribution_dda_3d(
-                res.alpha[j], res.E_total[j], res.k0,
+                res.alpha[j], res.E_exc[j], res.k0,
                 supplied_direction, normalized_direction,
                 projection_direction, res.grid.centers[j],
                 projection_norm_squared)

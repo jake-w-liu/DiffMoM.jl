@@ -1,8 +1,8 @@
 # Types3D.jl -- Core data structures for 3D material volume solvers
 #
 # The 3D material path uses a vector discrete-dipole / volume-integral
-# discretization. Unknowns are the three components of the total electric field
-# at voxel centers.
+# discretization. Unknowns are the three components of the exciting electric
+# field at voxel centers: the incident field and the field of all other voxels.
 
 export VoxelGrid3D, DDAOperator3D, DDAAdjointOperator3D, DDAResult3D
 export EMDDAOperator3D, EMDDAResult3D, make_voxel_grid_3d
@@ -212,11 +212,13 @@ EMDDAOperator3D{TAlpha}(
 """
     EMDDAResult3D
 
-Result from a coupled electric-magnetic DDA solve.
+Result from a coupled electric-magnetic DDA solve. `E_exc[j]` and `H_exc[j]`
+excite voxel `j`: they contain the incident field and the fields of all other
+voxels. [`total_fields_em_dda_3d`](@ref) returns the fields inside the material.
 """
 struct EMDDAResult3D{TAlpha<:AbstractVector,TA<:AbstractMatrix{ComplexF64},TLU,TStats}
-    E_total::Vector{CVec3}
-    H_total::Vector{CVec3}
+    E_exc::Vector{CVec3}
+    H_exc::Vector{CVec3}
     E_inc::Vector{CVec3}
     H_inc::Vector{CVec3}
     alpha::TAlpha
@@ -230,14 +232,14 @@ struct EMDDAResult3D{TAlpha<:AbstractVector,TA<:AbstractMatrix{ComplexF64},TLU,T
     eta0::Float64
 end
 
-EMDDAResult3D(E_total::Vector{CVec3}, H_total::Vector{CVec3},
+EMDDAResult3D(E_exc::Vector{CVec3}, H_exc::Vector{CVec3},
               E_inc::Vector{CVec3}, H_inc::Vector{CVec3},
               alpha::TAlpha, A::TA, A_LU::TLU, solver::Symbol,
               stats::TStats, grid::VoxelGrid3D, k0::Real,
               radiative_correction::Bool) where
              {TAlpha<:AbstractVector,TA<:AbstractMatrix{ComplexF64},TLU,TStats} =
     EMDDAResult3D(
-        E_total, H_total, E_inc, H_inc, alpha, A, A_LU, solver,
+        E_exc, H_exc, E_inc, H_inc, alpha, A, A_LU, solver,
         stats, grid, Float64(k0), radiative_correction, _ETA0_DDA)
 
 """
@@ -362,13 +364,15 @@ end
 """
     DDAResult3D
 
-Result from a 3D discrete-dipole material solve. `alpha` is the normalized
-electric polarizability `p / (eps0 * E)` in cubic meters, so induced dipoles are
-`alpha[j] * E_total[j]`.
+Result from a 3D discrete-dipole material solve. `E_exc[j]` is the electric
+field that excites voxel `j`: the incident field and the field of all other
+voxels. `alpha` is the normalized polarizability in cubic meters, so
+`alpha[j] * E_exc[j]` is the induced dipole moment divided by `eps0`.
+[`total_field_dda_3d`](@ref) returns the electric field inside the material.
 """
 struct DDAResult3D{TEps<:AbstractVector,TAlpha<:AbstractVector,
                    TA<:AbstractMatrix{ComplexF64},TLU,TStats}
-    E_total::Vector{CVec3}
+    E_exc::Vector{CVec3}
     E_inc::Vector{CVec3}
     eps_r::TEps
     alpha::TAlpha

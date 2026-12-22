@@ -33,7 +33,7 @@ using DiffMoM, Test, LinearAlgebra, StaticArrays, Random
     incident = planewave_dda_3d(grid, Vec3(0, 0, 2pi), 1+.2im, Vec3(1, .3, 0))
     solved = solve_dda_3d(grid, 2pi, 2.5-.05im, incident)
     A = dda_operator_3d(grid, 2pi, 2.5-.05im)
-    x = reduce(vcat, solved.E_total)
+    x = reduce(vcat, solved.E_exc)
     output = A*x
     @test output ≈ reduce(vcat, incident) rtol=1e-12 atol=1e-14
     saved = copy(x)

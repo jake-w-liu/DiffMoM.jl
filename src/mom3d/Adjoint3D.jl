@@ -12,6 +12,13 @@ function _coerce_adjoint_rhs_3d(grad_E, n::Int, label::AbstractString)
     end
 end
 
+# Derivative of the polarizability of a box voxel with depolarization factors N.
+_dalpha_depsr_voxel(eps_r::ComplexF64, volume::Real, ::Nothing) =
+    _dalpha_depsr_clausius_mossotti(eps_r, volume)
+
+_dalpha_depsr_voxel(eps_r::ComplexF64, volume::Real, depolarization::Vec3) =
+    _CMat3DDA(Diagonal(volume ./ (1 .+ depolarization .* (eps_r - 1)).^2))
+
 function _dalpha_depsr_clausius_mossotti(eps_r::ComplexF64, volume::Real)
     abs(eps_r + 2) > 100 * eps(Float64) ||
         error("Clausius-Mossotti polarizability derivative is singular for eps_r near -2.")
@@ -38,7 +45,8 @@ function _validate_scalar_epsr_gradient_result_3d(
             throw(ArgumentError(
                 "gradient_epsr_dda_3d supports only scalar-permittivity " *
                 "DDA results; eps_r[$voxel] is a material tensor."))
-        res.alpha[voxel] isa Number ||
+        # An isotropic box voxel has a diagonal polarizability tensor.
+        res.alpha[voxel] isa Number || _voxel_depolarization_3d(res.grid) !== nothing ||
             throw(ArgumentError(
                 "gradient_epsr_dda_3d supports only scalar-polarizability " *
                 "DDA results; alpha[$voxel] is a tensor."))
@@ -50,21 +58,26 @@ end
     return _ieee_dense_extreme_factor(res.eps_r[voxel], Float64) ||
            _ieee_dense_extreme_factor(res.grid.volumes[voxel], Float64) ||
            any(value -> _ieee_dense_extreme_factor(value, Float64),
-               res.E_total[voxel])
+               res.E_exc[voxel])
 end
 
 # Keep the material derivative and interaction in extended range until their
 # contraction with lambda is complete. Either intermediate can underflow or
 # overflow in Float64 even when the returned real gradient is representable.
 @noinline function _dda_material_gradient_range_bigfloat(
-        res::DDAResult3D, lambda_flat::Vector{ComplexF64}, voxel::Int)
+        res::DDAResult3D, lambda_flat::Vector{ComplexF64}, voxel::Int,
+        depolarization::Union{Nothing,Vec3})
     return setprecision(BigFloat, _IEEE_DENSE_PRODUCT_FALLBACK_PRECISION) do
         eps_r = Complex{BigFloat}(res.eps_r[voxel])
-        abs(eps_r + 2) > 100 * eps(Float64) ||
-            error("Clausius-Mossotti polarizability derivative is singular for eps_r near -2.")
-        dalpha = 9 * BigFloat(res.grid.volumes[voxel]) / (eps_r + 2)^2
-        moment = _alpha_apply_bigfloat_vector_3d(
-            dalpha, res.E_total[voxel])
+        volume = BigFloat(res.grid.volumes[voxel])
+        moment = if depolarization === nothing
+            abs(eps_r + 2) > 100 * eps(Float64) ||
+                error("Clausius-Mossotti polarizability derivative is singular for eps_r near -2.")
+            _alpha_apply_bigfloat_vector_3d(
+                9 * volume / (eps_r + 2)^2, res.E_exc[voxel])
+        else
+            volume ./ (1 .+ depolarization .* (eps_r - 1)).^2 .* res.E_exc[voxel]
+        end
         total = zero(BigFloat)
         for observation_voxel in 1:res.grid.nvoxels
             observation_voxel == voxel && continue
@@ -105,13 +118,13 @@ function _dda_material_gradient_fast(
         res::DDAResult3D,
         lambda_flat::Vector{ComplexF64},
         voxel::Int,
-        dalpha::ComplexF64,
+        dalpha::Union{ComplexF64,_CMat3DDA},
 )
     total = 0.0
     magnitude_sum = 0.0
     product_count = 0
     source_center = res.grid.centers[voxel]
-    source_field = res.E_total[voxel]
+    source_field = res.E_exc[voxel]
     @inbounds for observation_voxel in 1:res.grid.nvoxels
         observation_voxel == voxel && continue
         lambda_value = _read_field_component(
@@ -157,13 +170,13 @@ end
     res::DDAResult3D,
     lambda_flat::Vector{ComplexF64},
     voxel::Int,
-    dalpha::ComplexF64,
+    dalpha::Union{ComplexF64,_CMat3DDA},
 )
     return setprecision(
             BigFloat, _IEEE_DENSE_PRODUCT_FALLBACK_PRECISION) do
         total = zero(BigFloat)
         source_center = res.grid.centers[voxel]
-        source_field = res.E_total[voxel]
+        source_field = res.E_exc[voxel]
         @inbounds for observation_voxel in 1:res.grid.nvoxels
             observation_voxel == voxel && continue
             lambda_value = _read_field_component(
@@ -194,9 +207,30 @@ end
     end
 end
 
+# Derivative with respect to the exciting field for an objective of the field
+# inside the material, E = E_exc - s .* (alpha * E_exc).
+function _dda_total_field_pullback(res::DDAResult3D, grad_E::Vector{ComplexF64})
+    factors = _voxel_own_field_factors_3d(res.grid, res.k0, res.radiative_correction)
+    grad_exc = similar(grad_E)
+    for j in 1:res.grid.nvoxels
+        g = _read_field_component(grad_E, j)
+        value = g - adjoint(res.alpha[j]) * (conj.(factors) .* g)
+        for component in 1:3
+            grad_exc[_dda_index(j, component)] = value[component]
+        end
+    end
+    return grad_exc
+end
+
+function _checked_dda_field_kind(field::Symbol)
+    field in (:exciting, :total) || throw(ArgumentError(
+        "field must be :exciting or :total, got :$field."))
+    return field
+end
+
 """
-    solve_dda_adjoint_3d(res, grad_E_flat; solver=:direct, tol=1e-8,
-                         maxiter=200, memory=20,
+    solve_dda_adjoint_3d(res, grad_E_flat; field=:exciting, solver=:direct,
+                         tol=1e-8, maxiter=200, memory=20,
                          check_gmres_convergence=true)
 
 Solve the 3D DDA adjoint system
@@ -206,8 +240,13 @@ Solve the 3D DDA adjoint system
 for an existing `DDAResult3D`. For `J = real(E' * Q * E)`, pass
 `grad_E_flat = Q * E`; `gradient_epsr_dda_3d` applies the corresponding factor
 of two for real design parameters.
+
+`E` is the exciting field `res.E_exc` by default. For an objective of the field
+inside the material, `E = reduce(vcat, total_field_dda_3d(res))`, use
+`field=:total` here and pass `grad_E_total=Q * E` to `gradient_epsr_dda_3d`.
 """
 function solve_dda_adjoint_3d(res::DDAResult3D, grad_E_flat;
+                              field::Symbol=:exciting,
                               solver::Symbol=:direct,
                               tol::Float64=1e-8,
                               maxiter::Int=200,
@@ -218,6 +257,7 @@ function solve_dda_adjoint_3d(res::DDAResult3D, grad_E_flat;
         throw(ArgumentError(
             "Unsupported DDA adjoint solver: $solver " *
             "(expected :direct or :gmres)."))
+    _checked_dda_field_kind(field)
     _validate_dda_result_3d(res; require_system=true)
     if solver == :direct && res.A_LU === nothing && !(res.A isa Matrix)
         throw(ArgumentError(
@@ -226,6 +266,7 @@ function solve_dda_adjoint_3d(res::DDAResult3D, grad_E_flat;
             "forward result."))
     end
     rhs = _coerce_adjoint_rhs_3d(grad_E_flat, res.grid.nvoxels, "grad_E_flat")
+    field === :total && (rhs = _dda_total_field_pullback(res, rhs))
 
     if solver == :direct
         # Reuse the stored verified factorization of A when available. Solving
@@ -261,7 +302,7 @@ function solve_dda_adjoint_3d(res::DDAResult3D, grad_E_flat;
 end
 
 """
-    gradient_epsr_dda_3d(res, lambda)
+    gradient_epsr_dda_3d(res, lambda; grad_E_total=nothing)
 
 Return the real gradient with respect to one real scalar `eps_r` design
 parameter per voxel. This uses
@@ -269,9 +310,14 @@ parameter per voxel. This uses
     alpha = 3V * (eps_r - 1) / (eps_r + 2)
     d alpha / d eps_r = 9V / (eps_r + 2)^2
 
-and the DDA system convention `A_ij = delta_ij - G_ij * alpha_j`.
+for cubic voxels, the corresponding tensor for box voxels, and the DDA system
+convention `A_ij = delta_ij - G_ij * alpha_j`.
+
+The field inside a voxel also depends on its permittivity directly. For an
+objective of `total_field_dda_3d(res)`, pass the same derivative as
+`grad_E_total` that `solve_dda_adjoint_3d(...; field=:total)` received.
 """
-function gradient_epsr_dda_3d(res::DDAResult3D, lambda)
+function gradient_epsr_dda_3d(res::DDAResult3D, lambda; grad_E_total=nothing)
     N = _validate_dda_result_3d(res)
     _validate_scalar_epsr_gradient_result_3d(res, N)
     res.radiative_correction &&
@@ -282,6 +328,7 @@ function gradient_epsr_dda_3d(res::DDAResult3D, lambda)
 
     lambda_flat = _coerce_adjoint_rhs_3d(lambda, N, "lambda")
     grad = zeros(Float64, N)
+    depolarization = _voxel_depolarization_3d(res.grid)
 
     geometry_requires_bigfloat =
         _source_scaling_extreme_value(res.k0) ||
@@ -290,13 +337,15 @@ function gradient_epsr_dda_3d(res::DDAResult3D, lambda)
     for j in 1:N
         if geometry_requires_bigfloat ||
            _dda_material_gradient_range_requires_bigfloat(res, j)
-            grad[j] = _dda_material_gradient_range_bigfloat(res, lambda_flat, j)
+            grad[j] = _dda_material_gradient_range_bigfloat(
+                res, lambda_flat, j, depolarization)
             continue
         end
-        dalpha = _dalpha_depsr_clausius_mossotti(
-            ComplexF64(res.eps_r[j]), res.grid.volumes[j])
-        if _ieee_dense_extreme_factor(dalpha, Float64)
-            grad[j] = _dda_material_gradient_range_bigfloat(res, lambda_flat, j)
+        dalpha = _dalpha_depsr_voxel(
+            ComplexF64(res.eps_r[j]), res.grid.volumes[j], depolarization)
+        if any(value -> _ieee_dense_extreme_factor(value, Float64), dalpha)
+            grad[j] = _dda_material_gradient_range_bigfloat(
+                res, lambda_flat, j, depolarization)
             continue
         end
         total, needs_exact = _dda_material_gradient_fast(
@@ -308,6 +357,24 @@ function gradient_epsr_dda_3d(res::DDAResult3D, lambda)
         end
         grad[j] = value
     end
+    grad_E_total === nothing || _add_dda_total_field_gradient!(
+        grad, res, _coerce_adjoint_rhs_3d(grad_E_total, N, "grad_E_total"),
+        depolarization)
+    return grad
+end
 
+# The field inside a voxel is E = E_exc - s .* (alpha * E_exc).
+function _add_dda_total_field_gradient!(
+        grad::Vector{Float64}, res::DDAResult3D, grad_E::Vector{ComplexF64},
+        depolarization)
+    factors = _voxel_own_field_factors_3d(res.grid, res.k0, false)
+    for j in eachindex(grad)
+        dalpha = _dalpha_depsr_voxel(
+            ComplexF64(res.eps_r[j]), res.grid.volumes[j], depolarization)
+        dE = -factors .* (dalpha * res.E_exc[j])
+        grad[j] += 2real(dot(_read_field_component(grad_E, j), dE))
+    end
+    all(isfinite, grad) || throw(OverflowError(
+        "DDA material gradient is outside the representable Float64 range."))
     return grad
 end

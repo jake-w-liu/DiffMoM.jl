@@ -1,7 +1,7 @@
 # EMDDA3D.jl -- Coupled electric-magnetic 3D discrete-dipole solver
 #
-# Convention: exp(+i omega t), matching DDA3D.jl. Unknowns are total
-# electric and magnetic fields at voxel centers. The induced normalized dipoles
+# Convention: exp(+i omega t), matching DDA3D.jl. Unknowns are the electric and
+# magnetic fields that excite each voxel. The induced normalized dipoles
 # are [q; m] = alpha6 * [E; H], where q = p / eps0 and m is the magnetic dipole
 # moment. The free-space interaction uses the same electric dyadic as DDA3D and
 # its electromagnetic dual.
@@ -10,7 +10,7 @@ export BianisotropicPolarizability3D
 export magnetic_clausius_mossotti_polarizability
 export bianisotropic_clausius_mossotti_polarizability, em_dda_polarizabilities
 export em_dda_operator_3d, assemble_em_dda_3d, solve_em_dda_3d
-export planewave_em_dda_3d, induced_dipoles_em_dda_3d
+export planewave_em_dda_3d, induced_dipoles_em_dda_3d, total_fields_em_dda_3d
 export scattered_fields_em_dda_3d, farfield_em_dda_3d
 
 const _CVec6DDA = SVector{6,ComplexF64}
@@ -19,7 +19,7 @@ const _CMat6DDA = SMatrix{6,6,ComplexF64,36}
 """
     BianisotropicPolarizability3D(alpha6)
 
-Validated per-voxel `6 x 6` polarizability mapping total fields
+Validated per-voxel `6 x 6` polarizability mapping exciting fields
 `(Ex,Ey,Ez,Hx,Hy,Hz)` to normalized electric and magnetic dipoles
 `(qx,qy,qz,mx,my,mz)`.
 """
@@ -271,11 +271,31 @@ returned polarizability acts on the solver fields `[E; H]` and returns
     return _CMat6DDA(Tuple(converted))
 end
 
+_bianisotropic_voxel_polarizability_3d(
+        material, volume::Real, ::Nothing, k::Float64,
+        radiative_correction::Bool, eta0::Real) =
+    bianisotropic_clausius_mossotti_polarizability(
+        material, volume; k0=k, radiative_correction, eta0)
+
+function _bianisotropic_voxel_polarizability_3d(
+        material, volume::Real, depolarization::Vec3, k::Float64,
+        radiative_correction::Bool, eta0::Real)
+    eta = _finite_positive_real_3d(eta0, "eta0")
+    C = material isa BianisotropicMaterial3D ? material.C6 :
+        _as_cmat6_3d(material, "C6")
+    alpha = _box_voxel_polarizability_3d(
+        C, volume, vcat(depolarization, depolarization), k, radiative_correction)
+    _transformed_alpha6_isfinite_3d(alpha, eta) || throw(OverflowError(
+        "Bianisotropic Clausius-Mossotti polarizability is outside the representable ComplexF64 range."))
+    return _transform_normalized_alpha6_3d(alpha, eta)
+end
+
 """
     em_dda_polarizabilities(grid, k0, eps_r, mu_r; radiative_correction=false)
 
 Compute block-diagonal coupled electric-magnetic polarizability matrices for
-magnetodielectric voxels.
+magnetodielectric voxels. Voxels with unequal edges are treated as described in
+[`dda_polarizabilities`](@ref).
 """
 function em_dda_polarizabilities(grid::VoxelGrid3D, k0::Real, eps_r, mu_r;
                                  radiative_correction::Bool=false)
@@ -283,17 +303,12 @@ function em_dda_polarizabilities(grid::VoxelGrid3D, k0::Real, eps_r, mu_r;
     epsv = _coerce_epsr_material_3d(eps_r, grid.nvoxels)
     muv = _coerce_mur_material_3d(mu_r, grid.nvoxels)
     alpha = Vector{_CMat6DDA}(undef, grid.nvoxels)
+    depolarization = _voxel_depolarization_3d(grid)
     for j in 1:grid.nvoxels
-        alpha_e = clausius_mossotti_polarizability(
-            epsv[j], grid.volumes[j];
-            k0=k,
-            radiative_correction=radiative_correction,
-        )
-        alpha_m = magnetic_clausius_mossotti_polarizability(
-            muv[j], grid.volumes[j];
-            k0=k,
-            radiative_correction=radiative_correction,
-        )
+        alpha_e, alpha_m = map((epsv[j], muv[j])) do material
+            _voxel_polarizability_3d(material, grid.volumes[j],
+                                     depolarization, k, radiative_correction)
+        end
         alpha[j] = _blockdiag_alpha6(alpha_e, alpha_m)
     end
     return alpha
@@ -310,21 +325,15 @@ function em_dda_polarizabilities(grid::VoxelGrid3D, k0::Real,
                                  radiative_correction::Bool=false,
                                  eta0::Real=_ETA0_DDA)
     k = _finite_nonnegative_k0_3d(k0)
-    alpha = bianisotropic_clausius_mossotti_polarizability(
-        material, grid.volumes[1];
-        k0=k,
-        radiative_correction=radiative_correction,
-        eta0=eta0,
-    )
+    depolarization = _voxel_depolarization_3d(grid)
+    alpha = _bianisotropic_voxel_polarizability_3d(
+        material, grid.volumes[1], depolarization, k, radiative_correction, eta0)
     out = Vector{_CMat6DDA}(undef, grid.nvoxels)
     for j in 1:grid.nvoxels
         out[j] = grid.volumes[j] == grid.volumes[1] ? alpha :
-            bianisotropic_clausius_mossotti_polarizability(
-                material, grid.volumes[j];
-                k0=k,
-                radiative_correction=radiative_correction,
-                eta0=eta0,
-            )
+            _bianisotropic_voxel_polarizability_3d(
+                material, grid.volumes[j], depolarization, k,
+                radiative_correction, eta0)
     end
     return out
 end
@@ -336,12 +345,10 @@ function em_dda_polarizabilities(grid::VoxelGrid3D, k0::Real,
     length(materials) == grid.nvoxels ||
         error("bianisotropic material length ($(length(materials))) must match nvoxels ($(grid.nvoxels)).")
     k = _finite_nonnegative_k0_3d(k0)
-    return [bianisotropic_clausius_mossotti_polarizability(
-                materials[j], grid.volumes[j];
-                k0=k,
-                radiative_correction=radiative_correction,
-                eta0=eta0,
-            ) for j in 1:grid.nvoxels]
+    depolarization = _voxel_depolarization_3d(grid)
+    return [_bianisotropic_voxel_polarizability_3d(
+                materials[j], grid.volumes[j], depolarization, k,
+                radiative_correction, eta0) for j in 1:grid.nvoxels]
 end
 
 @inline function _grad_g_cross_3d(r::Vec3, rp::Vec3, k::Float64, q::CVec3)
@@ -876,10 +883,10 @@ function _solve_em_dda_from_operator(grid::VoxelGrid3D, k0::Real, Aop,
         total_flat = _solve_factored_linear_system(
             fac, A, rhs, "direct EM DDA solution";
             exact_fallback_check=enforce_exact_work)
-        E_total, H_total = _unflatten_em_fields_3d(total_flat, grid.nvoxels)
+        E_exc, H_exc = _unflatten_em_fields_3d(total_flat, grid.nvoxels)
         E_rhs, H_rhs = _unflatten_em_fields_3d(rhs, grid.nvoxels)
         verified_factor = _ConditioningFactorization(fac, A)
-        return EMDDAResult3D(E_total, H_total, E_rhs, H_rhs,
+        return EMDDAResult3D(E_exc, H_exc, E_rhs, H_rhs,
                              Aop.alpha, A, verified_factor, :direct, nothing,
                              grid, Float64(k0), Aop.radiative_correction,
                              Aop.eta0)
@@ -893,9 +900,9 @@ function _solve_em_dda_from_operator(grid::VoxelGrid3D, k0::Real, Aop,
             check_gmres_convergence=check_gmres_convergence,
             check_true_residual=check_gmres_convergence,
         )
-        E_total, H_total = _unflatten_em_fields_3d(total_flat, grid.nvoxels)
+        E_exc, H_exc = _unflatten_em_fields_3d(total_flat, grid.nvoxels)
         E_rhs, H_rhs = _unflatten_em_fields_3d(rhs, grid.nvoxels)
-        return EMDDAResult3D(E_total, H_total, E_rhs, H_rhs,
+        return EMDDAResult3D(E_exc, H_exc, E_rhs, H_rhs,
                              Aop.alpha, Aop, nothing, reported_solver, stats,
                              grid, Float64(k0), Aop.radiative_correction,
                              Aop.eta0)
@@ -1065,12 +1072,12 @@ function _validate_em_dda_result_3d(
         throw(DimensionMismatch(
             "EMDDAResult3D grid has $(length(res.grid.volumes)) volumes, " *
             "expected $N."))
-    length(res.E_total) == N ||
+    length(res.E_exc) == N ||
         throw(DimensionMismatch(
-            "EMDDAResult3D E_total length $(length(res.E_total)) != $N."))
-    length(res.H_total) == N ||
+            "EMDDAResult3D E_exc length $(length(res.E_exc)) != $N."))
+    length(res.H_exc) == N ||
         throw(DimensionMismatch(
-            "EMDDAResult3D H_total length $(length(res.H_total)) != $N."))
+            "EMDDAResult3D H_exc length $(length(res.H_exc)) != $N."))
     length(res.E_inc) == N ||
         throw(DimensionMismatch(
             "EMDDAResult3D E_inc length $(length(res.E_inc)) != $N."))
@@ -1093,12 +1100,12 @@ function _validate_em_dda_result_3d(
             throw(ArgumentError(
                 "EMDDAResult3D grid volume $j must be finite and positive, " *
                 "got $volume."))
-        all(isfinite, res.E_total[j]) ||
+        all(isfinite, res.E_exc[j]) ||
             throw(ArgumentError(
-                "EMDDAResult3D E_total[$j] must be finite."))
-        all(isfinite, res.H_total[j]) ||
+                "EMDDAResult3D E_exc[$j] must be finite."))
+        all(isfinite, res.H_exc[j]) ||
             throw(ArgumentError(
-                "EMDDAResult3D H_total[$j] must be finite."))
+                "EMDDAResult3D H_exc[$j] must be finite."))
         all(isfinite, res.E_inc[j]) ||
             throw(ArgumentError(
                 "EMDDAResult3D E_inc[$j] must be finite."))
@@ -1140,11 +1147,26 @@ function induced_dipoles_em_dda_3d(res::EMDDAResult3D)
     m = Vector{CVec3}(undef, N)
     for j in 1:N
         dipoles = _scaled_alpha_apply_3d(
-            res.alpha[j], _join_em_field(res.E_total[j], res.H_total[j]),
+            res.alpha[j], _join_em_field(res.E_exc[j], res.H_exc[j]),
             1.0, "EM DDA induced dipole", j)
         q[j], m[j] = _split_em_field(dipoles)
     end
     return q, m
+end
+
+"""
+    total_fields_em_dda_3d(result) -> (E, H)
+
+Electric and magnetic field inside the material at every voxel, the counterpart
+of [`total_field_dda_3d`](@ref) for the coupled solver.
+"""
+function total_fields_em_dda_3d(res::EMDDAResult3D)
+    q, m = induced_dipoles_em_dda_3d(res)
+    factors = _voxel_own_field_factors_3d(res.grid, res.k0, res.radiative_correction)
+    inside(fields, dipoles) =
+        [_checked_total_field_3d(field - factors .* dipole, j)
+         for (j, (field, dipole)) in enumerate(zip(fields, dipoles))]
+    return inside(res.E_exc, q), inside(res.H_exc, m)
 end
 
 @noinline function _scattered_fields_sum_bigfloat_em_dda_3d(
@@ -1158,7 +1180,7 @@ end
             contribution_E, contribution_H =
                 _em_alpha_interaction_apply_bigfloat_3d(
                     observation,res.grid.centers[j],res.k0,res.alpha[j],
-                    _join_em_field(res.E_total[j],res.H_total[j]),res.eta0,Val(true))
+                    _join_em_field(res.E_exc[j],res.H_exc[j]),res.eta0,Val(true))
             for component in 1:3
                 _source_exact_add_product!(total,component,budget,contribution_E[component])
                 _source_exact_add_product!(total,component+3,budget,contribution_H[component])
@@ -1189,7 +1211,7 @@ function _scattered_fields_sum_em_dda_3d(
                 _em_alpha_interaction_apply_3d(
                     observation, res.grid.centers[j], res.k0,
                     res.alpha[j],
-                    _join_em_field(res.E_total[j], res.H_total[j]),
+                    _join_em_field(res.E_exc[j], res.H_exc[j]),
                     res.eta0)
             total_E += contribution_E
             total_H += contribution_H
@@ -1347,7 +1369,7 @@ end
         @inbounds for j in 1:res.grid.nvoxels
             iszero(res.alpha[j]) && continue
             contribution_E,contribution_H=_em_farfield_alpha_contribution_bigfloat_3d(
-                res.alpha[j],_join_em_field(res.E_total[j],res.H_total[j]),
+                res.alpha[j],_join_em_field(res.E_exc[j],res.H_exc[j]),
                 res.k0,supplied_direction,res.grid.centers[j],eta,Val(true))
             for component in 1:3
                 _source_exact_add_product!(total,component,budget,contribution_E[component])
@@ -1394,7 +1416,7 @@ function _em_farfield_sum_3d(
             contribution_E, contribution_H =
                 _em_farfield_alpha_contribution_3d(
                     res.alpha[j],
-                    _join_em_field(res.E_total[j], res.H_total[j]),
+                    _join_em_field(res.E_exc[j], res.H_exc[j]),
                     res.k0, supplied_direction,
                     normalized_direction, projection_direction,
                     res.grid.centers[j], eta,

@@ -31,7 +31,7 @@ After this chapter, you should be able to:
 2. Derive the coupled-dipole (VIE) governing system from the volume polarization current.
 3. Construct the free-space electric dipole dyadic $\mathbf{G}_{EE}$ and explain why the self term is excluded.
 4. Compute the normalized Clausius-Mossotti polarizability and (optionally) the radiative correction.
-5. Excite the system with a transverse plane wave and solve for the total field via dense LU, matrix-free GMRES, or FFT-accelerated GMRES.
+5. Excite the system with a transverse plane wave, solve for the exciting fields via dense LU, matrix-free GMRES, or FFT-accelerated GMRES, and convert them to the field inside the material.
 6. Post-process induced dipoles, scattered near fields, far-field amplitude, and bistatic RCS.
 7. Extend to magnetodielectric and bianisotropic material via the coupled `6 x 6` EM DDA.
 8. Compute permittivity design gradients with the DDA adjoint.
@@ -88,11 +88,12 @@ radiates.
 
 Discretize the volume into $N$ uniform voxels of volume $V$ centered at
 $\mathbf{r}_i$. Each voxel is replaced by a single point dipole at its center
-whose normalized moment is proportional to the local field through a
-polarizability $\alpha_j$ (Section 4):
+whose normalized moment is proportional to the **exciting** field $\mathbf{E}_j$,
+the incident field plus the field of all *other* voxels, through a polarizability
+$\alpha_j$ (Section 4):
 
 ```math
-\mathbf{q}_j = \alpha_j\, \mathbf{E}(\mathbf{r}_j).
+\mathbf{q}_j = \alpha_j\, \mathbf{E}_j.
 ```
 
 Evaluating the integral equation at each voxel center, replacing the integral by
@@ -105,9 +106,10 @@ coupled-dipole / VIE governing system:
 \qquad i = 1, \dots, N.
 ```
 
-The unknowns are the **total** electric fields $\mathbf{E}_j$ at the voxel
-centers (three complex components each, so $3N$ scalar unknowns). In operator
-form the system matrix has the block structure
+The unknowns are the exciting electric fields $\mathbf{E}_j$ at the voxel
+centers (three complex components each, so $3N$ scalar unknowns). They are not
+the fields inside the material, because the field of the voxel itself is missing.
+Section 5.3 adds it. In operator form the system matrix has the block structure
 
 ```math
 A_{ij} = \delta_{ij}\,\mathbf{I}_3 - \mathbf{G}_{EE}(\mathbf{r}_i, \mathbf{r}_j)\,\alpha_j,
@@ -115,12 +117,11 @@ A_{ij} = \delta_{ij}\,\mathbf{I}_3 - \mathbf{G}_{EE}(\mathbf{r}_i, \mathbf{r}_j)
 
 i.e. identity on the diagonal minus the interaction blocks off-diagonal. This is
 exactly the convention used throughout (`assemble_dda_3d`, the matrix-free
-`DDAOperator3D` matvec, and the adjoint). Once the total fields are known, the
+`DDAOperator3D` matvec, and the adjoint). Once the exciting fields are known, the
 induced dipoles and all observables follow by direct evaluation.
 
-> **Note.** Because the unknown is the *total* field at each center and the self
-> interaction is absorbed into $\alpha$, a vacuum voxel ($\varepsilon_r = 1$)
-> gets $\alpha = 0$ and contributes nothing. You can therefore carve an
+> **Note.** Because the self interaction is absorbed into $\alpha$, a vacuum
+> voxel ($\varepsilon_r = 1$) gets $\alpha = 0$ and contributes nothing. You can therefore carve an
 > arbitrary shape out of a box grid simply by setting $\varepsilon_r = 1$
 > outside it.
 
@@ -162,7 +163,7 @@ a symmetry verified in the test suite to $< 10^{-13}$.
 ## 4. Polarizability: Clausius-Mossotti
 
 The polarizability $\alpha_j$ closes the system by relating each voxel's induced
-dipole to its local total field. The package uses the **normalized** electric
+dipole to the field that excites it. The package uses the **normalized** electric
 polarizability $\alpha = \mathbf{p}/(\varepsilon_0 \mathbf{E})$, which has units
 of volume (m$^3$), so the induced normalized dipole is simply
 $\mathbf{q} = \alpha\,\mathbf{E}$.
@@ -196,7 +197,35 @@ the code raises an error in that regime.
 > is not exactly the smooth sphere, so expect $\sim 0.5$--$1\%$ relative error at
 > a $7^3$ grid (Section 8).
 
-### 4.2 The Radiative Correction (Optional, Off by Default)
+### 4.2 Voxels with Unequal Edges
+
+The Clausius-Mossotti form belongs to cubic voxels. In a uniformly polarized cube
+grid the dipoles around a voxel cancel, and the exciting field exceeds the field
+$\mathbf{E}$ inside the material by $\mathbf{P}/(3\varepsilon_0)$, where
+$\mathbf{P}$ is the dipole moment per unit volume. In a grid of box voxels the
+neighbors no longer cancel, and the excess becomes
+
+```math
+E_{\text{exc},i} = E_i + N_i\,\frac{P_i}{\varepsilon_0},
+\qquad N_x + N_y + N_z = 1,
+\qquad
+\alpha_{0,i} = V\,\frac{\varepsilon_r - 1}{1 + N_i\,(\varepsilon_r - 1)}.
+```
+
+The package computes the factors $N_i$ from a lattice sum. They depend on the edge
+ratios only: a cube has $N_i = 1/3$, and voxels twice as long along $z$ have
+$N_x = N_y = 0.719$ and $N_z = -0.438$. The polarizability of an isotropic
+material is then a diagonal tensor.
+
+**Use cubic voxels where you can.** Elongated voxels need more cells for the same
+accuracy. For a cube of $\varepsilon_r = 2$, eight cubic cells per edge give the
+static polarizability within 0.1 %. Halving the number of cells along one edge
+raises the error to 3 % and 9 %, depending on the direction of the field, and
+these errors fall under refinement. GMRES also needs more iterations. An
+`ArgumentError` reports voxels too elongated for the material, which happens when
+$1 + N_i\,(\varepsilon_r - 1)$ is no longer positive for $\varepsilon_r > 1$.
+
+### 4.3 The Radiative Correction (Optional, Off by Default)
 
 The bare electrostatic $\alpha_0$ does not conserve energy at finite frequency.
 The leading-order radiation-reaction correction, in the $e^{+i\omega t}$
@@ -240,7 +269,7 @@ the $e^{-ikR}$ convention from Section 1.
 ### 5.2 Solving the System
 
 `solve_dda_3d(grid, k0, eps_r, E_inc; solver=...)` returns a `DDAResult3D`
-holding the total fields, polarizabilities, and solver metadata. Two solver
+holding the exciting fields, polarizabilities, and solver metadata. Two solver
 modes are available:
 
 | `solver` | Operator | Cost | Use when |
@@ -265,8 +294,24 @@ matvecs that match the dense operator to machine precision (Section 6).
 From a solved `DDAResult3D`:
 
 - `induced_dipoles_dda_3d(res)` returns $\mathbf{q}_j = \alpha_j \mathbf{E}_j$ per voxel. Vacuum voxels yield zero.
+- `total_field_dda_3d(res)` returns the electric field inside the material.
 - `scattered_field_dda_3d(res, r_obs)` sums the radiated near field of all induced dipoles at observation points (which must not coincide with voxel centers).
 - `farfield_dda_3d(res, rhat)` returns the far-field amplitude.
+
+The solved unknown `res.E_exc` is the exciting field. The polarization of the voxel
+itself weakens it, so the field inside a cubic voxel is
+
+```math
+\mathbf{E}^{\text{tot}}_j = \mathbf{E}_j - \frac{\mathbf{q}_j}{3V}
+   = \frac{3}{\varepsilon_r + 2}\,\mathbf{E}_j.
+```
+
+`total_field_dda_3d` applies the matching factors to box voxels, tensor materials
+and the radiative correction. Use this field for field maps and absorbed power. The
+polarization then satisfies
+$\mathbf{q}_j = V(\varepsilon_r - 1)\,\mathbf{E}^{\text{tot}}_j$, as it must in
+the material. `total_fields_em_dda_3d` is the counterpart for the coupled solver of
+Section 7.
 
 The far-field amplitude $\mathbf{F}(\hat{\mathbf{r}})$, defined by
 $\mathbf{E}^{\text{scat}}(\mathbf{r}) \sim \dfrac{e^{-ikr}}{r}\mathbf{F}(\hat{\mathbf{r}})$,
@@ -323,7 +368,8 @@ mapping $[\mathbf{E}; \mathbf{H}] \to [\mathbf{q}; \mathbf{m}]$.
 The magnetic dipole uses the *same* Clausius-Mossotti form with $\mu_r$ in place
 of $\varepsilon_r$, so $\mathbf{m} = \alpha_m \mathbf{H}$ with
 $\alpha_m = 3V(\mu_r - 1)/(\mu_r + 2)$
-(`magnetic_clausius_mossotti_polarizability`). The cross terms come from the
+(`magnetic_clausius_mossotti_polarizability`). Box voxels use the factors of
+Section 4.2 for both dipoles. The cross terms come from the
 electromagnetic dual of the electric dyadic. With $G = e^{-ikR}/(4\pi R)$ and the
 gradient factor $\partial_R G = (-ik - 1/R)\,G$,
 
@@ -520,6 +566,8 @@ hold the tight allocation budget asserted by the tests.
 - **Transverse polarization.** `planewave_dda_3d` requires $|\hat{\mathbf{k}}\cdot\hat{\mathbf{p}}| \le 10^{-10}$; a non-transverse polarization errors.
 - **Clausius-Mossotti singularity.** $\varepsilon_r$ (or $\mu_r$, or $\mathsf{C}_6$) near the $-2$ resonance makes the polarizability singular and raises an error.
 - **Grid validity.** `VoxelGrid3D` requires $n_x, n_y, n_z \ge 1$ and strictly increasing ranges. The operator constructors require $k_0 > 0$.
+- **Voxel shape.** Cubic voxels are the most accurate. Elongated voxels need more cells and more iterations, and combinations of shape and material that they cannot represent raise an error (Section 4.2).
+- **Exciting and internal field.** `res.E_exc` contains the incident field and the field of the other voxels. The field inside the material is `total_field_dda_3d(res)`. The two differ by the factor $(\varepsilon_r + 2)/3$ in cubic voxels.
 - **Finite-voxel accuracy.** The $3V$ Clausius-Mossotti form matches the smooth-sphere Rayleigh reference only in the low-frequency limit and improves under refinement -- it is not exact at a finite voxel count.
 
 ---
@@ -528,7 +576,8 @@ hold the tight allocation budget asserted by the tests.
 
 For gradient-based design of a real per-voxel permittivity, the DDA path
 provides an adjoint sensitivity that mirrors the surface-EFIE adjoint workflow.
-Given an objective $J = \Re(\mathbf{E}^{\dagger}\,\mathbf{Q}\,\mathbf{E})$:
+Given an objective $J = \Re(\mathbf{E}^{\dagger}\,\mathbf{Q}\,\mathbf{E})$ of
+the exciting field:
 
 1. Solve the forward system for $\mathbf{E}$.
 2. Solve the adjoint system $A^{\dagger}\boldsymbol{\lambda} = \mathbf{Q}\mathbf{E}$ with `solve_dda_adjoint_3d` (the `:direct` mode reuses the stored verified dense factorization from the forward solve).
@@ -547,14 +596,27 @@ Given an objective $J = \Re(\mathbf{E}^{\dagger}\,\mathbf{Q}\,\mathbf{E})$:
 
 ```julia
 res = solve_dda_3d(grid, k0, epsv, E_inc)          # :direct keeps the LU
-E = reduce(vcat, res.E_total)
+E = reduce(vcat, res.E_exc)
 lambda = solve_dda_adjoint_3d(res, weights .* E)   # grad_E_flat = Q * E
 grad = gradient_epsr_dda_3d(res, lambda)           # dJ/d eps_r per voxel (real)
 ```
 
+An objective of the field inside the material, such as focusing into a lens or
+absorption, needs two keywords. `field=:total` converts the derivative for the
+adjoint solve, and `grad_E_total` adds the direct dependence of the internal field
+on the permittivity of its own voxel:
+
+```julia
+E = reduce(vcat, total_field_dda_3d(res))
+dJ = weights .* E
+lambda = solve_dda_adjoint_3d(res, dJ; field=:total)
+grad = gradient_epsr_dda_3d(res, lambda; grad_E_total=dJ)
+```
+
 The adjoint supports **only the uncorrected** Clausius-Mossotti $\alpha$ (it
 errors if `radiative_correction=true`) and differentiates a single real scalar
-$\varepsilon_r$ per voxel, not tensors.
+$\varepsilon_r$ per voxel, not tensors. For box voxels it uses
+$\partial\alpha_i/\partial\varepsilon_r = V/(1 + N_i(\varepsilon_r - 1))^2$.
 
 ---
 
@@ -568,8 +630,8 @@ $\varepsilon_r$ per voxel, not tensors.
 | Electric operators | `dda_operator_3d`, `assemble_dda_3d`, `DDAOperator3D` | `src/mom3d/DDA3D.jl`, `src/mom3d/Types3D.jl` |
 | Excitation | `planewave_dda_3d` | `src/mom3d/DDA3D.jl` |
 | Solve | `solve_dda_3d` | `src/mom3d/DDA3D.jl` |
-| Observables | `induced_dipoles_dda_3d`, `scattered_field_dda_3d`, `farfield_dda_3d` | `src/mom3d/DDA3D.jl` |
-| EM / bianisotropic | `magnetic_clausius_mossotti_polarizability`, `bianisotropic_clausius_mossotti_polarizability`, `em_dda_operator_3d`, `solve_em_dda_3d`, `planewave_em_dda_3d`, `farfield_em_dda_3d`, `BianisotropicPolarizability3D` | `src/mom3d/EMDDA3D.jl` |
+| Observables | `induced_dipoles_dda_3d`, `total_field_dda_3d`, `scattered_field_dda_3d`, `farfield_dda_3d` | `src/mom3d/DDA3D.jl` |
+| EM / bianisotropic | `magnetic_clausius_mossotti_polarizability`, `bianisotropic_clausius_mossotti_polarizability`, `em_dda_operator_3d`, `solve_em_dda_3d`, `planewave_em_dda_3d`, `total_fields_em_dda_3d`, `farfield_em_dda_3d`, `BianisotropicPolarizability3D` | `src/mom3d/EMDDA3D.jl` |
 | FFT acceleration | `fft_dda_operator_3d`, `fft_em_dda_operator_3d` | `src/mom3d/FFTDDA3D.jl` |
 | Adjoint / gradient | `solve_dda_adjoint_3d`, `gradient_epsr_dda_3d` | `src/mom3d/Adjoint3D.jl` |
 | Reference oracle | `mie_bistatic_rcs_dielectric` | `src/postprocessing/Mie.jl` |

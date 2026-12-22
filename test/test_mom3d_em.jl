@@ -123,11 +123,11 @@ end
         limited_res = solve_em_dda_3d(
             grid, k0, 1.0 + 0im, 1.0 + 0im, E_inc, H_inc;
             max_matrix_bytes=direct_em_dda_bytes)
-        @test limited_res.E_total == res.E_total
-        @test limited_res.H_total == res.H_total
+        @test limited_res.E_exc == res.E_exc
+        @test limited_res.H_exc == res.H_exc
 
-        @test norm(reduce(vcat, res.E_total) - reduce(vcat, E_inc)) < 1e-13
-        @test norm(reduce(vcat, res.H_total) - reduce(vcat, H_inc)) < 1e-13
+        @test norm(reduce(vcat, res.E_exc) - reduce(vcat, E_inc)) < 1e-13
+        @test norm(reduce(vcat, res.H_exc) - reduce(vcat, H_inc)) < 1e-13
         q, m = induced_dipoles_em_dda_3d(res)
         @test all(iszero, q)
         @test all(iszero, m)
@@ -139,7 +139,7 @@ end
             res, [Vec3(NaN, 0.0, 0.0)])
         @test all(iszero, farfield_em_dda_3d(res, extreme_direction))
         malformed_result = EMDDAResult3D(
-            CVec3[], res.H_total, res.E_inc, res.H_inc, res.alpha,
+            CVec3[], res.H_exc, res.E_inc, res.H_inc, res.alpha,
             res.A, res.A_LU, res.solver, res.stats,
             res.grid, res.k0, res.radiative_correction, res.eta0)
         @test_throws DimensionMismatch induced_dipoles_em_dda_3d(
@@ -407,8 +407,8 @@ end
             grid, k, alpha6, incident_E, incident_H)
         solution = ComplexF64[]
         for j in 1:grid.nvoxels
-            append!(solution, result.E_total[j])
-            append!(solution, result.H_total[j])
+            append!(solution, result.E_exc[j])
+            append!(solution, result.H_exc[j])
         end
         @test all(isfinite, solution)
         @test all(
@@ -429,8 +429,8 @@ end
         res_e = solve_dda_3d(grid, k0, epsr, E_inc)
         res_em = solve_em_dda_3d(grid, k0, epsr, 1.0 + 0im, E_inc, H_inc)
 
-        @test norm(reduce(vcat, res_em.E_total) - reduce(vcat, res_e.E_total)) /
-              norm(reduce(vcat, res_e.E_total)) < 1e-13
+        @test norm(reduce(vcat, res_em.E_exc) - reduce(vcat, res_e.E_exc)) /
+              norm(reduce(vcat, res_e.E_exc)) < 1e-13
 
         q_em, m_em = induced_dipoles_em_dda_3d(res_em)
         q_e = induced_dipoles_dda_3d(res_e)
@@ -449,8 +449,8 @@ end
         alpha_m = magnetic_clausius_mossotti_polarizability(mur, grid.volumes[1])
         q, m = induced_dipoles_em_dda_3d(res)
 
-        @test res.E_total[1] ≈ E_inc[1] atol=1e-14
-        @test res.H_total[1] ≈ H_inc[1] atol=1e-14
+        @test res.E_exc[1] ≈ E_inc[1] atol=1e-14
+        @test res.H_exc[1] ≈ H_inc[1] atol=1e-14
         @test norm(q[1]) < 1e-15
         @test m[1] ≈ alpha_m * H_inc[1] atol=1e-16
         farfield_em_dda_3d(res, Vec3(0.0, 1.0, 0.0))
@@ -550,7 +550,7 @@ end
 
     @testset "Far-field accumulation exponent range" begin
         grid = VoxelGrid3D(
-            (0.0, 32.0), (0.0, 1.0), (0.0, 1.0), 4, 1, 1)
+            (0.0, 8.0), (0.0, 2.0), (0.0, 2.0), 4, 1, 1)
         k = 1.0
         epsr = 1.0e16 + 0im
         mur = 1.0 + 0im
@@ -596,9 +596,9 @@ end
             terms_H = CVec3[]
             for j in 1:grid.nvoxels
                 field = Complex{BigFloat}[
-                    result.E_total[j][1], result.E_total[j][2],
-                    result.E_total[j][3], result.H_total[j][1],
-                    result.H_total[j][2], result.H_total[j][3],
+                    result.E_exc[j][1], result.E_exc[j][2],
+                    result.E_exc[j][3], result.H_exc[j][1],
+                    result.H_exc[j][2], result.H_exc[j][3],
                 ]
                 dipoles = Complex{BigFloat}.(result.alpha[j]) * field
                 q = dipoles[1:3]
@@ -801,8 +801,8 @@ end
         expected = alpha6 * x
         q, m = induced_dipoles_em_dda_3d(res)
 
-        @test res.E_total[1] ≈ E_inc[1] atol=1e-14
-        @test res.H_total[1] ≈ H_inc[1] atol=1e-14
+        @test res.E_exc[1] ≈ E_inc[1] atol=1e-14
+        @test res.H_exc[1] ≈ H_inc[1] atol=1e-14
         @test q[1] ≈ CVec3(expected[1], expected[2], expected[3]) atol=1e-16
         @test m[1] ≈ CVec3(expected[4], expected[5], expected[6]) atol=1e-16
     end
@@ -843,7 +843,7 @@ end
 
     @testset "Custom background impedance propagation" begin
         grid = VoxelGrid3D(
-            (-0.5, 0.5), (-0.1, 0.1), (-0.1, 0.1), 2, 1, 1)
+            (-0.2, 0.2), (-0.1, 0.1), (-0.1, 0.1), 2, 1, 1)
         C6 = Matrix{ComplexF64}(I, 6, 6)
         C6[1:3, 1:3] .*= 2
         C6[4:6, 4:6] .*= 3
@@ -1278,15 +1278,15 @@ end
                                     E_inc, H_inc;
                                     solver=:gmres, tol=1e-12, maxiter=50)
 
-        @test norm(reduce(vcat, res_gmres.E_total) - reduce(vcat, res_direct.E_total)) /
-              norm(reduce(vcat, res_direct.E_total)) < 1e-10
-        @test norm(reduce(vcat, res_gmres.H_total) - reduce(vcat, res_direct.H_total)) /
-              norm(reduce(vcat, res_direct.H_total)) < 1e-10
+        @test norm(reduce(vcat, res_gmres.E_exc) - reduce(vcat, res_direct.E_exc)) /
+              norm(reduce(vcat, res_direct.E_exc)) < 1e-10
+        @test norm(reduce(vcat, res_gmres.H_exc) - reduce(vcat, res_direct.H_exc)) /
+              norm(reduce(vcat, res_direct.H_exc)) < 1e-10
         @test res_gmres.A isa EMDDAOperator3D
         @test res_gmres.A_LU === nothing
         @test res_gmres.solver == :gmres
 
-        @test_throws ErrorException solve_em_dda_3d(
+        @test_throws GMRESConvergenceError solve_em_dda_3d(
             grid, k0, 2.3 + 0.02im, 1.5 + 0.01im, E_inc, H_inc;
             solver=:gmres, tol=1e-14, maxiter=1, memory=1,
         )

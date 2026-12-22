@@ -324,9 +324,9 @@ println("\n── Test 46: 3D vector material DDA solver ──")
         limited_res = solve_dda_3d(
             grid, k0, 1.0 + 0im, E_inc;
             max_matrix_bytes=direct_dda_bytes)
-        @test limited_res.E_total == res.E_total
+        @test limited_res.E_exc == res.E_exc
 
-        @test norm(reduce(vcat, res.E_total) - reduce(vcat, E_inc)) < 1e-13
+        @test norm(reduce(vcat, res.E_exc) - reduce(vcat, E_inc)) < 1e-13
         @test norm(scattered_field_dda_3d(res, [Vec3(1.0, 0.0, 0.0)])[1]) < 1e-13
         @test_throws ArgumentError scattered_field_dda_3d(
             res, [Vec3(NaN, 0.0, 0.0)])
@@ -446,7 +446,7 @@ println("\n── Test 46: 3D vector material DDA solver ──")
         E_inc = [CVec3(1.0 + 0im, 0.0 + 0im, 0.0 + 0im),
                  CVec3(1.0 + 0im, 0.0 + 0im, 0.0 + 0im)]
         result = solve_dda_3d(grid, 1.0, 2.0, E_inc)
-        @test all(isfinite, reduce(vcat, result.E_total))
+        @test all(isfinite, reduce(vcat, result.E_exc))
         @test all(isfinite, scattered_field_dda_3d(
             result, [Vec3(3spacing, spacing / 2, spacing / 2)])[1])
         @test all(isfinite, gradient_epsr_dda_3d(
@@ -487,7 +487,7 @@ println("\n── Test 46: 3D vector material DDA solver ──")
                 distance = sqrt(sum(abs2, separation))
                 direction = separation / distance
                 dipole = Complex{BigFloat}(result.alpha[j]) .*
-                          Complex{BigFloat}.(result.E_total[j])
+                          Complex{BigFloat}.(result.E_exc[j])
                 radial = sum(direction[a] * dipole[a] for a in 1:3)
                 transverse = dipole - radial * direction
                 near = 3 * radial * direction - dipole
@@ -512,7 +512,7 @@ println("\n── Test 46: 3D vector material DDA solver ──")
         for j in 1:grid.nvoxels
             phase = exp(1im * k * dot(direction, grid.centers[j]))
             farfield_reference += phase * (
-                projection * ((prefactor * result.alpha[j]) * result.E_total[j]))
+                projection * ((prefactor * result.alpha[j]) * result.E_exc[j]))
         end
         farfield = farfield_dda_3d(result, direction)
         @test all(isfinite, farfield)
@@ -588,7 +588,7 @@ println("\n── Test 46: 3D vector material DDA solver ──")
             (0.0, spacing), (0.0, spacing), (0.0, spacing), 1, 1, 1)
         E_inc = [CVec3(10.0 + 0im, 0.0 + 0im, 0.0 + 0im)]
         result = solve_dda_3d(grid, 1.0e-100, 2.0 + 0im, E_inc)
-        @test all(isfinite, result.E_total[1])
+        @test all(isfinite, result.E_exc[1])
         @test_throws OverflowError induced_dipoles_dda_3d(result)
     end
 
@@ -597,7 +597,7 @@ println("\n── Test 46: 3D vector material DDA solver ──")
         # representable far-field terms overflow when added, while all four
         # cancel to a finite result.
         grid = VoxelGrid3D(
-            (0.0, 32.0), (0.0, 1.0), (0.0, 1.0), 4, 1, 1)
+            (0.0, 8.0), (0.0, 2.0), (0.0, 2.0), 4, 1, 1)
         k = 1.0
         epsr = 1.0e16 + 0im
         A, alpha, _ = assemble_dda_3d(
@@ -626,7 +626,7 @@ println("\n── Test 46: 3D vector material DDA solver ──")
             contributions = CVec3[]
             for j in 1:grid.nvoxels
                 dipole = Complex{BigFloat}(result.alpha[j]) .*
-                         Complex{BigFloat}.(result.E_total[j])
+                         Complex{BigFloat}.(result.E_exc[j])
                 projected = dipole - n * sum(
                     n[index] * dipole[index] for index in 1:3)
                 phase_argument = BigFloat(k) * sum(
@@ -846,7 +846,7 @@ println("\n── Test 46: 3D vector material DDA solver ──")
 
         result = solve_dda_3d(
             grid, k, epsr, incident; radiative_correction=false)
-        solution = reduce(vcat, result.E_total)
+        solution = reduce(vcat, result.E_exc)
         @test all(isfinite, solution)
         @test all(
             isapprox(real(solution[index]), real(reference[index]);
@@ -980,7 +980,7 @@ println("\n── Test 46: 3D vector material DDA solver ──")
         alpha_expected = clausius_mossotti_polarizability(eps_tensor, grid.volumes[1])
 
         @test res.alpha[1] ≈ alpha_expected atol=1e-16
-        @test res.E_total[1] ≈ E_inc[1] atol=1e-14
+        @test res.E_exc[1] ≈ E_inc[1] atol=1e-14
         @test induced_dipoles_dda_3d(res)[1] ≈ alpha_expected * E_inc[1] atol=1e-16
     end
 
@@ -1029,7 +1029,7 @@ println("\n── Test 46: 3D vector material DDA solver ──")
         @test Base.summarysize(A_op) < Base.summarysize(A_dense) / 20
 
         allocation_grid = VoxelGrid3D(
-            (-0.5, 0.5), (-0.5, 0.5), (-0.5, 0.5), 512, 1, 1)
+            (-0.5, 0.5), (-0.5, 0.5), (-0.5, 0.5), 8, 8, 8)
         allocation_op = dda_operator_3d(allocation_grid, k0, 2.5 + 0.1im)
         constructor_bytes = @allocated dda_operator_3d(
             allocation_grid, k0, 2.5 + 0.1im)
@@ -1577,14 +1577,14 @@ println("\n── Test 46: 3D vector material DDA solver ──")
         res_gmres = solve_dda_3d(grid, k0, epsv, E_inc;
                                  solver=:gmres, tol=1e-11, maxiter=100)
 
-        E_direct = reduce(vcat, res_direct.E_total)
-        E_gmres = reduce(vcat, res_gmres.E_total)
+        E_direct = reduce(vcat, res_direct.E_exc)
+        E_gmres = reduce(vcat, res_gmres.E_exc)
         @test norm(E_gmres - E_direct) / norm(E_direct) < 1e-10
         @test res_gmres.A isa DDAOperator3D
         @test res_gmres.A_LU === nothing
         @test res_gmres.solver == :gmres
 
-        @test_throws ErrorException solve_dda_3d(
+        @test_throws GMRESConvergenceError solve_dda_3d(
             grid, k0, epsv, E_inc;
             solver=:gmres, tol=1e-14, maxiter=1, memory=1,
         )
