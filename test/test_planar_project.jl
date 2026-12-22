@@ -59,6 +59,13 @@ end
         @test result.s≈transpose(result.s) rtol=1e-10
         @test opnorm(result.s)<=1+1e-9
     end
+    # A port hidden without a load is an error, with or without components
+    # at the other ports. With its own reference as load, S11 stays.
+    hidden=_project_test_fixture(gap=true);full=solve_planar_project(hidden,1e8;mx=20,my=16)
+    hidden.data["ports"][2]["external"]=false
+    @test_throws ArgumentError solve_planar_project(hidden,1e8;mx=20,my=16)
+    push!(hidden.data["components"],Dict("name"=>"match","type"=>"resistor","value"=>"50 ohm","ports"=>[2,0]))
+    @test solve_planar_project(hidden,1e8;mx=20,my=16).s≈full.s[1:1,1:1] rtol=1e-10
     through=[[0.,1.],[1.,0.]]
     project=_project_test_fixture(gap=true)
     project.data["components"][1]=Dict("name"=>"inline","type"=>"inline_s","ports"=>[3,4],

@@ -153,6 +153,16 @@ function _project_circuit(model::PlanarProjectModel,freq,component_response,max_
     return circuit
 end
 
+# Hidden ports at which neither a component nor another port is connected.
+function _project_open_ports(model)
+    nodes=[filter(!iszero,collect(pair)) for pair in model.port_terminals]
+    ids(c)=[findfirst(==(_project_node_key(v)),model.node_names) for v in _project_flat_nodes(c["nodes"])]
+    loads(c,k)=haskey(c,"nodes") ? any(in(nodes[k]),ids(c)) :
+        any(p->p==model.port_names[k] || p==model.port_numbers[k],c["ports"])
+    return [k for k in setdiff(eachindex(nodes),model.external) if !any(c->loads(c,k),model.components) &&
+        all(j->j==k || isdisjoint(nodes[j],nodes[k]),eachindex(nodes))]
+end
+
 function _project_model_payload(model)
     layout=model.layout;seen=Base.IdSet{Any}()
     owned=Any[layout.problem.basis,layout.source_problem.basis,layout.problem.sheets,
@@ -182,6 +192,8 @@ function solve_planar_project(project::PlanarProject,freq::Real;grid=nothing,
     owned=_project_model_payload(model);n=max(length(model.port_names),length(model.node_names))
     workspace=_checked_array_payload_bytes(ComplexF64,24,n,n)
     _enforce_payload_limit(owned+workspace,max_bytes,"planar project solve","max_bytes")
+    isempty(_project_open_ports(model)) ||
+        throw(ArgumentError("unloaded hidden ports require an explicit circuit termination"))
     # Validate/evaluate every load before starting an expensive EM solve.
     independent=isempty(model.components) && !_project_has_node_constraints(model)
     circuit=independent ? nothing :
