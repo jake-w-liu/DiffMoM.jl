@@ -158,6 +158,9 @@ Validate simulation results and compute scattering cross sections.
 - **Power and conditioning:** `radiated_power`, `projected_power`, `input_power`, `energy_ratio`, `condition_diagnostics`
   Energy-balance checks and matrix conditioning analysis.
 
+- **Driven antennas:** `port_current`, `input_impedance`, `port_reflection`
+  Current, input impedance and reflection coefficient at a `PortExcitation` or `DeltaGapExcitation`. See [excitation.md](excitation.md).
+
 - **Radar cross section:** `bistatic_rcs`, `backscatter_rcs`
   Compute bistatic and monostatic RCS from far-field data.
 

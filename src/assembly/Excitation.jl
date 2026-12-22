@@ -171,26 +171,39 @@ function make_plane_wave(k_vec, E0, pol)
 end
 
 """
-    PortExcitation
+    PortExcitation(port_edges, voltage, impedance)
 
-Port excitation defined by a set of RWG edges with applied voltage.
+Voltage source in a thin gap along a line of RWG edges, such as the feed line
+of a strip antenna. The edges must form one connected line or one closed loop,
+in any order. All of them get the same voltage.
+
+A positive voltage drives current from `T+` to `T-` of the first listed edge.
+The other edges follow this direction, whichever of their triangles is `T+`.
+
+`impedance` is the reference impedance of [`port_reflection`](@ref). It does
+not load the port. [`port_current`](@ref) and [`input_impedance`](@ref)
+evaluate the solution.
 """
 struct PortExcitation <: AbstractExcitation
     port_edges::Vector{Int}       # RWG edges forming the port
     voltage::ComplexF64           # Port voltage (V)
-    impedance::ComplexF64         # Port impedance (Ω)
+    impedance::ComplexF64         # Reference impedance (Ω)
 end
 
 """
     DeltaGapExcitation
 
-Delta-gap excitation across a single RWG edge.
+Voltage source in a thin gap across a single RWG edge. A positive voltage
+drives current from `T+` to `T-`. `gap_length` has no effect on the right-hand
+side, which is the limit of a vanishing gap.
 """
 struct DeltaGapExcitation <: AbstractExcitation
     edge::Int                     # RWG edge with delta gap
     voltage::ComplexF64           # Gap voltage (V)
     gap_length::Float64           # Physical gap length (m)
 end
+
+const _GapSource = Union{PortExcitation,DeltaGapExcitation}
 
 """
     DipoleExcitation
@@ -2947,10 +2960,8 @@ function assemble_excitation(mesh::TriMesh, rwg::RWGData,
     # quantities (delta gap, port) ignore it.
     v = if excitation isa PlaneWaveExcitation
         assemble_plane_wave(mesh, rwg, excitation; quad_order=quad_order, quad_cache=quad_cache)
-    elseif excitation isa PortExcitation
-        assemble_port(mesh, rwg, excitation)
-    elseif excitation isa DeltaGapExcitation
-        assemble_delta_gap(mesh, rwg, excitation)
+    elseif excitation isa _GapSource
+        assemble_gap_source(rwg, excitation)
     elseif excitation isa DipoleExcitation
         assemble_dipole(mesh, rwg, excitation; quad_order=quad_order, quad_cache=quad_cache)
     elseif excitation isa LoopExcitation
@@ -3316,29 +3327,78 @@ function assemble_plane_wave(mesh::TriMesh, rwg::RWGData,
     return v
 end
 
-function assemble_port(mesh::TriMesh, rwg::RWGData, port::PortExcitation)
-    @inbounds for e in port.port_edges
-        1 <= e <= rwg.nedges ||
-            throw(ArgumentError(
-                "PortExcitation edge $e is outside the valid RWG range 1:$(rwg.nedges)."))
+# Signs that give every edge of a port the current direction of the first listed
+# edge, from its T+ to its T-. Which triangle of an edge is T+ follows from the
+# triangle numbering, so neighboring edges can point in opposite directions.
+#
+# Walk along the line of edges. The triangle that holds an edge in the walking
+# direction is then always on the same side of the line, because all triangles
+# of a valid mesh wind the same way.
+function _port_edge_signs(rwg::RWGData, edges::Vector{Int})
+    length(edges) == 1 && return [1]
+    edges_at = Dict{Int,Vector{Int}}()
+    for edge in edges, vertex in view(rwg.evert, :, edge)
+        push!(get!(() -> Int[], edges_at, vertex), edge)
     end
-    v = zeros(ComplexF64, rwg.nedges)
-    # Simple delta-gap approximation across port edges
-    for e in port.port_edges
-        edge_len = rwg.len[e]
-        v[e] = port.voltage / edge_len  # Approximate as uniform field across edge
+    all(neighbors -> length(neighbors) <= 2, values(edges_at)) ||
+        throw(ArgumentError("PortExcitation edges must not branch."))
+
+    other_end(edge, vertex) =
+        rwg.evert[1, edge] == vertex ? rwg.evert[2, edge] : rwg.evert[1, edge]
+    # Vertex at which the walk enters each edge.
+    entry = Dict(edges[1] => rwg.evert[1, edges[1]])
+    pending = [edges[1]]
+    while !isempty(pending)
+        edge = pop!(pending)
+        for vertex in view(rwg.evert, :, edge), next in edges_at[vertex]
+            haskey(entry, next) && continue
+            entry[next] = vertex == entry[edge] ? other_end(next, vertex) : vertex
+            push!(pending, next)
+        end
     end
-    return v
+    length(entry) == length(edges) ||
+        throw(ArgumentError(
+            "PortExcitation edges must form one connected line. Combine " *
+            "separate gaps with make_multi_excitation."))
+
+    holds(t, from, to) = any(1:3) do i
+        rwg.mesh.tri[i, t] == from && rwg.mesh.tri[mod1(i + 1, 3), t] == to
+    end
+    plus_holds = map(edges) do edge
+        from = entry[edge]
+        to = other_end(edge, from)
+        plus = holds(rwg.tplus[edge], from, to)
+        minus = plus ? holds(rwg.tminus[edge], from, to) :
+                       holds(rwg.tminus[edge], to, from)
+        minus && throw(ArgumentError(
+            "The triangles at port edge $edge wind in opposite senses. " *
+            "Repair the mesh orientation first."))
+        plus
+    end
+    return [plus == plus_holds[1] ? 1 : -1 for plus in plus_holds]
 end
 
-function assemble_delta_gap(mesh::TriMesh, rwg::RWGData, gap::DeltaGapExcitation)
-    v = zeros(ComplexF64, rwg.nedges)
-    if 1 <= gap.edge <= rwg.nedges
-        gap.gap_length > 0 || error("Delta-gap length must be positive.")
-        v[gap.edge] = gap.voltage / gap.gap_length
-    else
-        error("Delta-gap edge $(gap.edge) is out of bounds (1-$(rwg.nedges))")
+# RWG edges of a gap source with their signed lengths. A coefficient I_e carries
+# the current len[e] * I_e across its edge from T+ to T-, so the same weights
+# give the source current and, times the voltage, the right-hand side.
+function _gap_source_weights(rwg::RWGData, source::_GapSource)
+    edges = source isa PortExcitation ? unique(source.port_edges) : [source.edge]
+    for edge in edges
+        1 <= edge <= rwg.nedges ||
+            throw(ArgumentError(
+                "$(nameof(typeof(source))) edge $edge is outside the valid " *
+                "RWG range 1:$(rwg.nedges)."))
     end
+    return edges, _port_edge_signs(rwg, edges) .* rwg.len[edges]
+end
+
+# The voltage V puts the field V/g into a gap of width g along each edge. The
+# RWG function of the edge has unit normal component there, so -<f_e, E^inc>
+# tends to -V * len[e] as the gap vanishes.
+function assemble_gap_source(rwg::RWGData, source::_GapSource)
+    v = zeros(ComplexF64, rwg.nedges)
+    edges, weights = _gap_source_weights(rwg, source)
+    v[edges] = -source.voltage .* weights
     return v
 end
 
@@ -3576,19 +3636,10 @@ function _accumulate_multi_assembly_exact!(total, budget, weight, mesh, rwg,
                 child, quad_order, cache)
         end
         return nothing
-    elseif source isa DeltaGapExcitation
-        1 <= source.edge <= rwg.nedges || throw(ArgumentError("delta-gap edge is outside the RWG range"))
-        quotient = Complex{BigFloat}(source.voltage)/BigFloat(source.gap_length)
-        _source_exact_add_product!(total,source.edge,budget,weight,quotient)
-        return nothing
-    elseif source isa PortExcitation
-        all(edge -> 1 <= edge <= rwg.nedges, source.port_edges) ||
-            throw(ArgumentError("port edge is outside the RWG range"))
-        # Repeated edge labels have the same assignment semantics as assemble_port.
-        for edge in eachindex(total)
-            edge in source.port_edges || continue
-            quotient = Complex{BigFloat}(source.voltage)/BigFloat(rwg.len[edge])
-            _source_exact_add_product!(total,edge,budget,weight,quotient)
+    elseif source isa _GapSource
+        for (edge, edge_weight) in zip(_gap_source_weights(rwg, source)...)
+            _source_exact_add_product!(total,edge,budget,weight,
+                -edge_weight,source.voltage)
         end
         return nothing
     end
@@ -3614,15 +3665,8 @@ function _accumulate_multi_assembly_exact!(total, budget, weight, mesh, rwg,
     return nothing
 end
 
-@inline function _multi_assembly_source_requires_exact(source, weight)
-    if source isa DeltaGapExcitation
-        return _source_scaling_extreme_value(source.voltage) ||
-               _source_scaling_extreme_value(source.gap_length)
-    elseif source isa PortExcitation
-        return _source_scaling_extreme_value(source.voltage)
-    end
-    return false
-end
+@inline _multi_assembly_source_requires_exact(source) =
+    source isa _GapSource && _source_scaling_extreme_value(source.voltage)
 
 @noinline function _assemble_multi_exact!(
         output::Vector{ComplexF64}, mesh::TriMesh, rwg::RWGData,
@@ -3663,7 +3707,7 @@ function assemble_multi(mesh::TriMesh, rwg::RWGData,
         _validated_resource_limit("max_exact_bytes", max_exact_bytes)
     v = zeros(ComplexF64, rwg.nedges)
     for (exc, w) in zip(multi.excitations, multi.weights)
-        _multi_assembly_source_requires_exact(exc, w) &&
+        _multi_assembly_source_requires_exact(exc) &&
             return _assemble_multi_exact!(v, mesh, rwg, multi, quad_order,
                                           cache, exact_byte_limit)
         child = try

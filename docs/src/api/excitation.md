@@ -34,8 +34,8 @@ implementation detail, so application code should use the constructors and
 | Model | Construction | RHS model |
 |---|---|---|
 | Plane wave | `make_plane_wave(k_vec, E0, pol)` | Quadrature of `E0 * pol * exp(-im * dot(k_vec, r))` |
-| Delta gap | `make_delta_gap(edge, voltage, gap_length)` | One entry, `voltage / gap_length` |
-| Port | `PortExcitation(edges, voltage, impedance)` | `voltage / rwg.len[e]` on each listed edge |
+| Delta gap | `make_delta_gap(edge, voltage, gap_length)` | One entry, `-voltage * rwg.len[edge]` |
+| Port | `PortExcitation(edges, voltage, impedance)` | `-voltage * rwg.len[e]` on each listed edge, with the sign that aligns it with the first one |
 | Electric or magnetic dipole | `make_dipole(position, moment, orientation, type, frequency)` | Dipole electric field evaluated at quadrature points |
 | Current loop | `make_loop(center, normal, radius, current, frequency)` | Magnetic-dipole field with moment `current * pi * radius^2 * normal` |
 | Monopole | `make_monopole(position, axis, height, amplitude, frequency; include_image=true)` | Simpson-integrated wire field |
@@ -66,18 +66,50 @@ the same incident field will later be passed to `compute_total_field`.
 
 ### Delta gaps and ports
 
-A delta gap addresses one RWG edge. A port addresses several edges and stores
-an impedance value, but current RHS assembly uses only its voltage and edge
-indices. These are localized voltage models; they do not represent an incident
-electric field away from the mesh.
+A delta gap puts a voltage across one RWG edge. A port puts the same voltage
+across a connected line of edges, such as the feed line of a strip antenna. The
+gap field `V/g` fills a strip of width `g` along each edge, where the RWG
+function of that edge has unit normal component. The entry therefore tends to
+`-V * rwg.len[e]` as the gap vanishes. This limit is what the assembler uses, so
+`gap_length` has no effect.
+
+A positive voltage drives current from `T+` to `T-` of the edge. Which triangle
+is `T+` depends on the triangle numbering of the mesh. A port takes its
+direction from the first listed edge and changes the sign of the entries of all
+edges that point the other way. This needs one unbranched line or closed loop of
+edges, listed in any order. Other sets of edges raise an `ArgumentError`.
+
+Both sources act only in the gap. They define no incident field at other points,
+so `compute_total_field` does not accept them.
+
+Three functions evaluate the solution at such a source:
+
+| Function | Result |
+|---|---|
+| `port_current(rwg, I, source)` | Current through the gap in amperes |
+| `input_impedance(rwg, I, source)` | Voltage over current in ohms |
+| `port_reflection(rwg, I, port)` | Reflection coefficient for the reference impedance `port.impedance` |
+
+The stored impedance is only this reference. It does not load the port.
 
 ```julia
-gap = make_delta_gap(10, 1.0 + 0im, 1.0e-3)
-v_gap = assemble_excitation(mesh, rwg, gap)
+# Strip dipole, half a wavelength long at 300 MHz, with a feed line at y = 0.
+mesh = make_rect_plate(0.01, 0.5, 2, 24)
+rwg = build_rwg(mesh)
+feed = findall(1:rwg.nedges) do edge
+    all(vertex -> abs(mesh.xyz[2, vertex]) < 1e-9, rwg.evert[:, edge])
+end
+port = PortExcitation(feed, 1.0 + 0im, 50.0 + 0im)
 
-port = PortExcitation([10, 11], 1.0 + 0im, 50.0 + 0im)
-v_port = assemble_excitation(mesh, rwg, port)
+k = 2pi * 300e6 / 299792458.0
+Z = assemble_Z_efie(mesh, rwg, k)
+I = solve_forward(Z, assemble_excitation(mesh, rwg, port))
+Zin = input_impedance(rwg, I, port)
+S11 = port_reflection(rwg, I, port)
 ```
+
+`make_delta_gap(edge, voltage, gap_length)` works the same way for a feed line
+that is a single edge.
 
 ### Dipoles and loops
 

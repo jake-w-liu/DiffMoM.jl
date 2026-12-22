@@ -33,14 +33,14 @@ using Test, LinearAlgebra, DiffMoM
         end
     end
 
-    # A one-edge voltage source also applies its coherent weight before
-    # dividing by a small physical gap; duplicate port edges retain assignment semantics.
+    # A gap voltage also applies its coherent weight before its product with the
+    # edge length; repeated port edges count once.
     gap = make_delta_gap(1, 1e308, .001)
     @test assemble_excitation(mesh, rwg,
-        make_multi_excitation([gap], [2.0^-20])) ≈ [1e308 * 2.0^-20 / .001]
+        make_multi_excitation([gap], [2.0^-20])) ≈ [-1e308 * 2.0^-20 * rwg.len[1]]
     port = PortExcitation([1, 1], 1e308, 50.)
     @test assemble_excitation(mesh, rwg,
-        make_multi_excitation([port], [2.0^-20])) ≈ [1e308 * 2.0^-20 / rwg.len[1]]
+        make_multi_excitation([port], [2.0^-20])) ≈ [-1e308 * 2.0^-20 * rwg.len[1]]
     @test_throws ArgumentError assemble_excitation(mesh, rwg,
         make_multi_excitation([gap], [2.0^-20]); max_exact_bytes=1)
 

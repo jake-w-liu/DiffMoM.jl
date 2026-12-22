@@ -171,13 +171,13 @@ Z_full = assemble_full_Z(Z_efie, Mp, theta; reactive=true)
 Plane wave excitation with propagation vector $\mathbf{k}$ and polarization $\mathbf{p}$:
 
 ```math
-\mathbf{E}^{\text{inc}}(\mathbf{r}) = \mathbf{p} e^{-i\mathbf{k}\cdot\mathbf{r}}
+\mathbf{E}^{\text{inc}}(\mathbf{r}) = E_0\,\mathbf{p}\, e^{-i\mathbf{k}\cdot\mathbf{r}}
 ```
 
 The right-hand side vector elements:
 
 ```math
-v_n = \int_\Gamma \mathbf{f}_n(\mathbf{r}) \cdot \mathbf{p} e^{-i\mathbf{k}\cdot\mathbf{r}} d\Gamma
+v_n = -E_0\int_\Gamma \mathbf{f}_n(\mathbf{r}) \cdot \mathbf{p}\, e^{-i\mathbf{k}\cdot\mathbf{r}}\, d\Gamma
 ```
 
 **Implementation:**
@@ -187,12 +187,13 @@ pw = make_plane_wave(k_vec, E0, pol_inc)
 v = assemble_excitation(mesh, rwg, pw; quad_order=3)
 ```
 
-**Supported excitation types (8 total):**
+**Supported excitation types (9 total):**
 - `PlaneWaveExcitation` — plane waves (arbitrary direction, polarization)
-- `PortExcitation` — port-based excitation
-- `DeltaGapExcitation` — delta gap voltage source
+- `PortExcitation` — voltage source across a line of edges, such as an antenna feed
+- `DeltaGapExcitation` — voltage source across a single edge
 - `DipoleExcitation` — Hertzian dipole source
 - `LoopExcitation` — magnetic loop source
+- `MonopoleExcitation` — linear monopole, with or without an image in a ground plane
 - `ImportedExcitation` — externally computed field data
 - `PatternFeedExcitation` — feed defined by a radiation pattern
 - `MultiExcitation` — combination of multiple excitation types

@@ -6024,15 +6024,15 @@ gap_b = make_delta_gap(1, 1.0 + 0im, 2e-3)
 @test_throws ArgumentError make_delta_gap(1, Inf + 0im, 1e-3)
 v_gap_a = assemble_excitation(mesh_exc, rwg_exc, gap_a)
 v_gap_b = assemble_excitation(mesh_exc, rwg_exc, gap_b)
-ratio_gap = abs(v_gap_a[1]) / max(abs(v_gap_b[1]), 1e-30)
-println("  Delta-gap scaling ratio (g=1mm/g=2mm): $ratio_gap")
-@assert abs(ratio_gap - 2.0) < 1e-12
+# The vanishing-gap limit is -V times the edge length for every gap length.
+@assert v_gap_a == v_gap_b
+@assert abs(v_gap_a[1] + rwg_exc.len[1]) < 1e-14
 @assert norm(v_gap_a[2:end]) < 1e-12
 
 port_exc = PortExcitation([1, 2], 2.0 + 0im, 50.0 + 0im)
 v_port = assemble_excitation(mesh_exc, rwg_exc, port_exc)
-@assert abs(v_port[1] - (2.0 / rwg_exc.len[1])) < 1e-14
-@assert abs(v_port[2] - (2.0 / rwg_exc.len[2])) < 1e-14
+@assert abs(v_port[1] + 2.0 * rwg_exc.len[1]) < 1e-14
+@assert abs(v_port[2] + 2.0 * rwg_exc.len[2]) < 1e-14
 @assert norm(v_port[3:end]) < 1e-14
 @test_throws ArgumentError assemble_excitation(
     mesh_exc, rwg_exc, PortExcitation([1], Inf + 0im, 50.0 + 0im))
@@ -7595,7 +7595,8 @@ multi_rhs_mesh = make_rect_plate(1.0, 1.0, 1, 1)
 multi_rhs_rwg = build_rwg(multi_rhs_mesh)
 @test multi_rhs_rwg.nedges == 1
 @test assemble_excitation(
-    multi_rhs_mesh, multi_rhs_rwg, multi_rhs) == [multi_rhs_value]
+    multi_rhs_mesh, multi_rhs_rwg, multi_rhs) ==
+    [-multi_rhs_value * multi_rhs_rwg.len[1]]
 multi_rhs_cancellation = make_multi_excitation([
     make_delta_gap(1, value, 1.0)
     for value in multi_farfield_cancellation_values
@@ -7604,7 +7605,7 @@ multi_rhs_cancellation = make_multi_excitation([
     multi_rhs_mesh,
     multi_rhs_rwg,
     multi_rhs_cancellation,
-) == ComplexF64[1.0]
+) == ComplexF64[-multi_rhs_rwg.len[1]]
 @test_throws ArgumentError assemble_excitation(
     multi_rhs_mesh, multi_rhs_rwg, multi_rhs; max_exact_bytes=1)
 

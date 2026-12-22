@@ -46,9 +46,16 @@ compatible environment for the active Julia version.
 
 ---
 
-## 3) Install by URL (Alternative)
+## 3) Install as a Dependency (Alternative)
 
-If you want to add the package from GitHub in a general Julia environment:
+The released version is in Julia's General registry:
+
+```julia
+import Pkg
+Pkg.add("DiffMoM")
+```
+
+To add the development version from GitHub instead:
 
 ```julia
 import Pkg

@@ -127,23 +127,41 @@ when a finite ground plane is explicitly meshed and only the physical half-wire
 source is wanted. Monopole field evaluation has a bounded numerical integration
 work limit and throws when the requested electrical length exceeds it.
 
-## Delta-gap and port surrogates
+## Delta-gap and port sources
 
-These models write RHS values without defining a pointwise incident field.
+These sources put a voltage $V$ across a thin gap along mesh edges. In a gap of
+width $g$, the incident field is $V/g$. It points across edge $e$ from $T^+$ to
+$T^-$, where the RWG function of the edge has unit normal component. The
+right-hand side is therefore
+
+```math
+v_e=-\int_{\text{gap}}\mathbf f_e\cdot\mathbf E^{\mathrm{inc}}\,\mathrm dS
+\;\longrightarrow\;-V\,l_e
+\qquad (g\to 0),
+```
+
+where $l_e$ is the edge length. The current through the edge is $l_e I_e$ in the
+same direction, so the power $-\tfrac12\operatorname{Re}(\mathbf I^\dagger\mathbf v)$
+of the solution equals $\tfrac12\operatorname{Re}(V I_{\mathrm{port}}^*)$.
 
 ```julia
 gap = make_delta_gap(5, 1.0 + 0im, 1e-3)
 v_gap = assemble_excitation(mesh, rwg, gap)
 
 port = PortExcitation([5, 6, 7], 1.0 + 0im, 50.0 + 0im)
-v_port = assemble_excitation(mesh, rwg, port)
+I = solve_forward(Z, assemble_excitation(mesh, rwg, port))
+Zin = input_impedance(rwg, I, port)
 ```
 
-The delta-gap assembler sets `v[edge] = voltage / gap_length`. The port
-assembler sets `v[edge] = voltage / rwg.len[edge]` for every selected edge.
-`PortExcitation.impedance` is validated and stored, but the current RHS assembler
-does not use it. Neither model can be passed to `compute_total_field` as an
-incident-field source.
+The edges of a port form one connected line or closed loop. Neighboring edges
+can have $T^+$ on opposite sides of this line, because that choice follows the
+triangle numbering. The assembler turns the signs so that all edges drive current
+in the direction of the first listed edge. `port_current` and `input_impedance`
+use the same signs.
+
+`gap_length` has no effect in this limit, and `PortExcitation.impedance` is only
+the reference of `port_reflection`. Neither source can be passed to
+`compute_total_field`, because it has no incident field outside the gap.
 
 ## Imported field
 

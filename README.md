@@ -29,7 +29,15 @@ Pkg.instantiate()
 using DiffMoM
 ```
 
-From GitHub:
+The released version, from Julia's General registry:
+
+```julia
+import Pkg
+Pkg.add("DiffMoM")
+using DiffMoM
+```
+
+The development version, from GitHub:
 
 ```julia
 import Pkg
@@ -76,6 +84,18 @@ mesh = make_rect_plate(0.15, 0.15, 8, 8)
 exc = make_plane_wave(Vec3(0.0, 0.0, -k), 1.0, Vec3(1.0, 0.0, 0.0))
 
 result = solve_scattering(mesh, freq, exc; method=:auto, verbose=true)
+```
+
+Input impedance of a strip dipole with a feed line of two edges:
+
+```julia
+mesh = make_rect_plate(0.01, 0.5, 2, 24)
+rwg = build_rwg(mesh)
+feed = findall(e -> all(v -> abs(mesh.xyz[2, v]) < 1e-9, rwg.evert[:, e]), 1:rwg.nedges)
+port = PortExcitation(feed, 1.0 + 0im, 50.0 + 0im)
+k = 2π * 300e6 / 299792458.0
+I = solve_forward(assemble_Z_efie(mesh, rwg, k), assemble_excitation(mesh, rwg, port))
+Zin = input_impedance(rwg, I, port)
 ```
 
 Closed PEC bodies can use the combined-field integral equation, which avoids

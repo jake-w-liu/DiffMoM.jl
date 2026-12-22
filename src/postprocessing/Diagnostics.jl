@@ -1,6 +1,7 @@
 # Diagnostics.jl — Energy conservation, condition number, and convergence utilities
 
 export radiated_power, projected_power, input_power, energy_ratio, condition_diagnostics
+export port_current, input_impedance, port_reflection
 export bistatic_rcs, backscatter_rcs
 
 const _PROJECTED_POWER_FALLBACK_PRECISION = 65_536
@@ -410,6 +411,72 @@ function input_power(I::Vector{<:Number}, v::Vector{<:Number})
         throw(ArgumentError("v must contain only finite values"))
     return _finite_scaled_dot_component(
         I, v, Val(:real), -0.5, "input power")
+end
+
+"""
+    port_current(rwg, I, source)
+
+Return the current in amperes through a `PortExcitation` or
+`DeltaGapExcitation`, given the RWG coefficients `I` of the solution:
+  I_port = Σ_e s_e l_e I_e
+Here `l_e` is the length of port edge `e`, and the sign `s_e` aligns the edge
+with the first listed one. The source delivers the power ½ Re(V I_port*).
+
+`I` may belong to any excitation of the same mesh. Driving one of several
+ports while the others are not driven gives one column of the short-circuit
+admittance matrix, with the entries `port_current(rwg, I, port_i) / V`.
+"""
+function port_current(rwg::RWGData, I::AbstractVector{<:Number},
+                      source::_GapSource)
+    length(I) == rwg.nedges ||
+        throw(DimensionMismatch(
+            "I length $(length(I)) != RWG edge count $(rwg.nedges)"))
+    _validate_excitation_model(source)
+    edges, weights = _gap_source_weights(rwg, source)
+    current = ComplexF64(sum(weights .* I[edges]))
+    isfinite(current) ||
+        throw(ArgumentError("the port current is not finite"))
+    return current
+end
+
+"""
+    input_impedance(rwg, I, source)
+
+Return the input impedance `V / I_port` in ohms of a `PortExcitation` or
+`DeltaGapExcitation`. The RWG coefficients `I` must solve `Z I = v` for this
+source alone.
+"""
+function input_impedance(rwg::RWGData, I::AbstractVector{<:Number},
+                         source::_GapSource)
+    current = port_current(rwg, I, source)
+    iszero(current) &&
+        throw(DomainError(
+            current, "input impedance is undefined for zero port current"))
+    return source.voltage / current
+end
+
+"""
+    port_reflection(rwg, I, port)
+
+Return the reflection coefficient of a `PortExcitation` for its reference
+impedance `Z₀ = port.impedance`:
+  Γ = (V - Z₀* I_port) / (V + Z₀ I_port)
+`|Γ|²` is the share of the available power that returns to a source with the
+internal impedance `Z₀`. The RWG coefficients `I` must solve `Z I = v` for this
+port alone.
+"""
+function port_reflection(rwg::RWGData, I::AbstractVector{<:Number},
+                         port::PortExcitation)
+    reference = port.impedance
+    real(reference) > 0 ||
+        throw(ArgumentError(
+            "the reference impedance must have a positive real part, got $reference"))
+    current = port_current(rwg, I, port)
+    incident = port.voltage + reference * current
+    iszero(incident) &&
+        throw(DomainError(
+            incident, "port reflection is undefined for zero incident wave"))
+    return (port.voltage - conj(reference) * current) / incident
 end
 
 """
