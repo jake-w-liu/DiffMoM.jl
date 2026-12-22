@@ -139,6 +139,8 @@ rwg_closed = build_rwg(mesh_closed; allow_boundary=false, require_closed=true)
 pw = make_plane_wave(Vec3(0.0, 0.0, -k), 1.0, Vec3(1.0, 0.0, 0.0))
 res_sie = solve_dielectric_sie_3d(
     mesh_closed, rwg_closed, k, 2.5 + 0im, pw; solver=:direct)
+grid = make_sph_grid(18, 36)
+rcs = bistatic_rcs(farfield_dielectric_sie_3d(mesh_closed, rwg_closed, res_sie, grid))
 ```
 
 Native Sonnet `.son` project solve (FFT-accelerated):
@@ -165,11 +167,11 @@ res = solve_sonnet_conformal("coupon.son", 10e9;
 - Excitations for plane waves, dipoles, loops, monopoles, delta gaps, ports, pattern feeds, and multiple-source assembly.
 - Dense direct solves, dense GMRES, matrix-free EFIE operators, ACA H-matrix operators, MLFMA operators, near-field sparse preconditioning, and adjoint GMRES.
 - Mesh generation and I/O for rectangular/circular/parabolic surfaces plus OBJ, STL, and Gmsh MSH import/export, repair, coarsening, refinement, and resolution checks.
-- Far-field, near-field, total-field, RCS, power/energy diagnostics, Mie-series references, physical optics, PTD edge diffraction, and visualization helpers.
+- Far-field, electric and magnetic near-field, total-field, RCS, power/energy diagnostics, Mie-series references, physical optics, PTD edge diffraction, and visualization helpers.
 - Differentiable design tools for impedance gradients, Q-matrix objectives, projected L-BFGS, directivity optimization, multi-angle RCS, density filtering/projection, and density adjoints.
 - 2D TM VIE assembly/solves, 2D Green functions, line/plane-wave excitation, scattered-field Jacobians, and cylindrical Mie references.
 - 3D DDA/VIE-style material solvers for isotropic, diagonal anisotropic, tensor anisotropic, magnetodielectric, explicit bianisotropic polarizability, and normalized bianisotropic constitutive models.
-- Dense and matrix-free PMCHWT/Muller dielectric SIE assembly/solves for closed homogeneous isotropic surfaces.
+- Dense and matrix-free PMCHWT/Muller dielectric SIE assembly/solves for closed homogeneous isotropic surfaces, with far fields, scattered and interior near fields, and absorbed power.
 - Shielded multilayer planar circuits: spectral-domain rectangular-grid MoM with UFFT acceleration, conformal triangular-mesh solves for arbitrary polygons, vias/volumes/bricks, wall/CPW/floating ports, and calibration-standard de-embedding (TRL-style FIX/NONE/LINK).
 - Native Sonnet `.son` project files, technology/STF materialization, scalar variable files, SPICE/Spectre netlists, and component/FLOAT networks.
 - Fabrication artwork import: Gerber RS-274X, ODB++ (including vendor symbols, thermals, D-Packs, barcodes), DXF, and GDS maps — with certified region, sweep, and exact-arithmetic membership engines.
@@ -193,9 +195,10 @@ studies, Monte Carlo checks, and subprocess RSS probes run separately:
 julia --project=. --startup-file=no -e 'using Pkg; Pkg.test(test_args=["full"])'
 ```
 
-The same comprehensive suite is available through the manually triggered
-**Full validation** GitHub Actions workflow for release checks, native-reference
-updates, and convergence or resource investigations.
+The same comprehensive suite is available through the **Full validation** GitHub
+Actions workflow for release checks, native-reference updates, and convergence
+or resource investigations. Start it by hand, or push a commit to `main` whose
+message contains `[full]`.
 Full validation runs sequential groups in fresh Julia processes to release
 compiler state between groups; any failed group fails the full run.
 GitHub distributes those groups across six independent jobs. Every job must

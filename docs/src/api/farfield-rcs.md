@@ -81,6 +81,10 @@ E_total = compute_total_field(
 )
 ```
 
+`compute_nearfield_h(mesh, rwg, current, points, k)` returns the scattered
+magnetic field at the same points. `incident_magnetic_field` gives the incident
+one. With both fields, the Poynting vector `real(cross(E, conj(H)))/2` follows.
+
 Accepted observation inputs are one `Vec3`, a vector of `Vec3` values, or a
 real matrix of shape `(3, Nobs)`. One point returns `CVec3`; multiple points
 return a `(3, Nobs)` `Matrix{ComplexF64}`.
@@ -92,9 +96,10 @@ surface-current-density imports because those models define a right-hand side,
 not an incident electric field at an arbitrary observation point.
 
 On-surface evaluation is unsupported. With surface checks active, observation
-points on the mesh are rejected. Nearby off-surface points use the package's
-singularity-subtracted quadrature. Work-byte, interaction-count, and
-exceptional-precision limits bound the direct evaluation.
+points on the mesh are rejected. On triangles near an off-surface point the
+static part of the kernel is integrated in closed form. Work-byte,
+interaction-count, and exceptional-precision limits bound the direct
+evaluation.
 
 ## Dense and matrix-free Q objectives
 

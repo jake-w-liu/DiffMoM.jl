@@ -74,7 +74,7 @@ wavevector. The spherical-grid arrays must have consistent nonempty shapes.
 **Physics:**
 
 For a plane wave `E_inc = E0 * pol * exp(-jk . r)`:
-1. **Illumination test:** Triangle `t` is illuminated if `k_hat . n_hat <= 0` (wave impinges on the outward-normal side).
+1. **Illumination test:** Triangle `t` is illuminated if `k_hat . n_hat <= 0` (wave impinges on the outward-normal side). Turn the normals of an open sheet toward the source. A sheet lit from behind carries no current, and `solve_po` warns if no triangle is lit.
 2. **PO currents:** On illuminated faces, `J_s = 2(n_hat x H_inc)` where `H_inc = (k_hat x E_inc) / eta0`.
 3. **Far-field integral:** `E_scat(r_hat) = (+jk E0 / 2pi) * sum_t [r_hat x (r_hat x V_t)] * I_t`, where `I_t` is the analytical phase integral over triangle `t` for the phase `exp(jk (r_hat - k_hat) . r')`. The positive prefactor follows the package-wide `exp(+j omega t)` convention.
 
@@ -116,19 +116,50 @@ geometry.
 
 ## Physical Theory of Diffraction (PTD)
 
-The PTD module adds Ufimtsev edge-diffraction (fringe) corrections on top of the
-PO solution. The fringe current `= exact_edge - PO_edge` recovers the
-diffracted field that PO misses at shadow/reflection boundaries, improving
-side-lobe and wide-angle RCS prediction. PTD calls `solve_po` internally for the
-PO contribution, extracts diffraction edges from the mesh, and adds the edge
-fringe far-field using the Sáez de Adana et al. formulation.
+Physical optics gives each lit face the current of an infinite plane. Near an
+edge the exact current differs from it. This difference is the fringe current.
+`solve_ptd` calls `solve_po`, finds the edges of the mesh, and adds the far field
+of the fringe currents on both faces of each edge. This improves side lobes and
+wide-angle scattering.
+
+The fringe current is the exact current of a wedge with the local exterior angle
+`nπ` minus the PO current. It is integrated along strips that leave the edge in
+the direction of the diffracted ray that grazes the face, as in Michaeli's
+equivalent edge currents (IEEE Trans. Antennas Propag., vol. 34, no. 7, 1986).
+Let a wave arrive from the angle `φ'`, measured from the face through free
+space, and let `β'` be its angle with the edge. With `κ = k sin β'` across the
+edge and `μ = cos α` set by the observation direction, the two strip integrals of
+a face are
+
+\[
+\int_0^\infty u_h\,e^{j\kappa\mu x}\,dx=
+\frac{-2j}{n\kappa\sin\alpha}\,
+\frac{\sin\frac{\pi-\alpha}{n}}{\cos\frac{\pi-\alpha}{n}-\cos\frac{\phi'}{n}},
+\qquad
+\int_0^\infty \partial_y u_s\,e^{j\kappa\mu x}\,dx=
+\frac{2}{n}\,
+\frac{\sin\frac{\phi'}{n}}{\cos\frac{\pi-\alpha}{n}-\cos\frac{\phi'}{n}}
+\]
+
+for the magnetic and the electric field along the edge. On a lit face the PO
+values `2j/(κ(μ + cos φ'))` and `-2 sin φ'/(μ + cos φ')` are subtracted.
 
 !!! warning "Validity"
-    `solve_ptd` accepts **boundary half-plane edges only** (`n = 2`, `α =
-    2π`). It rejects an interior wedge that passes `min_dihedral_deg` because
-    the coefficient branch has no mesh-label-independent illuminated-side
-    convention. Use `solve_po` for that mesh, or use
-    `extract_diffraction_edges` to inspect the wedge geometry.
+    - As in `solve_po`, a triangle is lit when its normal faces the source.
+      Point the normals of a body outward and those of a sheet toward the
+      source.
+    - Convex edges and the open edges of a sheet are supported. A re-entrant
+      edge raises an `ArgumentError`, because PO has no multiple reflections.
+    - Raise `min_dihedral_deg` above the facet angle of a curved surface, so
+      that only its true edges count.
+    - Each edge is treated alone. Repeated diffraction, corner currents, and
+      shadows cast by other parts are not included.
+    - Within a few degrees of grazing incidence the fringe current reaches
+      across the whole face. The correction is then unreliable near the forward
+      direction. This includes a box at exactly normal incidence, whose side
+      faces are at grazing. For cubes of 1 to 2 wavelengths the edges reduce the
+      error on the source side by 11 to 45 % there, but raise it on the far
+      side by 10 to 34 %.
 
     When mixed-scale inputs require 8704-bit direction accumulation,
     `solve_ptd` retains at most 12,288 high-precision field values (4,096
@@ -139,8 +170,10 @@ fringe far-field using the Sáez de Adana et al. formulation.
 
 A diffraction edge extracted from a triangle mesh, storing the local wedge
 geometry needed for PTD computations. For interior edges, `face_o` and `face_n`
-are the two adjacent faces and `alpha` is the exterior wedge angle. For boundary
-edges, `face_n == 0` and `alpha == 2π` (half-plane).
+are the two adjacent faces and `alpha` is the exterior wedge angle, measured
+through the free space into which the normals point. It is `3π/2` at the edge of
+a cube with outward normals. For boundary edges, `face_n == 0` and `alpha == 2π`
+(half-plane).
 
 ```julia
 struct DiffractionEdge
@@ -152,7 +185,7 @@ struct DiffractionEdge
     tangent::Vec3    # unit tangent (p2-p1)/|p2-p1|
     length::Float64  # edge length
     face_o::Int      # canonical first wedge-face index
-    face_n::Int      # "inner" face index (0 for boundary)
+    face_n::Int      # second wedge-face index (0 for boundary)
     normal_o::Vec3   # unit normal of face_o
     normal_n::Vec3   # unit normal of face_n (zero for boundary)
     alpha::Float64   # exterior wedge angle (radians), in (0, 2π]
@@ -211,7 +244,7 @@ face (boundary edges) are treated as half-planes (`α = 2π`).
 
 ### `solve_ptd(mesh, freq_hz, excitation; grid, c0=299792458.0, eta0=376.730313668, min_dihedral_deg=5.0, include_boundary=true, max_work_bytes=536_870_912)`
 
-Compute the PO+PTD scattered far-field for a PEC body.
+Compute the PO+PTD scattered far-field for a PEC sheet or body.
 
 **Parameters:**
 
@@ -223,7 +256,7 @@ Compute the PO+PTD scattered far-field for a PEC body.
 | `grid` | `SphGrid` | `make_sph_grid(36, 72)` | Spherical observation grid. |
 | `c0` | `Float64` | `299792458.0` | Speed of light (m/s). |
 | `eta0` | `Float64` | `376.730313668` | Free-space impedance (ohms). |
-| `min_dihedral_deg` | `Float64` | `5.0` | Passed to `extract_diffraction_edges`. |
+| `min_dihedral_deg` | `Float64` | `5.0` | Passed to `extract_diffraction_edges`. Set it above the facet angle of curved surfaces. |
 | `include_boundary` | `Bool` | `true` | Passed to `extract_diffraction_edges`. |
 | `max_work_bytes` | `Integer` | `536_870_912` | Maximum combined raw payload of the PO and PTD outputs and construction workspaces, checked before field allocation. |
 

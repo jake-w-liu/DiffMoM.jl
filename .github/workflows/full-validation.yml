@@ -1,7 +1,11 @@
 name: Full validation
 
+# Runs by hand from the Actions tab, or on a push to main whose head commit
+# message contains "[full]". Use it before a version is registered.
 "on":
   workflow_dispatch:
+  push:
+    branches: [main]
 
 permissions:
   contents: read
@@ -9,6 +13,7 @@ permissions:
 jobs:
   full:
     name: Scientific and native reference validation (${{ matrix.shard }}/6)
+    if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[full]')
     runs-on: ubuntu-latest
     timeout-minutes: 180
     strategy:

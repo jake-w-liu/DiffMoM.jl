@@ -26,7 +26,7 @@ After this chapter, you should be able to:
 
 ### 1.1 Continuous Formulation
 
-Consider a metasurface occupying a surface $\Gamma$. The impedance boundary condition (IBC) relates the tangential total electric field to the surface current density:
+Consider a thin metasurface occupying a surface $\Gamma$. Its sheet impedance relates the tangential total electric field, which is the same on both sides, to the total surface current density of both sides. This impedance boundary condition (IBC) is:
 
 ```math
 \mathbf{E}^{\mathrm{tot}}_t(\mathbf{r}) = Z_s(\mathbf{r};\boldsymbol{\theta}) \mathbf{J}(\mathbf{r}), \qquad \mathbf{r} \in \Gamma,

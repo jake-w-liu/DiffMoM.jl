@@ -337,7 +337,7 @@ end
     end
     @test growing_dense_error isa CompositeException
     @test occursin(
-        "magnetic-field operator entry",
+        "outside the ComplexF64 range",
         sprint(showerror, growing_dense_error),
     )
     vertex_incidence = zeros(Int, nvertices(mesh))
@@ -519,7 +519,7 @@ end
           A_pm_mf.K_int.near_pairs.offsets
 
     workspace_payload = DiffMoM._checked_array_payload_bytes(
-        ComplexF64, 7, N; label="test matrix-free SIE workspace")
+        ComplexF64, 9, N; label="test matrix-free SIE workspace")
     workspace_bound = DiffMoM._estimated_surface_payload_bytes_3d(
         workspace_payload, "test matrix-free SIE workspace")
     edge_incidence = Dict{Tuple{Int,Int},Int}()

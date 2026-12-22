@@ -9,13 +9,22 @@
 # This is consistent with the package's exp(+iωt) convention and the EFIE
 # assembly sign convention after Galerkin testing.
 
-export compute_nearfield, compute_total_field
+export compute_nearfield, compute_nearfield_h, compute_total_field
 
 const _DEFAULT_MAX_NEARFIELD_WORK_BYTES = 512 * 1024 * 1024
 const _DEFAULT_MAX_NEARFIELD_INTERACTION_TERMS = 200_000_000
 const _DEFAULT_MAX_NEARFIELD_EXACT_WORK = 20_000_000
 const _NEARFIELD_EXACT_PRECISION = 8704
 const _NEARFIELD_TOTAL_CANCELLATION_THRESHOLD = sqrt(eps(Float64))
+# Triangles closer than this many triangle sizes sqrt(2A) have their static
+# kernels integrated in closed form. Beyond it the product rule is accurate.
+const _NEARFIELD_STATIC_ZONE = 4
+
+# The kernel is (1/R - ik - k²R/2 + ...)/4π. The gradient of its third term
+# keeps unit direction (r - r')/R, which jumps at the observation point, so it
+# is integrated in closed form as well. This pays on triangles smaller than
+# 1/|k|. On larger ones the expansion is no longer dominated by its first terms.
+@inline _nearfield_second_order(k, size::Float64) = abs(k) * size < 1
 
 @inline function _nearfield_quadrature_count(quad_order::Int)
     quad_order == 1 && return 1
@@ -441,17 +450,100 @@ end
     return updated_totals, updated_bounds
 end
 
-function _consume_nearfield_exact_work!(
+# A sum whose terms cancel to rounding level is repeated in high precision as
+# far as the work limit permits. Beyond the limit its double-precision value
+# stays. That value is off by a few units in the last place of the terms, which
+# is also the effect of rounding the currents. A sum that overflows, or whose
+# factors leave the safe exponent range, has no usable double-precision value.
+# Work that is `required` for this reason must fit into the limit.
+function _reserve_nearfield_exact_work!(
         used::Base.RefValue{BigInt},
         amount::BigInt,
         limit::Int,
-        context::AbstractString)
+        context::AbstractString;
+        required::Bool)
     next_used = used[] + amount
-    next_used <= limit ||
+    if next_used <= limit
+        used[] = next_used
+        return true
+    end
+    required &&
         throw(ArgumentError(
             "$context exact retries require $next_used " *
             "precision-weighted terms, exceeding max_exact_work=$limit"))
-    used[] = next_used
+    return false
+end
+
+# Replace the fields at the marked points by their high-precision values.
+function _retry_nearfield_points!(
+        evaluate::F,
+        E::Matrix{ComplexF64},
+        retry::Vector{Bool},
+        required::Vector{Bool},
+        point_work::BigInt,
+        used::Base.RefValue{BigInt},
+        limit::Int,
+        context::AbstractString) where {F}
+    for unavoidable in (true, false)
+        points = findall(i -> retry[i] && required[i] == unavoidable,
+                         eachindex(retry))
+        isempty(points) && continue
+        _reserve_nearfield_exact_work!(
+            used, length(points) * point_work, limit, context;
+            required=unavoidable) || continue
+        for i in points
+            field = evaluate(i)
+            E[1, i] = field[1]
+            E[2, i] = field[2]
+            E[3, i] = field[3]
+        end
+    end
+    return E
+end
+
+# Currents and divergence of triangle `t`, summed in high precision over the
+# functions `bases` that it carries.
+function _nearfield_triangle_data_exact!(
+        J_samples::Matrix{CVec3},
+        J_verts::Matrix{CVec3},
+        div_samples::Vector{ComplexF64},
+        mesh::TriMesh,
+        rwg::RWGData,
+        I_coeffs::AbstractVector{<:Number},
+        points::Vector{Vec3},
+        bases::Vector{Int},
+        t::Int)
+    setprecision(BigFloat, _NEARFIELD_EXACT_PRECISION) do
+        complex_big = Complex{BigFloat}
+        function current(r::Vec3, index::Int, label::AbstractString)
+            return CVec3(ntuple(component -> begin
+                total = zero(complex_big)
+                for n in bases
+                    basis_value = eval_rwg(rwg, n, r, t)
+                    total += complex_big(ComplexF64(I_coeffs[n])) *
+                             complex_big(basis_value[component])
+                end
+                _local_mass_convert_bigfloat(
+                    ComplexF64, total, label, (t, index, component))
+            end, 3))
+        end
+        for q in eachindex(points)
+            J_samples[q, t] = current(
+                points[q], q, "near-field triangle current sample")
+        end
+        for i in 1:3
+            J_verts[i, t] = current(
+                _mesh_vertex(mesh, mesh.tri[i, t]), i,
+                "near-field triangle vertex current")
+        end
+        divergence = zero(complex_big)
+        for n in bases
+            divergence += complex_big(ComplexF64(I_coeffs[n])) *
+                          complex_big(div_rwg(rwg, n, t))
+        end
+        div_samples[t] = _local_mass_convert_bigfloat(
+            ComplexF64, divergence, "near-field triangle divergence", t)
+    end
     return nothing
 end
 
@@ -489,6 +581,8 @@ function _precompute_nearfield_triangle_data(mesh::TriMesh, rwg::RWGData,
     J_verts = Matrix{CVec3}(undef, 3, Nt)
     J_sample_bounds = zeros(CVec3, Nq)
     J_vertex_bounds = zeros(CVec3, 3)
+    overflowed_triangles = Int[]
+    cancelled_triangles = Int[]
 
     @inbounds for t in 1:Nt
         quad_pts[t] = tri_quad_points(mesh, t, xi)
@@ -557,69 +651,33 @@ function _precompute_nearfield_triangle_data(mesh::TriMesh, rwg::RWGData,
         end
 
         if requires_exact
-            _consume_nearfield_exact_work!(
-                exact_work_used,
-                _nearfield_exact_triangle_data_work(
-                    basis_term_count, Nq),
-                exact_limit,
-                "compute_nearfield preprocessing",
-            )
-            setprecision(BigFloat, _NEARFIELD_EXACT_PRECISION) do
-                complex_big = Complex{BigFloat}
-                for q in 1:Nq
-                    J_samples[q, t] = CVec3(ntuple(component -> begin
-                        total = zero(complex_big)
-                        for n in tri_to_basis[t]
-                            basis_value = eval_rwg(
-                                rwg, n, quad_pts[t][q], t)
-                            total += complex_big(ComplexF64(I_coeffs[n])) *
-                                     complex_big(basis_value[component])
-                        end
-                        _local_mass_convert_bigfloat(
-                            ComplexF64,
-                            total,
-                            "near-field triangle current sample",
-                            (t, q, component),
-                        )
-                    end, 3))
-                end
-                exact_vertices = ntuple(vertex_index -> begin
-                    vertex = (v1, v2, v3)[vertex_index]
-                    CVec3(ntuple(component -> begin
-                        total = zero(complex_big)
-                        for n in tri_to_basis[t]
-                            basis_value = eval_rwg(rwg, n, vertex, t)
-                            total += complex_big(ComplexF64(I_coeffs[n])) *
-                                     complex_big(basis_value[component])
-                        end
-                        _local_mass_convert_bigfloat(
-                            ComplexF64,
-                            total,
-                            "near-field triangle vertex current",
-                            (t, vertex_index, component),
-                        )
-                    end, 3))
-                end, 3)
-                Jv1, Jv2, Jv3 = exact_vertices
-                exact_divergence = zero(complex_big)
-                for n in tri_to_basis[t]
-                    exact_divergence +=
-                        complex_big(ComplexF64(I_coeffs[n])) *
-                        complex_big(div_rwg(rwg, n, t))
-                end
-                divt = _local_mass_convert_bigfloat(
-                    ComplexF64,
-                    exact_divergence,
-                    "near-field triangle divergence",
-                    t,
-                )
-            end
+            usable = isfinite(divt) && isfinite(div_bound) &&
+                all(q -> all(isfinite, J_samples[q, t]) &&
+                         all(isfinite, J_sample_bounds[q]), 1:Nq) &&
+                all(i -> all(isfinite, vertex_values[i]) &&
+                         all(isfinite, J_vertex_bounds[i]), 1:3)
+            push!(usable ? cancelled_triangles : overflowed_triangles, t)
         end
 
         J_verts[1, t] = Jv1
         J_verts[2, t] = Jv2
         J_verts[3, t] = Jv3
         div_samples[t] = divt
+    end
+
+    for (triangles, required) in ((overflowed_triangles, true),
+                                  (cancelled_triangles, false))
+        isempty(triangles) && continue
+        work = sum(t -> _nearfield_exact_triangle_data_work(
+            length(tri_to_basis[t]), Nq), triangles)
+        _reserve_nearfield_exact_work!(
+            exact_work_used, work, exact_limit,
+            "compute_nearfield preprocessing"; required=required) || continue
+        for t in triangles
+            _nearfield_triangle_data_exact!(
+                J_samples, J_verts, div_samples, mesh, rwg, I_coeffs,
+                quad_pts[t], tri_to_basis[t], t)
+        end
     end
 
     return quad_pts, areas, J_samples, div_samples, J_verts
@@ -899,6 +957,50 @@ end
         observation, source, k, area, quadrature_weight)
 end
 
+# S = ∫ dS'/R over a triangle and ∫ (r' - r*) / R dS', where r* is the
+# projection of P onto its plane. The second integral is the product of the
+# returned vector and scale, which stays representable for extreme sizes.
+@inline function _nearfield_static_moments(P::Vec3, V1::Vec3, V2::Vec3, V3::Vec3)
+    geometry = _static_triangle_integral_fast_geometry(P, V1, V2, V3)
+    if geometry === nothing
+        return setprecision(
+                BigFloat, _TRIANGLE_GEOMETRY_FALLBACK_PRECISION) do
+            point, first, second, third, scale =
+                _static_triangle_integral_big_geometry(P, V1, V2, V3)
+            value, moment, _ = _analytical_integral_1overR_unchecked(
+                (point - first) / scale, zero(point),
+                (second - first) / scale, (third - first) / scale, Val(true))
+            Float64(scale * value), Vec3(scale * moment), Float64(scale)
+        end
+    end
+    scale = geometry.scale
+    value, moment, _ = _analytical_integral_1overR_unchecked(
+        (P - geometry.origin) / scale, zero(Vec3),
+        (V2 - geometry.origin) / scale, (V3 - geometry.origin) / scale,
+        Val(true))
+    return scale * value, scale * moment, scale
+end
+
+# The part of a sampled gradient ∇G that belongs to -k²R/2, times the weight of
+# the sample. The factors are grouped so that no product leaves the number range.
+@inline function _nearfield_weighted_second_gradient(
+        observation::Vec3, source::Vec3, ik::ComplexF64,
+        area::Float64, quadrature_weight::Float64)
+    separation = observation - source
+    distance = hypot(separation[1], separation[2], separation[3])
+    iszero(distance) && return zero(CVec3)
+    return (quadrature_weight / (4π) * (ik * sqrt(area))^2) *
+           CVec3(separation / distance)
+end
+
+# Closed form of the same part over the triangle. `S`, `moment` and `scale` come
+# from `_nearfield_static_moments`, `height` is the distance from its plane.
+@inline function _nearfield_second_gradient_integral(
+        S, moment, scale, height::Float64, normal::Vec3, ik::ComplexF64)
+    direction_integral = (height * S) * normal - scale * moment
+    return (ik / (8π)) * (ik * direction_integral)
+end
+
 function _compute_nearfield_matrix(mesh::TriMesh, rwg::RWGData,
                                    I_coeffs::AbstractVector{<:Number},
                                    observation_points::Vector{Vec3}, k;
@@ -916,6 +1018,8 @@ function _compute_nearfield_matrix(mesh::TriMesh, rwg::RWGData,
                                        Ref(BigInt(0)),
                                    defer_exact_retries::Bool=false,
                                    exact_retry_output::Union{Nothing,Vector{Bool}}=
+                                       nothing,
+                                   exact_required_output::Union{Nothing,Vector{Bool}}=
                                        nothing)
     _validate_mesh_rwg_pair(mesh, rwg)
     length(I_coeffs) == rwg.nedges ||
@@ -1050,14 +1154,19 @@ function _compute_nearfield_matrix(mesh::TriMesh, rwg::RWGData,
             "near-field exact-retry output length $(length(exact_retry)) " *
             "must equal observation count $Nobs"))
     fill!(exact_retry, false)
+    exact_required = exact_required_output === nothing ?
+        zeros(Bool, Nobs) : exact_required_output
+    length(exact_required) == Nobs ||
+        throw(DimensionMismatch(
+            "near-field exact-requirement output length " *
+            "$(length(exact_required)) must equal observation count $Nobs"))
+    fill!(exact_required, false)
 
-    # Near-singular quadrature is activated per-triangle when the observation
-    # point is closer than the triangle's characteristic edge length.
-    # This is a physics-based criterion: standard Gaussian quadrature of
-    # order Nq on a triangle of edge h resolves integrands varying on scale
-    # ~h. When the 1/R singularity is at distance d < h, the integrand
-    # varies faster than the quadrature can resolve → singularity subtraction
-    # is needed. No global threshold — each triangle uses its own size.
+    # At a distance d from a triangle of size h, a low-order rule integrates
+    # ∇(1/R) with a relative error that falls only as a power of h/d. Triangles
+    # within a few of their own sizes therefore use closed-form static
+    # integrals, and the rule integrates only the smooth remainder. There is no
+    # global threshold, because each triangle uses its own size.
 
     inv4pi = 1.0 / (4π)
 
@@ -1076,7 +1185,7 @@ function _compute_nearfield_matrix(mesh::TriMesh, rwg::RWGData,
     # The scaling setup may replace both prefactors. Snapshot their final
     # values so the threaded kernel captures concrete scalars rather than
     # Core.Box cells, which otherwise allocate on every quadrature reaction.
-    let pref_vec = pref_vec, pref_scl = pref_scl
+    let pref_vec = pref_vec, pref_scl = pref_scl, ik = ComplexF64(1im * k)
     Threads.@threads for i in 1:Nobs
         @inbounds begin
         robs = observation_points[i]
@@ -1094,16 +1203,15 @@ function _compute_nearfield_matrix(mesh::TriMesh, rwg::RWGData,
             dist = _point_triangle_distance(robs, V1, V2, V3)
 
             h_t = h_t_all[t]
-            if dist < h_t / Nq
+            if dist < _NEARFIELD_STATIC_ZONE * h_t
                 # ── Near-singular branch: singularity subtraction on BOTH the
-                #    vector (1/R) and scalar-gradient (1/R²) potential terms,
-                #    mirroring the EFIE self-cell treatment in
-                #    SingularIntegrals.jl. ──
+                #    vector (1/R) and scalar-gradient (1/R²) potential terms. ──
                 #
-                # Vector term  ∫_T J(r')/(4πR) dS' splits as
-                #   J(r'_*)·S/(4π)  +  ∫_T [J(r') − J(r'_*)]/(4πR) dS'
-                # where r'_* is the in-plane projection of the observation point.
-                # The remainder is bounded because the RWG current is affine.
+                # Vector term. On a flat triangle the RWG current is affine,
+                #   J(r') = J(r'_*) + (∇·J/2) (r' − r'_*),
+                # where r'_* is the in-plane projection of the observation
+                # point. So ∫_T J(r')/(4πR) dS' follows in closed form from
+                # S = ∫_T 1/R dS' and the moment ∫_T (r' − r'_*)/R dS'.
                 #
                 # Scalar term  ∫_T ∇_r G dS' splits as
                 #   ∫_T ∇_r G_smooth dS'  +  (1/4π) ∇_r S
@@ -1111,7 +1219,7 @@ function _compute_nearfield_matrix(mesh::TriMesh, rwg::RWGData,
                 # −(r−r')/(4πR³), and ∇_r S is the analytical gradient of the
                 # 1/R potential integral.  This subtracts the 1/R² singularity
                 # that the old code integrated directly.
-                S = analytical_integral_1overR(
+                S, moment, moment_scale = _nearfield_static_moments(
                     robs, V1, V2, V3)
 
                 # In-plane projection r'_* of robs onto the triangle plane.
@@ -1119,6 +1227,7 @@ function _compute_nearfield_matrix(mesh::TriMesh, rwg::RWGData,
                 h_proj = dot(robs - V1, nhatT)
                 r_star = robs - h_proj * nhatT
                 J_star = _eval_J_affine(J_verts, t, r_star, V1, V2, V3)
+                second_order = _nearfield_second_order(k, h_t)
 
                 for q in 1:Nq
                     rq = quad_pts[t][q]
@@ -1138,23 +1247,6 @@ function _compute_nearfield_matrix(mesh::TriMesh, rwg::RWGData,
                         )
                     field_term_count += 1
 
-                    # Vector singular remainder: [J(rq) − J(r'_*)]/(4πR)
-                    Rv = robs - rq
-                    R = hypot(hypot(Rv[1], Rv[2]), Rv[3])
-                    if !iszero(R)
-                        dJ = Jq - J_star
-                        crem = (At / R) * (2 * wq[q] * inv4pi)
-                        field, field_bounds =
-                            _nearfield_accumulate_vector_product(
-                                field,
-                                field_bounds,
-                                pref_vec,
-                                dJ,
-                                crem,
-                            )
-                        field_term_count += 1
-                    end
-
                     if abs(divt) > 0.0
                         # Evaluate ∇G_smooth directly.  Subtracting its two
                         # O(1/R²) constituents can overflow independently or
@@ -1163,6 +1255,11 @@ function _compute_nearfield_matrix(mesh::TriMesh, rwg::RWGData,
                         weighted_smooth_gradient =
                             _nearfield_weighted_smooth_grad_green(
                                 robs, rq, k, At, wq[q])
+                        if second_order
+                            weighted_smooth_gradient -=
+                                _nearfield_weighted_second_gradient(
+                                    robs, rq, ik, At, wq[q])
+                        end
                         field, field_bounds =
                             _nearfield_accumulate_scalar_vector_product(
                                 field,
@@ -1187,8 +1284,20 @@ function _compute_nearfield_matrix(mesh::TriMesh, rwg::RWGData,
                     )
                 field_term_count += 1
 
-                # Scalar singular term: (1/4π) ∇_r S (analytical)
                 if abs(divt) > 0.0
+                    # Vector singular moment: (∇·J/2) ∫(r' − r'_*)/(4πR) dS'
+                    field, field_bounds =
+                        _nearfield_accumulate_scalar_vector_product(
+                            field,
+                            field_bounds,
+                            pref_vec,
+                            divt * moment_scale,
+                            inv4pi / 2,
+                            moment,
+                        )
+                    field_term_count += 1
+
+                    # Scalar singular term: (1/4π) ∇_r S (analytical)
                     gradS = grad_analytical_integral_1overR(
                         robs, V1, V2, V3)
                     field, field_bounds =
@@ -1201,6 +1310,20 @@ function _compute_nearfield_matrix(mesh::TriMesh, rwg::RWGData,
                             gradS,
                         )
                     field_term_count += 1
+
+                    if second_order
+                        field, field_bounds =
+                            _nearfield_accumulate_scalar_vector_product(
+                                field,
+                                field_bounds,
+                                pref_scl,
+                                divt,
+                                one(Float64),
+                                _nearfield_second_gradient_integral(
+                                    S, moment, moment_scale, h_proj, nhatT, ik),
+                            )
+                        field_term_count += 1
+                    end
                 end
             else
                 # ── Standard quadrature (far from surface) ──
@@ -1248,6 +1371,8 @@ function _compute_nearfield_matrix(mesh::TriMesh, rwg::RWGData,
         end
         exact_retry[i] =
             coupled_scaling_requires_exact || needs_exact_retry
+        exact_required[i] = coupled_scaling_requires_exact ||
+            !(all(isfinite, field) && all(isfinite, field_bounds))
         E[1, i] = field[1]
         E[2, i] = field[2]
         E[3, i] = field[3]
@@ -1260,15 +1385,10 @@ function _compute_nearfield_matrix(mesh::TriMesh, rwg::RWGData,
             !iszero(ComplexF64(current)), I_coeffs)
         point_exact_work = _nearfield_exact_point_work(
             nonzero_current_count, Nq)
-        @inbounds for i in eachindex(observation_points, exact_retry)
-            exact_retry[i] || continue
-            _consume_nearfield_exact_work!(
-                exact_work_used,
-                point_exact_work,
-                exact_limit,
-                "compute_nearfield",
-            )
-            exact_field = _compute_total_field_point_exact(
+        _retry_nearfield_points!(
+                E, exact_retry, exact_required, point_exact_work,
+                exact_work_used, exact_limit, "compute_nearfield") do i
+            _compute_total_field_point_exact(
                 mesh,
                 rwg,
                 I_coeffs,
@@ -1280,9 +1400,6 @@ function _compute_nearfield_matrix(mesh::TriMesh, rwg::RWGData,
                 quad_order,
                 i,
             )
-            E[1, i] = exact_field[1]
-            E[2, i] = exact_field[2]
-            E[3, i] = exact_field[3]
         end
     end
 
@@ -1396,7 +1513,6 @@ end
         scalar_prefactor = -complex_big(0, 1) * eta_big / k_big
         inverse_four_pi = inv(4 * BigFloat(pi))
         xi, quadrature_weights = tri_quad_rule(quad_order)
-        quadrature_count = length(quadrature_weights)
         total = zeros(complex_big, 3)
 
         @inbounds for basis in 1:rwg.nedges
@@ -1430,13 +1546,16 @@ end
                     _mesh_vertex(mesh, mesh.tri[2, triangle]),
                     _mesh_vertex(mesh, mesh.tri[3, triangle]))
                 characteristic_length = sqrt(area_float) * sqrt(2.0)
-                near_surface =
-                    distance_float < characteristic_length / quadrature_count
+                near_surface = distance_float <
+                    _NEARFIELD_STATIC_ZONE * characteristic_length
+                second_factor =
+                    _nearfield_second_order(k, characteristic_length) ?
+                    phase_rate^2 * inverse_four_pi / 2 : zero(complex_big)
 
                 if near_surface
-                    static_integral =
+                    static_integral, static_moment, _ =
                         _analytical_integral_1overR_unchecked(
-                            observation_big, first, second, third)
+                            observation_big, first, second, third, Val(true))
                     normal = cross(second - first, third - first)
                     normal /= norm(normal)
                     projection_height =
@@ -1452,8 +1571,8 @@ end
                     for quadrature in eachindex(quadrature_weights)
                         source = _nearfield_big_quadrature_point(
                             first, second, third, xi[quadrature])
-                        _, smooth_green, _, smooth_gradient,
-                            offset, distance = _nearfield_big_green_values(
+                        _, smooth_green, _, smooth_gradient, _, _ =
+                            _nearfield_big_green_values(
                                 observation_big, source, phase_rate)
                         source_delta = is_plus ?
                             source - opposite : opposite - source
@@ -1470,25 +1589,16 @@ end
                                 (surface_weight * smooth_green)
                         end
 
-                        if !iszero(distance)
-                            remainder_weight = surface_weight *
-                                inverse_four_pi / distance
-                            current_difference =
-                                current_at_source - current_at_projection
-                            for component in 1:3
-                                total[component] +=
-                                    vector_prefactor *
-                                    current_difference[component] *
-                                    remainder_weight
-                            end
-                        end
-
                         if !iszero(divergence)
+                            separation = observation_big - source
+                            distance = sqrt(sum(abs2, separation))
+                            iszero(distance) || (separation /= distance)
                             for component in 1:3
                                 total[component] +=
                                     scalar_prefactor * divergence *
                                     (surface_weight *
-                                     smooth_gradient[component])
+                                     (smooth_gradient[component] -
+                                      second_factor * separation[component]))
                             end
                         end
                     end
@@ -1501,14 +1611,25 @@ end
                             singular_weight
                     end
                     if !iszero(divergence)
+                        moment_weight = vector_prefactor * divergence *
+                                        inverse_four_pi / 2
+                        for component in 1:3
+                            total[component] +=
+                                moment_weight * static_moment[component]
+                        end
                         static_gradient =
                             _grad_analytical_integral_1overR_unchecked(
                                 observation_big, first, second, third)
                         scalar_scale = scalar_prefactor * divergence *
                                        inverse_four_pi
+                        direction_integral =
+                            projection_height * static_integral * normal -
+                            static_moment
                         for component in 1:3
                             total[component] +=
-                                scalar_scale * static_gradient[component]
+                                scalar_scale * static_gradient[component] +
+                                scalar_prefactor * divergence *
+                                second_factor * direction_integral[component]
                         end
                     end
                 else
@@ -1574,7 +1695,8 @@ function _compute_total_field_matrix(mesh::TriMesh, rwg::RWGData,
     exact_limit = _validated_resource_limit(
         "max_exact_work", max_exact_work)
     exact_work_used = Ref(BigInt(0))
-    scattered_exact_retry = zeros(Bool, length(observation_points))
+    exact_retry = zeros(Bool, length(observation_points))
+    exact_required = zeros(Bool, length(observation_points))
     E_total = _compute_nearfield_matrix(mesh, rwg, I_coeffs, observation_points, k;
                                         quad_order=quad_order,
                                         eta0=eta0,
@@ -1585,40 +1707,36 @@ function _compute_total_field_matrix(mesh::TriMesh, rwg::RWGData,
                                         max_exact_work=exact_limit,
                                         exact_work_used=exact_work_used,
                                         defer_exact_retries=true,
-                                        exact_retry_output=scattered_exact_retry)
+                                        exact_retry_output=exact_retry,
+                                        exact_required_output=exact_required)
     nonzero_current_count = count(current ->
         !iszero(ComplexF64(current)), I_coeffs)
     quadrature_count = _nearfield_quadrature_count(quad_order)
     point_exact_work = _nearfield_exact_point_work(
         nonzero_current_count, quadrature_count)
+    incident_field(i) = _check_finite_cvec3(
+        _incident_electric_field(excitation, observation_points[i], k),
+        "incident electric field",
+    )
     @inbounds for i in eachindex(observation_points)
-        E_inc = _check_finite_cvec3(
-            _incident_electric_field(excitation, observation_points[i], k),
-            "incident electric field",
-        )
+        E_inc = incident_field(i)
         scattered = CVec3(
             E_total[1, i], E_total[2, i], E_total[3, i])
-        combined = CVec3(
-            scattered[1] + E_inc[1],
-            scattered[2] + E_inc[2],
-            scattered[3] + E_inc[3])
-        if scattered_exact_retry[i] ||
-           _nearfield_total_reduction_requires_exact(
-               combined, scattered, E_inc)
-            _consume_nearfield_exact_work!(
-                exact_work_used,
-                point_exact_work,
-                exact_limit,
-                "compute_total_field",
-            )
-            combined = _compute_total_field_point_exact(
-                mesh, rwg, I_coeffs, excitation,
-                observation_points[i], E_inc, k, eta0,
-                quad_order, i)
-        end
+        combined = scattered + E_inc
+        exact_retry[i] |= _nearfield_total_reduction_requires_exact(
+            combined, scattered, E_inc)
+        exact_required[i] |= !all(isfinite, combined)
         E_total[1, i] = combined[1]
         E_total[2, i] = combined[2]
         E_total[3, i] = combined[3]
+    end
+    _retry_nearfield_points!(
+            E_total, exact_retry, exact_required, point_exact_work,
+            exact_work_used, exact_limit, "compute_total_field") do i
+        _compute_total_field_point_exact(
+            mesh, rwg, I_coeffs, excitation,
+            observation_points[i], incident_field(i), k, eta0,
+            quad_order, i)
     end
     all(isfinite, E_total) ||
         error("compute_total_field produced non-finite field values.")
@@ -1655,19 +1773,20 @@ sign convention as the rest of the package:
   construction workspaces, checked before geometry or field arrays are built
 - `max_interaction_terms=200_000_000`: maximum number of direct
   triangle-quadrature interactions across all observation points
-- `max_exact_work=20_000_000`: maximum precision-weighted basis-side terms
-  used by exceptional scattered-field cancellation retries
+- `max_exact_work=20_000_000`: maximum precision-weighted basis-side terms for
+  sums that are repeated in high precision. Sums that cancel to rounding level,
+  such as a component that vanishes by symmetry, keep their double-precision
+  value beyond this limit. Sums that overflow raise an error.
 
 # Returns
 - Single-point input: `CVec3`
 - Multi-point input: `Matrix{ComplexF64}` of size `(3, Nobs)`
 
 # Limitations
-- This is a direct quadrature evaluator. For observation points close to the
-  surface it automatically switches to a singularity-subtracted near-field
-  scheme (the vector `1/R` and scalar-gradient `1/R²` singularities are removed
-  analytically/semi-analytically, mirroring the EFIE self-cell treatment), so
-  near-surface accuracy no longer degrades with the singularity.
+- This is a direct quadrature evaluator. On triangles within a few of their own
+  sizes from the observation point, the static `1/R` and `∇(1/R)` parts of the
+  kernel are integrated in closed form and only the smooth remainder uses the
+  quadrature rule, so the field stays accurate close to the surface.
 - On-surface evaluation is not supported.
 """
 function compute_nearfield(mesh::TriMesh, rwg::RWGData,
@@ -1873,4 +1992,182 @@ function compute_total_field(mesh::TriMesh, rwg::RWGData,
                                        max_work_bytes=max_work_bytes,
                                        max_interaction_terms=max_interaction_terms,
                                        max_exact_work=max_exact_work)
+end
+
+# 1 - (1 + x) exp(-x), the factor that remains of ∇G once ∇(1/4πR) is taken
+# out, with x = i k R. The two parts cancel to second order in x, so small
+# arguments use the series Σ_{n≥2} (n - 1) (-x)^n / n!.
+@inline function _nearfield_smooth_gradient_factor(x::ComplexF64)
+    abs(x) >= 0.5 && return 1 - (1 + x) * exp(-x)
+    term = -x
+    total = zero(ComplexF64)
+    for n in 2:16
+        term *= -x / n
+        total += (n - 1) * term
+    end
+    return total
+end
+
+function _compute_nearfield_h_matrix(mesh::TriMesh, rwg::RWGData,
+                                     I_coeffs::AbstractVector{<:Number},
+                                     observation_points::Vector{Vec3}, k;
+                                     quad_order::Int,
+                                     check_surface::Bool,
+                                     surface_tol::Union{Nothing,Float64},
+                                     max_work_bytes::Integer,
+                                     max_interaction_terms::Integer,
+                                     max_exact_work::Integer)
+    _validate_mesh_rwg_pair(mesh, rwg)
+    length(I_coeffs) == rwg.nedges ||
+        throw(DimensionMismatch(
+            "I_coeffs length $(length(I_coeffs)) != rwg.nedges=$(rwg.nedges)."))
+    (isfinite(real(k)) && isfinite(imag(k)) && abs(k) > 0.0) ||
+        throw(ArgumentError(
+            "compute_nearfield_h: k must be finite and nonzero, got $k."))
+    all(isfinite, I_coeffs) ||
+        throw(ArgumentError(
+            "compute_nearfield_h: current coefficients must be finite."))
+    for (i, p) in enumerate(observation_points)
+        all(isfinite, p) ||
+            throw(ArgumentError(
+                "compute_nearfield_h: observation point $i must be finite, got $p."))
+    end
+    tol = isnothing(surface_tol) ? _default_nearfield_surface_tol(mesh) : surface_tol
+    (isfinite(tol) && tol >= 0.0) ||
+        throw(ArgumentError(
+            "compute_nearfield_h: surface_tol must be finite and nonnegative, got $tol."))
+
+    Nobs = length(observation_points)
+    Nt = ntriangles(mesh)
+    Nq = _nearfield_quadrature_count(quad_order)
+    _preflight_nearfield_work(
+        Nt, rwg.nedges, Nobs, Nq, max_work_bytes, max_interaction_terms)
+    H = zeros(ComplexF64, 3, Nobs)
+    Nobs == 0 && return H
+    if check_surface
+        for (i, p) in enumerate(observation_points)
+            within_tolerance, d = _surface_within_tolerance(mesh, p, tol)
+            within_tolerance && error(
+                "compute_nearfield_h does not support observation points on the " *
+                "surface or within surface_tol=$tol of it. Point $i has minimum " *
+                "distance $d.")
+        end
+    end
+    all(iszero, I_coeffs) && return H
+
+    xi, wq = tri_quad_rule(quad_order)
+    quad_pts, areas, J_samples, div_samples, J_verts =
+        _precompute_nearfield_triangle_data(
+            mesh, rwg, I_coeffs, xi; max_exact_work=max_exact_work)
+    ik = ComplexF64(1im * k)
+    inv4pi = 1.0 / (4π)
+    Threads.@threads for i in 1:Nobs
+        robs = observation_points[i]
+        field = zero(CVec3)
+        @inbounds for t in 1:Nt
+            V1 = _mesh_vertex(mesh, mesh.tri[1, t])
+            V2 = _mesh_vertex(mesh, mesh.tri[2, t])
+            V3 = _mesh_vertex(mesh, mesh.tri[3, t])
+            center = V1 / 3 + V2 / 3 + V3 / 3
+            offset = robs - center
+            # Within a few triangle sizes the static part of the kernel is
+            # integrated in closed form. On a triangle J(r') = J(r) + c (r' - r),
+            # and the second part is parallel to ∇(1/R), so it drops out:
+            # ∫ ∇(1/R) × J dS' = ∇[∫ dS'/R] × J(r), with J continued linearly to
+            # the observation point.
+            # The next kernel term is treated the same way.
+            size = sqrt(2 * areas[t])
+            near = _point_triangle_distance(robs, V1, V2, V3) <
+                   _NEARFIELD_STATIC_ZONE * size
+            second_order = near && _nearfield_second_order(k, size)
+            for q in 1:Nq
+                separation = robs - quad_pts[t][q]
+                R = norm(separation)
+                iszero(R) && continue
+                x = ik * R
+                factor = near ? _nearfield_smooth_gradient_factor(x) :
+                         -(1 + x) * exp(-x)
+                second_order && (factor -= x^2 / 2)
+                weight = factor * (2 * wq[q] * inv4pi * (areas[t] / R) / R)
+                field += weight * cross(separation / R, J_samples[q, t])
+            end
+            if near
+                J_here = (J_verts[1, t] + J_verts[2, t] + J_verts[3, t]) / 3 +
+                         (div_samples[t] / 2) * offset
+                gradient = grad_analytical_integral_1overR(robs, V1, V2, V3)
+                field += inv4pi * cross(gradient, J_here)
+                if second_order
+                    normal = triangle_normal(mesh, t)
+                    S, moment, scale =
+                        _nearfield_static_moments(robs, V1, V2, V3)
+                    field += cross(_nearfield_second_gradient_integral(
+                        S, moment, scale, dot(robs - V1, normal), normal, ik),
+                        J_here)
+                end
+            end
+        end
+        H[:, i] .= field
+    end
+    all(isfinite, H) ||
+        throw(OverflowError(
+            "compute_nearfield_h produced field values outside the " *
+            "representable ComplexF64 range"))
+    return H
+end
+
+"""
+    compute_nearfield_h(mesh, rwg, I_coeffs, observation_points, k; kwargs...)
+
+Compute the magnetic near field radiated by solved RWG surface currents,
+
+`H_sca(r) = ∫ ∇G(r,r') × J(r') dS'`,
+
+with the `exp(+iωt)` convention of [`compute_nearfield`](@ref). The two
+functions together give the Poynting vector, for example for the power that
+crosses a closed surface. For magnetic surface currents `M` the same integral
+gives the electric field `-∫ ∇G × M dS'`.
+
+# Arguments
+- `mesh::TriMesh`, `rwg::RWGData`, `I_coeffs`: solved surface current
+- `observation_points`: a single `Vec3`, a `Vector{Vec3}`, or a `3 x Nobs` real
+  matrix
+- `k`: wavenumber, which may be complex
+
+# Keyword arguments
+- `quad_order=3`: triangle quadrature order (1, 3, 4, or 7)
+- `check_surface=true`, `surface_tol=nothing`: reject points on the surface, as
+  in [`compute_nearfield`](@ref)
+- `max_work_bytes`, `max_interaction_terms`, `max_exact_work`: resource limits,
+  as in [`compute_nearfield`](@ref)
+
+# Returns
+- Single-point input: `CVec3`
+- Multi-point input: `Matrix{ComplexF64}` of size `(3, Nobs)`
+
+The static part of the kernel is integrated in closed form on triangles near
+the observation point, so the field stays accurate close to the surface. Across
+the surface the tangential field jumps by `J`.
+"""
+function compute_nearfield_h(mesh::TriMesh, rwg::RWGData,
+                             I_coeffs::AbstractVector{<:Number},
+                             observation_points, k;
+                             quad_order::Int=3,
+                             check_surface::Bool=true,
+                             surface_tol::Union{Nothing,Float64}=nothing,
+                             max_work_bytes::Integer=
+                                 _DEFAULT_MAX_NEARFIELD_WORK_BYTES,
+                             max_interaction_terms::Integer=
+                                 _DEFAULT_MAX_NEARFIELD_INTERACTION_TERMS,
+                             max_exact_work::Integer=
+                                 _DEFAULT_MAX_NEARFIELD_EXACT_WORK)
+    single = observation_points isa Vec3
+    observations = single ? [observation_points] :
+        _prepare_nearfield_observations(observation_points, max_work_bytes)
+    H = _compute_nearfield_h_matrix(
+        mesh, rwg, I_coeffs, observations, k;
+        quad_order=quad_order, check_surface=check_surface,
+        surface_tol=surface_tol, max_work_bytes=max_work_bytes,
+        max_interaction_terms=max_interaction_terms,
+        max_exact_work=max_exact_work)
+    return single ? CVec3(H[:, 1]) : H
 end

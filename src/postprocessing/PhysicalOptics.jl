@@ -513,7 +513,9 @@ Compute the Physical Optics scattered far-field for a PEC body.
 
 # Physics
 For a plane wave E_inc = E₀ pol exp(-jk·r), the PO surface current on
-illuminated faces is J_s = 2(n̂ × H_inc), where H_inc = (k̂ × E_inc)/η₀.
+illuminated faces is J_s = 2(n̂ × H_inc), where H_inc = (k̂ × E_inc)/η₀. A
+triangle is illuminated from the side of its normal only. Point the normals of a
+body outward and those of an open sheet toward the source.
 The scattered far-field is computed using the analytical phase integral
 over each triangle (exact for the linear phase exp(jk δk·r')).
 """
@@ -573,6 +575,9 @@ function solve_po(mesh::TriMesh, freq_hz::Real, excitation::PlaneWaveExcitation;
             J_s[t] = CVec3(0.0 + 0im, 0.0 + 0im, 0.0 + 0im)
         end
     end
+    any(illuminated) || @warn "solve_po: no triangle faces the source, so " *
+        "the scattered field is zero. Turn the normals of a sheet toward " *
+        "the source."
 
     # ─── Phase 2: Far-field integration ───
     # E_scat(r̂) = (+jk E₀ / 2π) Σ_t [r̂ × (r̂ × V_t)] × I_t

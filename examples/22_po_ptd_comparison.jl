@@ -93,8 +93,8 @@ function run_plate_case(nλ::Int, freq, λ0, k, pw, grid, NΩ)
     σ_edge_dB = 10 .* log10.(max.(bistatic_rcs(ptd.E_ff_ptd; E0=1.0), 1e-30))
     σ_mom_dB  = 10 .* log10.(max.(bistatic_rcs(E_ff_mom; E0=1.0), 1e-30))
 
-    # RMS error (θ < 90°, σ > -40 dBsm)
-    mask = (grid.theta .< π/2) .& (σ_mom_dB .> -40.0)
+    # RMS error on both sides of the plate, where σ > -40 dBsm
+    mask = σ_mom_dB .> -40.0
     ncompared = count(mask)
     ncompared > 0 || error(
         "The $(nλ)λ plate has no finite comparison samples above -40 dBsm")

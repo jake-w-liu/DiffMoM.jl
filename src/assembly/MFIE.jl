@@ -148,9 +148,12 @@ function _closed_surface_triangle_bases(mesh::TriMesh, rwg::RWGData)
     _validate_mesh_rwg_pair(mesh, rwg)
     rwg.has_periodic_bloch &&
         throw(ArgumentError(
-            "MFIE/CFIE require non-periodic RWG functions on a closed surface"))
+            "MFIE, CFIE and dielectric surface equations require " *
+            "non-periodic RWG functions on a closed surface"))
     eltype(rwg.coeff_plus) <: Real && eltype(rwg.coeff_minus) <: Real ||
-        throw(ArgumentError("MFIE/CFIE require real RWG side coefficients"))
+        throw(ArgumentError(
+            "MFIE, CFIE and dielectric surface equations require real RWG " *
+            "side coefficients"))
     Nt = ntriangles(mesh)
     N = rwg.nedges
     counts = zeros(Int, Nt)
@@ -173,45 +176,15 @@ function _closed_surface_triangle_bases(mesh::TriMesh, rwg::RWGData)
     open_triangles = count(!=(3), counts)
     open_triangles == 0 ||
         throw(ArgumentError(
-            "MFIE/CFIE require a closed surface: $open_triangles triangle(s) " *
+            "MFIE, CFIE and dielectric surface equations require a closed " *
+            "surface: $open_triangles triangle(s) " *
             "have boundary or non-manifold edges. Use the EFIE for open " *
             "surfaces."))
     return tri_bases, tri_sides
 end
 
-"""
-    _closed_surface_outward_normals(mesh, rwg)
-
-Return outward unit normals for a closed RWG mesh. Connected components are
-found through the RWG edges; the sign of each component's enclosed signed
-volume decides whether its triangle winding points outward. The volume sum is
-compared with a floating-point summation bound, so an undetermined
-orientation (e.g. a zero-volume surface) raises an error instead of guessing.
-"""
-# True when triangle `t` traverses its edge from vertex `a` to vertex `b`.
-@inline function _triangle_traverses_edge(mesh::TriMesh, t::Int, a::Int, b::Int)
-    @inbounds for i in 1:3
-        mesh.tri[i, t] == a && return mesh.tri[mod1(i + 1, 3), t] == b
-    end
-    throw(ArgumentError("vertex $a does not belong to triangle $t"))
-end
-
-function _closed_surface_outward_normals(mesh::TriMesh, rwg::RWGData)
-    _validate_mesh_rwg_pair(mesh, rwg)
-    # A consistently oriented surface traverses every shared edge in opposite
-    # directions from its two triangles; otherwise no single normal sign per
-    # component exists.
-    @inbounds for n in 1:rwg.nedges
-        a = rwg.evert[1, n]
-        b = rwg.evert[2, n]
-        _triangle_traverses_edge(mesh, rwg.tplus[n], a, b) !=
-            _triangle_traverses_edge(mesh, rwg.tminus[n], a, b) ||
-            throw(ArgumentError(
-                "triangles $(rwg.tplus[n]) and $(rwg.tminus[n]) traverse " *
-                "their shared edge in the same direction; MFIE/CFIE need a " *
-                "consistently oriented closed surface"))
-    end
-    Nt = ntriangles(mesh)
+# Number of the first triangle of the connected component of every triangle.
+function _surface_component_roots(rwg::RWGData, Nt::Int)
     parent = collect(1:Nt)
     @inline function find_root(x::Int)
         @inbounds while parent[x] != x
@@ -230,6 +203,44 @@ function _closed_surface_outward_normals(mesh::TriMesh, rwg::RWGData)
     @inbounds for t in 1:Nt
         roots[t] = find_root(t)
     end
+    return roots
+end
+
+# True when triangle `t` traverses its edge from vertex `a` to vertex `b`.
+@inline function _triangle_traverses_edge(mesh::TriMesh, t::Int, a::Int, b::Int)
+    @inbounds for i in 1:3
+        mesh.tri[i, t] == a && return mesh.tri[mod1(i + 1, 3), t] == b
+    end
+    throw(ArgumentError("vertex $a does not belong to triangle $t"))
+end
+
+"""
+    _closed_surface_outward_normals(mesh, rwg)
+
+Return outward unit normals for a closed RWG mesh. Connected components are
+found through the RWG edges; the sign of each component's enclosed signed
+volume decides whether its triangle winding points outward. The volume sum is
+compared with a floating-point summation bound, so an undetermined
+orientation (e.g. a zero-volume surface) raises an error instead of guessing.
+"""
+function _closed_surface_outward_normals(mesh::TriMesh, rwg::RWGData)
+    _validate_mesh_rwg_pair(mesh, rwg)
+    # A consistently oriented surface traverses every shared edge in opposite
+    # directions from its two triangles; otherwise no single normal sign per
+    # component exists.
+    @inbounds for n in 1:rwg.nedges
+        a = rwg.evert[1, n]
+        b = rwg.evert[2, n]
+        _triangle_traverses_edge(mesh, rwg.tplus[n], a, b) !=
+            _triangle_traverses_edge(mesh, rwg.tminus[n], a, b) ||
+            throw(ArgumentError(
+                "triangles $(rwg.tplus[n]) and $(rwg.tminus[n]) traverse " *
+                "their shared edge in the same direction; MFIE, CFIE and " *
+                "dielectric surface equations need a consistently oriented " *
+                "closed surface"))
+    end
+    Nt = ntriangles(mesh)
+    roots = _surface_component_roots(rwg, Nt)
     volume = zeros(Float64, Nt)
     magnitude = zeros(Float64, Nt)
     members = zeros(Int, Nt)
@@ -318,15 +329,18 @@ end
 # Grading exponent of the touching-pair outer rules (y = u^3, ρ = u^3); chosen
 # from a convergence study against an independent reference quadrature.
 const _MFIE_SINGULAR_GRADING = 3
+const _MFIE_SINGULAR_POINTS = 8
 
-function _build_mfie_cache(mesh::TriMesh, rwg::RWGData, k;
-                           quad_order::Int=3,
-                           near_quad_order::Int=7,
-                           singular_quad_points::Int=8,
-                           singular_grading::Int=_MFIE_SINGULAR_GRADING,
-                           max_cache_bytes::Integer=
-                               _default_max_dense_payload_bytes())
-    kc = _validated_mfie_wavenumber(k)
+_build_mfie_cache(mesh::TriMesh, rwg::RWGData, k; kwargs...) =
+    _build_magnetic_cache(mesh, rwg, _validated_mfie_wavenumber(k); kwargs...)
+
+function _build_magnetic_cache(mesh::TriMesh, rwg::RWGData, kc::ComplexF64;
+                               quad_order::Int=3,
+                               near_quad_order::Int=7,
+                               singular_quad_points::Int=_MFIE_SINGULAR_POINTS,
+                               singular_grading::Int=_MFIE_SINGULAR_GRADING,
+                               max_cache_bytes::Integer=
+                                   _default_max_dense_payload_bytes())
     _validate_mesh_rwg_pair(mesh, rwg)
     singular_quad_points >= 1 ||
         throw(ArgumentError("singular_quad_points must be positive, got $singular_quad_points"))
@@ -389,6 +403,11 @@ function _build_mfie_cache(mesh::TriMesh, rwg::RWGData, k;
                           edge_rule, vertex_rule)
 end
 
+# The same geometry at another wavenumber.
+_magnetic_cache_with_wavenumber(cache::MFIEApplyCache, kc::ComplexF64) =
+    MFIEApplyCache(cache.mesh, cache.rwg, kc,
+                   (getfield(cache, i) for i in 4:fieldcount(MFIEApplyCache))...)
+
 # Inner moments of a source triangle t_n at an observation point r ∉ t_n:
 #   A(r) = ∫_{t_n} ∇_r G(r,r') dS',   B(r) = ∫_{t_n} ∇_r G(r,r') × (r' - c_n) dS',
 # so that ∫_{t_n} ∇_r G × f_n dS' = s_n [B - A × (p_n - c_n)].
@@ -427,10 +446,18 @@ end
     return A, B
 end
 
+# The MFIE and the CFIE test n̂ × I with f_m, the dielectric equations test I,
+# where I = ∫ ∇G × f_n dS'. Since f_m · (n̂ × I) = (f_m × n̂) · I, the two differ
+# only in the vector that multiplies I.
+struct _RotatedTest end
+struct _DirectTest end
+@inline _mfie_test_vector(::_RotatedTest, f::Vec3, normal::Vec3) = cross(f, normal)
+@inline _mfie_test_vector(::_DirectTest, f::Vec3, ::Vec3) = f
+
 @inline function _mfie_accumulate_point!(block::MMatrix{3,3,ComplexF64},
                                          cache::MFIEApplyCache,
                                          tm::Int, tn::Int, r::Vec3,
-                                         W::Float64, touching::Bool)
+                                         W::Float64, touching::Bool, test)
     A, B = touching ? _mfie_inner_moments_near(cache, tn, r) :
                       _mfie_inner_moments_far(cache, tn, r)
     normal = cache.normals[tm]
@@ -443,9 +470,8 @@ end
         for lm in 1:3
             m = cache.tri_bases[lm, tm]
             side_m = cache.tri_sides[lm, tm]
-            # f_m · (n̂ × I) = I · (f_m × n̂)
-            tm_vec = cache.half_scale[side_m, m] *
-                     cross(r - cache.half_vertex[side_m, m], normal)
+            tm_vec = cache.half_scale[side_m, m] * _mfie_test_vector(
+                test, r - cache.half_vertex[side_m, m], normal)
             block[lm, ln] += W * (tm_vec[1] * In[1] +
                                   tm_vec[2] * In[2] +
                                   tm_vec[3] * In[3])
@@ -454,23 +480,24 @@ end
     return block
 end
 
-function _mfie_close_block(cache, tm, tn)
+# True when two triangles lie in one coordinate plane, which certifies that they
+# are exactly coplanar. Both ∇G and the source half-RWG are tangent there, so
+# ∇G × f is normal to the plane and vanishes with either test vector.
+@inline _share_coordinate_plane(a, b) = any(1:3) do d
+    a[1][d] == a[2][d] == a[3][d] == b[1][d] == b[2][d] == b[3][d]
+end
+
+function _mfie_close_block(cache, tm, tn, test)
     a, b = cache.vertices[tm], cache.vertices[tn]
     init = zero(SMatrix{3,3,ComplexF64,9})
-    # A shared coordinate plane certifies exact coplanarity. Both ∇G and
-    # the source half-RWG are tangent there, so n × (∇G × f) vanishes.
-    for d in 1:3
-        if a[1][d] == a[2][d] == a[3][d] == b[1][d] == b[2][d] == b[3][d]
-            return init
-        end
-    end
     normal = triangle_normal(cache.mesh, tn)
     return _sum_close_panels(init, a, b, normal) do p, q, center, jac
         block = zero(MMatrix{3,3,ComplexF64})
         @inbounds for (x, y, w) in cache.edge_rule
             e = p + x * (q - p)
             r = e + y * (center - e)
-            _mfie_accumulate_point!(block, cache, tm, tn, r, w * jac, true)
+            _mfie_accumulate_point!(
+                block, cache, tm, tn, r, w * jac, true, test)
         end
         return SMatrix(block)
     end
@@ -483,9 +510,11 @@ triangle `tm` for the three RWG half-functions on `tm` (rows) and on `tn`
 inner integral of `∇(1/R)` and the graded outer rules. Folded neighbors with
 overlapping projections and disjoint pairs with overlapping centroid
 spheres use a graded polygon rule. Remaining pairs use
-the product rule.
+the product rule. With `test=_DirectTest()` the block is
+`<f_m, ∫_{t_n} ∇G × f_n dS'>`, the coupling of the dielectric equations.
 """
-function _mfie_pair_block(cache::MFIEApplyCache, tm::Int, tn::Int)
+function _mfie_pair_block(cache::MFIEApplyCache, tm::Int, tn::Int,
+                          test=_RotatedTest())
     tri = cache.mesh.tri
     shared = 0
     first_shared = 0
@@ -500,17 +529,19 @@ function _mfie_pair_block(cache::MFIEApplyCache, tm::Int, tn::Int)
         throw(ArgumentError("triangles $tm and $tn coincide"))
     twice_area = 2 * cache.areas[tm]
     vertices = cache.vertices[tm]
+    _share_coordinate_plane(vertices, cache.vertices[tn]) &&
+        return zero(SMatrix{3,3,ComplexF64,9})
     if (shared == 0 && _panel_bounds_overlap(
             cache.centroids[tm], cache.radii[tm], cache.centroids[tn], cache.radii[tn])) ||
        (shared > 0 && _folded_panels(cache.mesh, tm, tn))
-        return _mfie_close_block(cache, tm, tn)
+        return _mfie_close_block(cache, tm, tn, test)
     end
     block = zero(MMatrix{3,3,ComplexF64})
     if shared == 0
         points = cache.pts[tm]
         @inbounds for q in eachindex(cache.wq)
             _mfie_accumulate_point!(block, cache, tm, tn, points[q],
-                                    cache.wq[q] * twice_area, false)
+                                    cache.wq[q] * twice_area, false, test)
         end
     elseif shared == 1
         V = vertices[first_shared]
@@ -519,7 +550,7 @@ function _mfie_pair_block(cache::MFIEApplyCache, tm::Int, tn::Int)
         @inbounds for (t, rho, w) in cache.vertex_rule
             r = V + rho * ((1 - t) * (A - V) + t * (B - V))
             _mfie_accumulate_point!(block, cache, tm, tn, r,
-                                    w * twice_area, true)
+                                    w * twice_area, true, test)
         end
     else
         P = vertices[first_shared]
@@ -529,7 +560,7 @@ function _mfie_pair_block(cache::MFIEApplyCache, tm::Int, tn::Int)
             E = P + x * (Q - P)
             r = E + y * (O - E)
             _mfie_accumulate_point!(block, cache, tm, tn, r,
-                                    w * twice_area, true)
+                                    w * twice_area, true, test)
         end
     end
     return SMatrix(block)

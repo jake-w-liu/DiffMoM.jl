@@ -1886,8 +1886,9 @@ closed surface and store a second leaf-pattern array.
 - `max_adjacency_pairs=20_000_000`: triangle-adjacency pair-record limit
 - `max_translation_terms=50_000_000`: per-offset Legendre work limit
 - `max_matvec_scratch_bytes=536_870_912`: exponent-band scratch limit
-- `max_exact_combine_work=2_000_000`: exact exponent-band and cancelled-row
-  linearity-recovery work limit
+- `max_exact_combine_work=2_000_000`: limit of the high-precision work in one
+  product. Beyond it, rows that cancel to rounding level keep their
+  double-precision value, and extreme input ranges raise an error
 - `verbose=false`: print progress
 - `formulation=:efie`: `:efie`, `:mfie`, or `:cfie`
 - `cfie_alpha=0.5`: CFIE weight `α` in `α Z^E + (1-α) η Z^M`
@@ -2478,14 +2479,12 @@ end
 
     nonzero_count = count(value ->
         !iszero(ComplexF64(value)), x)
+    # A row that vanishes by symmetry cancels to rounding level. Its value is
+    # finite and as accurate as the rest of the product, so beyond the limits
+    # below it stays as it is.
     exact_work = _mlfma_exact_linearity_work(
         A, length(product), nonzero_count, exact_row_count)
-    exact_limit = _mlfma_exact_combine_limit(A)
-    exact_work <= exact_limit ||
-        throw(ArgumentError(
-            "MLFMA cancelled-row retry requires $exact_work exact " *
-            "linearity units, exceeding " *
-            "max_exact_combine_work=$exact_limit"))
+    exact_work <= _mlfma_exact_combine_limit(A) || return product
 
     exact_rows = findall(workspace.exact_rows)
     vector_bytes = BigInt(3) * sizeof(ComplexF64) * length(product)
@@ -2493,11 +2492,7 @@ end
     exact_value_bytes = BigInt(2) *
         cld(_MLFMA_EXACT_LINEARITY_PRECISION, 8) * length(exact_rows)
     scratch_bytes = vector_bytes + index_bytes + exact_value_bytes
-    scratch_limit = _mlfma_matvec_scratch_limit(A)
-    scratch_bytes <= scratch_limit ||
-        throw(ArgumentError(
-            "MLFMA cancelled-row retry requires $scratch_bytes scratch " *
-            "bytes, exceeding max_matvec_scratch_bytes=$scratch_limit"))
+    scratch_bytes <= _mlfma_matvec_scratch_limit(A) || return product
 
     ordinary = copy(product)
     basis_input = zeros(ComplexF64, length(product))

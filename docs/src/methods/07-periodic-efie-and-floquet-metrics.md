@@ -118,7 +118,7 @@ The periodic EFIE matrix is built as:
 ```
 
 - `Z_free` is assembled by existing `assemble_Z_efie(...)`.
-- `Z_corr` is assembled with `DeltaG`, which is smooth, so standard product quadrature is used for all triangle pairs.
+- `Z_corr` is assembled with `DeltaG`, which has no singularity inside the cell, so product quadrature is used for almost all triangle pairs. Where metal reaches the cell edge, a triangle touches the images of others and `DeltaG` is as singular there as `G0`. Those image terms use the integrals of neighboring triangles in one mesh.
 
 ### 3.2 Mixed-Potential Form in Code
 
@@ -318,7 +318,7 @@ RWG data from `build_rwg_periodic`.
 
 ### Conceptual
 
-1. Explain why `DeltaG` is smooth while `G0` is singular, and why this allows plain product quadrature for `Z_corr`.
+1. Explain why `DeltaG` stays finite where `G0` is singular, and which triangle pairs still need singular integration when metal reaches the cell edge.
 2. Derive the propagating/evanescent criterion from `kz^2 = k^2 - kx^2 - ky^2`.
 3. Compare `transmission=:closure` vs. `:floquet` in `power_balance` and explain when they should differ most.
 

@@ -97,7 +97,7 @@ res.I_coeffs ≈ I
 ## 4. Accuracy and Limitations
 
 - RWG-tested MFIE and CFIE solutions are generally less accurate than EFIE solutions on the same mesh; Ergül & Gürel attribute this mainly to the discretization of the identity operator (Ergül & Gürel 2009; Gürel & Ergül 2009). In the sphere benchmark below, the MFIE matches the EFIE at $ka = 1$ and has about 1.6 times its error at $ka = 3$. Accurate integration of the touching-pair terms matters: with an ungraded 7-point outer rule the MFIE error at $ka = 1$ on 480 and 1920 unknowns is $3.2\times10^{-2}$ and $1.1\times10^{-2}$ instead of $2.3\times10^{-2}$ and $5.6\times10^{-3}$.
-- Only closed surfaces are accepted. Open surfaces, junctions, and impedance (IBC) loading of closed bodies are not part of the MFIE/CFIE path; use the EFIE (with `assemble_full_Z` for resistive or reactive sheets) for those.
+- Only closed surfaces are accepted. Open surfaces, junctions, and impedance (IBC) loading are not part of the MFIE/CFIE path; use the EFIE for those. With `assemble_full_Z` it models thin resistive or reactive sheets, which transmit part of the wave. Opaque bodies with a surface impedance are not supported.
 
 ---
 
@@ -140,14 +140,23 @@ resonances, compared with $ka = 0.98\,ka_0$:
 
 | Resonance | EFIE cond (error) | MFIE cond (error) | CFIE cond (error) |
 |:----------|:------------------|:------------------|:------------------|
-| TM-type, $0.98\,ka_0$ | 28.9 (3.5e-2) | 13.7 (5.9e-2) | 3.45 (4.0e-2) |
-| TM-type, at EFIE / MFIE resonance | 1.1e5 (3.0e-1) | 4.9e2 (5.7e-1) | 3.37 (4.3e-2) |
-| TE-type, $0.98\,ka_0$ | 9.6 (4.9e-2) | 7.6 (9.6e-2) | 3.02 (6.5e-2) |
-| TE-type, at EFIE / MFIE resonance | 2.3e4 (1.7e-1) | 4.6e4 (3.1) | 3.09 (6.7e-2) |
+| TM-type, $0.98\,ka_0$ | 26.9 (3.3e-2) | 13.7 (5.9e-2) | 3.40 (3.9e-2) |
+| TM-type, at EFIE / MFIE resonance | 3.0e5 (3.5e-2) | 4.9e2 (5.7e-1) | 3.32 (4.2e-2) |
+| TE-type, $0.98\,ka_0$ | 9.7 (4.6e-2) | 7.6 (9.6e-2) | 3.01 (6.4e-2) |
+| TE-type, at EFIE / MFIE resonance | 1.0e4 (4.6e-2) | 4.6e4 (3.1) | 3.08 (6.6e-2) |
+
+The EFIE's far field stays accurate at the resonance, although its current does
+not. The resonant current is a solution for the closed cavity and does not
+radiate: here its far field is below $0.1\%$ of that of an ordinary current of
+the same norm. The EFIE current itself differs from the CFIE current by 7.7
+(TM-type) and 0.7 (TE-type) times the norm of the latter, compared with 0.03 and
+0.06 at $0.98\,ka_0$. Use the CFIE when currents or near fields matter, or when
+an iterative solver is used. The MFIE's far field fails as well.
 
 On 1920 unknowns the same behavior appears within $0.3\%$ of the exact
-zeros (MFIE error up to $3.8\times10^{-1}$; CFIE condition number 7.0–7.3
-and error $1.03$–$1.09\times10^{-2}$ across the TM-type resonance).
+zeros. Across the TM-type resonance the MFIE error rises to $3.8\times10^{-1}$,
+the EFIE error stays at $8.6\times10^{-3}$, and the CFIE keeps a condition number
+of 7.1–7.2 and an error of $0.98$–$1.03\times10^{-2}$.
 
 ---
 

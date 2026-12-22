@@ -3030,7 +3030,9 @@ radiation_cancellation_reference = CVec3(
 )
 @test CVec3(radiation_cancellation_result[:, 1]) ==
       radiation_cancellation_reference
-@test_throws ArgumentError radiation_vectors(
+# Beyond the work limit the rounded sum stays. The function radiates about 1e-5
+# across its current.
+radiation_cancellation_rounded = radiation_vectors(
     radiation_cancellation_mesh,
     radiation_cancellation_rwg,
     radiation_cancellation_grid,
@@ -3038,6 +3040,8 @@ radiation_cancellation_reference = CVec3(
     eta0=1.0,
     max_exact_work=radiation_cancellation_exact_work - 1,
 )
+@test norm(radiation_cancellation_rounded[:, 1] -
+           radiation_cancellation_reference) < 1e-20
 
 # The radiation operator is exactly transverse.  Preserve that null when an
 # RWG quadrature contribution is parallel to a stored direction whose rounded
@@ -4227,16 +4231,22 @@ end
 nearfield_current_exact_work =
     DiffMoM._nearfield_exact_triangle_data_work(
         length(nearfield_current_ids), 1)
-@test_throws ArgumentError DiffMoM._precompute_nearfield_triangle_data(
-    nearfield_current_mesh,
-    nearfield_current_rwg,
-    nearfield_current_coefficients,
-    nearfield_current_xi;
-    max_exact_work=nearfield_current_exact_work - 1,
-)
+# Beyond the work limit the rounded sum stays. Its error is a few units in the
+# last place of the terms.
+_, _, nearfield_rounded_samples, _, _ =
+    DiffMoM._precompute_nearfield_triangle_data(
+        nearfield_current_mesh,
+        nearfield_current_rwg,
+        nearfield_current_coefficients,
+        nearfield_current_xi;
+        max_exact_work=nearfield_current_exact_work - 1,
+    )
+@test abs(nearfield_rounded_samples[1, 1][1] - nearfield_current_reference) <=
+      4eps(1.0e16)
 
 # These fixed currents scale three disconnected unit-current y fields to
 # opposing O(1e16) terms. The full field must use the bounded primitive retry.
+# The point is too far away for the closed-form integrals of close triangles.
 nearfield_reduction_base = make_rect_plate(1.0, 1.0, 1, 1)
 nearfield_reduction_xyz = Matrix{Float64}(undef, 3, 12)
 nearfield_reduction_tri = Matrix{Int}(undef, 3, 6)
@@ -4251,11 +4261,11 @@ end
 nearfield_reduction_mesh = TriMesh(
     nearfield_reduction_xyz, nearfield_reduction_tri)
 nearfield_reduction_rwg = build_rwg(nearfield_reduction_mesh)
-nearfield_reduction_observation = Vec3(0.0, 0.0, 3.0)
+nearfield_reduction_observation = Vec3(0.0, 0.0, 8.0)
 nearfield_reduction_currents = ComplexF64[
-    6.902172019727261e17 - 7.261797523100448e17im,
-    -1.886013202810526e17 + 8.234245159254291e17im,
-    207.06516059181777 - 217.85392569301357im,
+    -1.926361431690198e18 - 1.097141331553011e18im,
+    2.0688710416597138e18 + 5.853868168257935e17im,
+    -577.9084295070593 - 329.1423994659033im,
 ]
 nearfield_reduction_exact_work =
     DiffMoM._nearfield_exact_point_work(3, 1)
@@ -4283,7 +4293,7 @@ nearfield_reduction_reference =
     check_surface=false,
     max_exact_work=nearfield_reduction_exact_work,
 ) == nearfield_reduction_reference
-@test_throws ArgumentError compute_nearfield(
+nearfield_rounded = compute_nearfield(
     nearfield_reduction_mesh,
     nearfield_reduction_rwg,
     nearfield_reduction_currents,
@@ -4294,6 +4304,8 @@ nearfield_reduction_reference =
     check_surface=false,
     max_exact_work=nearfield_reduction_exact_work - 1,
 )
+@test norm(nearfield_rounded - nearfield_reduction_reference) <=
+      1e-14 * maximum(abs, nearfield_reduction_currents)
 
 surface_err = try
     compute_nearfield(mesh, rwg, I_pec, triangle_center(mesh, 1), k; quad_order=3, eta0=eta0)
@@ -4449,13 +4461,15 @@ E_tf_zero_pw = compute_total_field(mesh, rwg, I_zero, pw_total, obs_points, k; q
 # A total-field component can be much smaller than both its incident and
 # scattered constituents.  Form the one-point quadrature reference directly
 # in BigFloat so this regression does not inherit either rounded constituent.
+# The point is farther than `_NEARFIELD_STATIC_ZONE` triangle sizes, where the
+# field uses plain quadrature.
 let
     cancellation_mesh = make_rect_plate(1.0, 1.0, 1, 1)
     cancellation_rwg = build_rwg(cancellation_mesh)
-    cancellation_point = Vec3(0.0, 0.0, 2.0)
+    cancellation_point = Vec3(0.0, 0.0, 8.0)
     cancellation_current =
-        ComplexF64(0.5184378362361992, 0.8551153196842673)
-    cancellation_amplitude = -0.016808566106447122
+        ComplexF64(1.3922700221255464, 0.3939426382807402)
+    cancellation_amplitude = -0.00672961240256243
     cancellation_excitation = make_plane_wave(
         Vec3(0.0, 1.0, 0.0), cancellation_amplitude,
         Vec3(1.0, 0.0, 0.0))
@@ -4546,12 +4560,12 @@ let
         eta0=1.0, quad_order=1, check_surface=false,
         max_exact_work=exact_work)
     @test corrected == cancellation_reference
-    @test_throws ArgumentError compute_total_field(
+    @test compute_total_field(
         cancellation_mesh, cancellation_rwg,
         ComplexF64[cancellation_current], cancellation_excitation,
         cancellation_point, 1.0;
         eta0=1.0, quad_order=1, check_surface=false,
-        max_exact_work=exact_work - 1)
+        max_exact_work=exact_work - 1) == rounded_combination
 end
 
 dip_total = make_dipole(Vec3(0.03, -0.02, 0.12),
@@ -11605,7 +11619,8 @@ println("  Illumination (wave -z on +z plate): $n_illum / $n_total")
 
 # Wave traveling in +z: should illuminate NO faces (backside)
 pw_up = make_plane_wave(Vec3(0.0, 0.0, po_k), 1.0, Vec3(1.0, 0.0, 0.0))
-po_result_back = solve_po(po_mesh, po_freq, pw_up; grid=po_grid)
+po_result_back = @test_logs (:warn, r"no triangle faces the source") solve_po(
+    po_mesh, po_freq, pw_up; grid=po_grid)
 n_illum_back = count(po_result_back.illuminated)
 println("  Illumination (wave +z on +z plate): $n_illum_back / $n_total")
 @assert n_illum_back == 0 "Expected 0 triangles illuminated, got $n_illum_back"
@@ -11655,7 +11670,7 @@ println("  MoM specular RCS: $(round(sigma_mom_spec_dB, digits=2)) dBsm")
 println("  MoM vs PO specular diff: $(round(mom_po_diff_dB, digits=2)) dB")
 @assert mom_po_diff_dB < 3.0 "MoM vs PO specular difference $(mom_po_diff_dB) dB > 3.0 dB"
 
-# 29d: PTD edge geometry, general-wedge coefficients, and solve path
+# 29d: PTD edge geometry, strip integrals, and solve path
 @test_throws ArgumentError extract_diffraction_edges(
     po_mesh; min_dihedral_deg=NaN)
 @test_throws ArgumentError extract_diffraction_edges(
@@ -11678,34 +11693,24 @@ ptd_wedge_tri = [
 ptd_wedge_mesh = TriMesh(ptd_wedge_xyz, ptd_wedge_tri)
 ptd_wedge_edges = extract_diffraction_edges(
     ptd_wedge_mesh; include_boundary=false)
+# Both normals point into the quadrant between the two triangles, so free space
+# fills a quarter turn. With the opposite orientation it fills the rest.
 @test length(ptd_wedge_edges) == 1
-@test ptd_wedge_edges[1].alpha ≈ 3π / 2 atol=1e-14
+@test ptd_wedge_edges[1].alpha ≈ π / 2 atol=1e-14
+@test only(extract_diffraction_edges(
+    TriMesh(ptd_wedge_xyz, ptd_wedge_tri[[1, 3, 2], :]);
+    include_boundary=false)).alpha ≈ 3π / 2 atol=1e-14
 @test_throws ArgumentError solve_ptd(
     ptd_wedge_mesh, po_freq, pw_down;
     grid=make_sph_grid(2, 4), include_boundary=false)
 
-for (n_wedge, delta_s_wedge, delta_i_wedge) in
-    ((1.25, 1.1, 0.4), (1.5, 2.0, 0.7), (1.8, 2.5, 1.2))
-    gamma_wedge = n_wedge * π
-    u_wedge = 0.5 * (delta_s_wedge - delta_i_wedge)
-    v_wedge = 0.5 * (delta_s_wedge + delta_i_wedge)
-    a_wedge = sin(π / n_wedge) / n_wedge
-    X_wedge = a_wedge /
-        (cos(π / n_wedge) - cos(2u_wedge / n_wedge))
-    Y_wedge = a_wedge /
-        (cos(π / n_wedge) - cos(2v_wedge / n_wedge))
-    direct_f_wedge =
-        X_wedge - Y_wedge - 0.5tan(u_wedge) -
-        0.5tan(gamma_wedge - v_wedge)
-    direct_g_wedge =
-        X_wedge + Y_wedge - 0.5tan(u_wedge) +
-        0.5tan(gamma_wedge - v_wedge)
-    stable_f_wedge, stable_g_wedge = DiffMoM._ptd_fringe_fg(
-        n_wedge, delta_s_wedge, delta_i_wedge, gamma_wedge)
-    @test stable_f_wedge ≈ direct_f_wedge rtol=1e-12 atol=1e-12
-    @test stable_g_wedge ≈ direct_g_wedge rtol=1e-12 atol=1e-12
+# At the reflected ray and along the face the strip integrals stay finite.
+# test_edge_diffraction.jl compares them with the exact wedge currents.
+for (azimuth, angle) in ((0.7, π - 0.7), (0.7, 0.0), (0.7, Float64(π)),
+                         (Float64(π), 0.0), (0.0, Float64(π)))
+    @test all(isfinite, DiffMoM._ptd_regular_strip_integrals(
+        2.0, true, azimuth, complex(angle)))
 end
-@test all(isfinite, DiffMoM._ptd_fringe_fg(2.0, Float64(π), 0.0, 2π))
 ptd_exact_cap_state = falses(
     DiffMoM._MAX_PTD_EXACT_DIRECTION_VALUES ÷ 3 + 1)
 @test_throws ArgumentError DiffMoM._ptd_register_exact_direction!(
@@ -11855,16 +11860,18 @@ ptd_reduction_exact = solve_ptd(
 # Independently rounded PO and PTD components can cancel below either
 # component's rounding error.  The combined result must retry the coupled
 # physical expression, including cancellation in only one Cartesian component.
-ptd_combined_side = 25.284162458342696
+ptd_combined_side = 25.0
 ptd_combined_mesh = make_rect_plate(
     ptd_combined_side, ptd_combined_side, 1, 1)
+ptd_combined_theta = 1.4849182016530602
+ptd_combined_phi = 1.5082849282606066
 ptd_combined_direction = Vec3(
-    -0.039119182052886156,
-    0.908025655353145,
-    -0.41708404286906586)
+    sin(ptd_combined_theta) * cos(ptd_combined_phi),
+    sin(ptd_combined_theta) * sin(ptd_combined_phi),
+    cos(ptd_combined_theta))
 ptd_combined_grid = SphGrid(
     reshape(collect(ptd_combined_direction), 3, 1),
-    [2.0010309362006966], [1.6138512853282527], [1.0])
+    [ptd_combined_theta], [ptd_combined_phi], [1.0])
 ptd_combined_excitation = PlaneWaveExcitation(
     Vec3(0.1802592378547117, 0.0, -0.983619137251832),
     1.0,
@@ -11874,10 +11881,17 @@ ptd_combined_result = solve_ptd(
     grid=ptd_combined_grid, c0=2π, min_dihedral_deg=0.0)
 ptd_combined_naive =
     ptd_combined_result.E_ff_po + ptd_combined_result.E_ff_ptd
-ptd_combined_reference =
-    -3.0182829824153657e-16 + 2.2572391978981943e-16im
-@test ptd_combined_naive[2, 1] != ptd_combined_reference
-@test ptd_combined_result.E_ff[2, 1] == ptd_combined_reference
+ptd_combined_reference = DiffMoM._ptd_combined_direction_exact(
+    ptd_combined_mesh, ptd_combined_result.edges, ptd_combined_direction,
+    ptd_combined_result.k, ptd_combined_excitation.k_vec,
+    DiffMoM._validate_po_inputs(
+        ptd_combined_grid, 1.0, ptd_combined_excitation, 2π, 376.730313668)[4],
+    1.0, Vec3(ptd_combined_excitation.pol), 1)
+@test abs(ptd_combined_result.E_ff_po[2, 1]) > 1e-3
+@test abs(ptd_combined_naive[2, 1]) <
+      1e-10 * abs(ptd_combined_result.E_ff_po[2, 1])
+@test ptd_combined_naive[2, 1] != ptd_combined_reference[2]
+@test ptd_combined_result.E_ff[:, 1] == ptd_combined_reference
 
 println("  PASS ✓")
 
@@ -12536,8 +12550,10 @@ mlfma_limited_linearity = MLFMAOperator(
     A_mlfma.max_matvec_scratch_bytes,
     Int(mlfma_linearity_work) - 1,
 )
-@test_throws ArgumentError mlfma_limited_linearity *
-    mlfma_linearity_input
+# Beyond the work limit the rounded product stays.
+mlfma_linearity_exact = A_mlfma * mlfma_linearity_input
+@test norm(mlfma_limited_linearity * mlfma_linearity_input -
+           mlfma_linearity_exact) <= 1e-14 * norm(mlfma_linearity_exact)
 
 # 31d: MLFMA adjoint inner-product identity
 y_test = randn(ComplexF64, mlfma_N)

@@ -284,19 +284,22 @@ end
 const TOL_DEFAULT_BLOCK = 5e-4
 const TOL_FINE_BLOCK = 6e-5
 # Sphere-vs-Mie (ka = 1, worst of two polarizations): at 1920 unknowns the
-# errors are EFIE 5.20e-3, MFIE 5.65e-3, CFIE 5.26e-3, and halving h reduces
-# them by 4.03, 3.99, and 4.03 (second order).
+# errors are EFIE 5.51e-3, MFIE 5.65e-3, CFIE 5.55e-3, and halving h reduces
+# them by 4.02, 3.99, and 4.01 (second order). The faceted shape causes most of
+# this error.
 const TOL_MIE = Dict(:efie => 7e-3, :mfie => 7e-3, :cfie => 7e-3)
 const RATE_MIN = Dict(:efie => 3.5, :mfie => 3.5, :cfie => 3.5)
 # Interior resonances on 480 unknowns: at the located discrete resonance the
-# EFIE condition number grows by 3.9e3 (TM) and 2.4e3 (TE) relative to
+# EFIE condition number grows by 1.1e4 (TM) and 1.0e3 (TE) relative to
 # ka = 0.98 ka0, the MFIE one by 36 (TM) and 6.0e3 (TE); the CFIE condition
-# number changes by less than 3%.
+# number changes by less than 3%. The EFIE and CFIE currents differ by 7.7 (TM)
+# and 0.74 (TE) there, by 0.028 and 0.064 at 0.98 ka0. The resonant EFIE current
+# radiates 2.4e-4 (TM) and 6.9e-4 (TE) of the CFIE current's far field.
 const EFIE_RESONANCE_COND_GROWTH = 100.0
 const MFIE_RESONANCE_COND_GROWTH = 10.0
 const GOLDEN_ITERATIONS = 24
 # On 480 unknowns at ka = 1.1 the MFIE and CFIE far fields differ from the
-# EFIE far field by 3.4e-3 and 1.6e-3 (their Mie errors are about 2e-2 and
+# EFIE far field by 2.3e-3 and 1.5e-3 (their Mie errors are about 2e-2 and
 # largely common, being dominated by the faceted geometry).
 const TOL_CROSS_FORMULATION = 6e-3
 # MLFMA (precision 3) matvec error against the dense operators on 480
@@ -572,26 +575,39 @@ end
     function conditions_and_errors(k)
         conds = Float64[]
         errs = Float64[]
+        currents = Vector{ComplexF64}[]
         for (Z, v) in systems(k)
             push!(conds, condition(Z))
-            E, Eref, _ = farfield_and_mie(mesh, rwg, k, a, Z \ v, khat, pol; grid=grid)
+            push!(currents, Z \ v)
+            E, Eref, _ = farfield_and_mie(mesh, rwg, k, a, currents[end], khat, pol; grid=grid)
             push!(errs, relerr(E, Eref))
         end
-        return conds, errs
+        return conds, errs, relerr(currents[1], currents[3])
+    end
+    # Far field of the EFIE's resonant current relative to that of the CFIE's
+    # current, for currents of the same norm.
+    function resonant_radiation(k)
+        (ZE, _), _, (ZC, vC) = systems(k)
+        G = radiation_vectors(mesh, rwg, grid, k)
+        farfield(I) = norm(compute_farfield(G, normalize(I), size(grid.rhat, 2)))
+        return farfield(svd(ZE).V[:, end]) / farfield(ZC \ vC)
     end
     for ka0 in (KA_TM, KA_TE)
         # The inscribed faceted sphere resonates slightly above the exact
         # Bessel zero; locate the discrete EFIE and MFIE resonances.
         kE = golden_min(k -> svdvals(assemble_Z_efie(mesh, rwg, k))[end], ka0, 1.025ka0)
         kM = golden_min(k -> svdvals(assemble_Z_mfie(mesh, rwg, k))[end], ka0, 1.025ka0)
-        c_off, e_off = conditions_and_errors(0.98ka0)
-        c_E, e_E = conditions_and_errors(kE)
-        c_M, e_M = conditions_and_errors(kM)
+        c_off, e_off, d_off = conditions_and_errors(0.98ka0)
+        c_E, e_E, d_E = conditions_and_errors(kE)
+        c_M, e_M, _ = conditions_and_errors(kM)
         @test c_E[1] > EFIE_RESONANCE_COND_GROWTH * c_off[1]
         @test c_M[2] > MFIE_RESONANCE_COND_GROWTH * c_off[2]
         @test max(c_E[3], c_M[3]) < 1.1 * c_off[3]
         @test max(e_E[3], e_M[3]) < 1.2 * e_off[3]
-        @test e_E[1] > 2 * e_E[3]
+        # At its resonance the EFIE has a wrong current, but the resonant part
+        # of it does not radiate. The MFIE's far field is wrong as well.
+        @test d_E > 3 * d_off
+        @test resonant_radiation(kE) < 2e-3
         @test e_M[2] > 2 * e_M[3]
     end
 end

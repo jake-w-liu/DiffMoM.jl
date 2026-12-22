@@ -4,8 +4,10 @@
 #   Z_free      = standard free-space EFIE (existing code, handles singularity)
 #   Z_correction = contribution from periodic images (m,n) ≠ (0,0)
 #
-# The correction uses greens_periodic_correction() which is smooth (no 1/R
-# singularity), so standard product quadrature suffices for all entries.
+# greens_periodic_correction() has no singularity inside the cell, so product
+# quadrature serves almost all entries. Metal that reaches the cell edge touches
+# its own images there. _correct_close_images! integrates those pairs as
+# neighboring triangles of one mesh.
 
 export assemble_Z_efie_periodic
 
@@ -475,7 +477,8 @@ Strategy:
   Z_per = Z_free + Z_correction
 
 - Z_free: standard free-space EFIE (with singularity extraction for self-cells)
-- Z_correction: image sum using ΔG = G_per - G_0 (smooth, no singularity)
+- Z_correction: image sum using ΔG = G_per - G_0. Triangles that touch the images
+  of others across the cell edge are integrated as neighbors in one mesh
 
 Both use the mixed-potential form:
   Z_mn = -iωμ₀ [ ∫∫ f_m·f_n G dS dS' - (1/k²) ∫∫ (∇·f_m)(∇'·f_n) G dS dS' ]
@@ -528,13 +531,19 @@ function assemble_Z_efie_periodic(mesh::TriMesh, rwg::RWGData, k,
                              max_cache_bytes=cache_limit,
                              max_adjacency_pairs=adjacency_limit)
 
-    # Step 2: Periodic image correction (smooth, no singularity)
+    # Step 2: Periodic image correction with product quadrature
     Z_corr = _assemble_periodic_correction(mesh, rwg, kw, lattice;
                                             quad_order=quad_order, eta0=eta0,
                                             max_cache_bytes=cache_limit,
                                             max_green_terms=green_limit)
 
     Z_periodic = Z_free + Z_corr
+
+    # Step 3: Accurate integrals for images that touch across the cell edge
+    _correct_close_images!(Z_periodic, mesh, rwg, kw, lattice;
+                           quad_order=quad_order, eta0=eta0,
+                           max_cache_bytes=cache_limit,
+                           max_adjacency_pairs=adjacency_limit)
     all(isfinite, Z_periodic) ||
         throw(OverflowError(
             "periodic EFIE matrix contains entries outside the " *
@@ -610,9 +619,97 @@ function _complete_periodic_triangle_symmetry!(Z)
     return Z
 end
 
+# The image of a triangle can touch or nearly touch another triangle. This
+# happens where metal reaches the cell edge and where a layer lies closer to its
+# mirror layer than one triangle size. The image kernel is then as singular as
+# in free space. For these pairs replace the product quadrature of the image
+# term by the rule that the free-space assembly uses for triangles that touch or
+# lie close together.
+#
+# `depth` is the distance to the mirror layer, or zero for the images in the
+# plane of the metal. `weight` is the sign of the image term in `Z`.
+function _correct_close_images!(
+        Z::Matrix{ComplexF64}, mesh::TriMesh, rwg::RWGData, k::Float64,
+        lattice::PeriodicLattice;
+        depth::Float64=0.0, weight::Int=1,
+        quad_order::Int, eta0::Float64,
+        max_cache_bytes::Integer, max_adjacency_pairs::Integer)
+    Nt = ntriangles(mesh)
+    incidence = _build_periodic_triangle_incidence(rwg, Nt)
+    active = [t for t in 1:Nt if !isempty(_periodic_incidence_range(incidence, t))]
+    isempty(active) && return Z
+    centers = [triangle_center(mesh, t) for t in 1:Nt]
+    radii = [_panel_radius(
+        ntuple(i -> _mesh_vertex(mesh, mesh.tri[i, t]), 3), centers[t]) for t in 1:Nt]
+    lower = reduce((a, b) -> min.(a, b), (centers[t] .- radii[t] for t in active))
+    upper = reduce((a, b) -> max.(a, b), (centers[t] .+ radii[t] for t in active))
+    reaches(t, shift) = all(centers[t] .+ shift .+ radii[t] .>= lower) &&
+                        all(centers[t] .+ shift .- radii[t] .<= upper)
+
+    # Pairs (observation, source) whose bounding spheres meet once the source
+    # triangle is moved by `shift`.
+    pairs = Tuple{Vec3,ComplexF64,Int,Int}[]
+    Ns = lattice.N_spatial
+    for m in -Ns:Ns, n in -Ns:Ns
+        iszero(m) && iszero(n) && iszero(depth) && continue
+        sx, sy = m * lattice.dx, n * lattice.dy
+        shift = Vec3(sx, sy, -depth)
+        all(isfinite, shift) || continue
+        sources = [t for t in active if reaches(t, shift)]
+        isempty(sources) && continue
+        tests = [t for t in active if reaches(t, -shift)]
+        phase = _periodic_spatial_image_phase(lattice, m, n, sx, sy)
+        for tm in tests, tn in sources
+            _panel_bounds_overlap(centers[tm] - shift, radii[tm],
+                                  centers[tn], radii[tn]) &&
+                push!(pairs, (shift, phase, tm, tn))
+        end
+    end
+    isempty(pairs) && return Z
+
+    c = _build_efie_cache(mesh, rwg, k; quad_order=quad_order, eta0=eta0,
+                          max_cache_bytes=max_cache_bytes,
+                          max_adjacency_pairs=max_adjacency_pairs)
+    symmetric = _periodic_correction_is_symmetric(rwg, lattice)
+    factor = -1im * c.omega_mu0 * weight
+    for (shift, phase, tm, tn) in pairs
+        points = [r - shift for r in c.quad_pts[tm]]
+        area = (2 * c.areas[tm]) * (2 * c.areas[tn])
+        for a in _periodic_incidence_range(incidence, tm)
+            m, itm = incidence.entries[a]
+            fm, fm_hi = _rwg_vals(c, m, itm), _rwg_vals_hi(c, m, itm)
+            div_m = c.div_vals[itm, m]
+            for b in _periodic_incidence_range(incidence, tn)
+                n, itn = incidence.entries[b]
+                symmetric && m > n && continue
+                fn, fn_hi = _rwg_vals(c, n, itn), _rwg_vals_hi(c, n, itn)
+                div_n = c.div_vals[itn, n]
+                # If only half of the matrix is computed, the smaller triangle
+                # number comes first, as in `_efie_entry`, so that every pair of
+                # triangles has one value for all basis functions.
+                accurate = tm <= tn || !symmetric ?
+                    _close_cell(c, tm, tn, fm_hi, fn_hi, div_m, div_n, shift) :
+                    _close_cell(c, tn, tm, fn_hi, fm_hi, div_n, div_m, -shift)
+                charge = conj(div_m) * div_n * c.inv_k2
+                product = zero(ComplexF64)
+                @inbounds for j in 1:c.Nq, i in 1:c.Nq
+                    G = _greens_unchecked(points[i], c.quad_pts[tn][j], c.k)
+                    product += (dot(fm[i], fn[j]) - charge) * G *
+                               (c.wq[i] * c.wq[j] * area)
+                end
+                change = factor * phase * (accurate - product)
+                Z[m, n] += change
+                symmetric && m != n && (Z[n, m] += change)
+            end
+        end
+    end
+    return Z
+end
+
 """
 Assemble the periodic correction matrix using ΔG = G_per - G_0.
-Since ΔG is smooth everywhere, standard product quadrature is used for all entries.
+Product quadrature is used for all entries. `_correct_close_images!` later
+corrects the pairs whose images touch or nearly touch.
 
 Memory: each source/observation triangle pair `(ts, tn)` is streamed through a
 single reused `Nq×Nq` ΔG block (`O(Nq²)`, independent of `Nt`) and scattered into

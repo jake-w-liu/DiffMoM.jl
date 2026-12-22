@@ -9,7 +9,8 @@
 #     G_per(Δρ, 0)  ->  G_grounded(Δρ) = G_per(Δρ, 0) - G_per(Δρ, 2h)
 #
 # in both the f·f and (∇·f)(∇·f) integrals. The image block uses the full periodic
-# Green's function at vertical separation 2h (smooth, no singularity).
+# Green's function at vertical separation 2h. Triangles closer to the mirror layer
+# than their own size are integrated as close neighbors (_correct_close_images!).
 #
 #   Z_grounded = Z_direct - Z_image
 #
@@ -176,7 +177,8 @@ an infinite PEC ground plane, via image theory:
     Z_grounded = Z_direct - Z_image,
 
 with `Z_direct` the free-standing coplanar periodic EFIE and `Z_image` the interaction
-with the mirror currents at depth 2h (full periodic Green's function, no singularity).
+with the mirror currents at depth 2h (full periodic Green's function). Layers that lie
+closer to the ground than one triangle size use the integrals for close triangles.
 
 `max_work_bytes` bounds the three simultaneously resident dense matrices.
 `max_cache_bytes` bounds each sequential auxiliary cache,
@@ -265,6 +267,11 @@ function assemble_Z_efie_grounded(mesh::TriMesh, rwg::RWGData, k,
                                              max_cache_bytes=cache_limit,
                                              max_green_terms=green_limit)
     Z_grounded = Z_direct - Z_image
+    _correct_close_images!(Z_grounded, mesh, rwg, kw, lattice;
+                           depth=two_h, weight=-1,
+                           quad_order=quad_order, eta0=eta0,
+                           max_cache_bytes=cache_limit,
+                           max_adjacency_pairs=adjacency_limit)
     all(isfinite, Z_grounded) ||
         throw(OverflowError(
             "grounded EFIE matrix contains entries outside the " *

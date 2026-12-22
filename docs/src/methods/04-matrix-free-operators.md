@@ -78,7 +78,7 @@ The internal struct `EFIEApplyCache` precomputes all geometry and basis function
 | `div_vals` | `Matrix{Float64}` $(2 \times N)$ | Precomputed $\nabla \cdot \mathbf{f}_n$ per support triangle |
 | `rwg_vals` | `Vector{NTuple{2,Vector{Vec3}}}` | RWG values at all quad points |
 | `adjacent` | `TriangleAdjacency` | Compact-row edge-neighbor table (`offsets` + `neighbors`) |
-| `wq_hi`, `quad_pts_hi`, `rwg_vals_hi` | vectors | High-order data for self/adjacent near-singular integration |
+| `wq_hi`, `quad_pts_hi`, `rwg_vals_hi` | vectors | High-order data for close pairs of triangles |
 
 Each RWG basis function $\mathbf{f}_n$ lives on two triangles $T_n^+$ and $T_n^-$. The cache precomputes quadrature points on every triangle, RWG basis values at those points, and divergence values -- so that evaluating $Z_{mn}$ reduces to looking up cached values and computing $G(\mathbf{r}, \mathbf{r}')$ at the quadrature point pairs.
 
@@ -94,16 +94,15 @@ $N_t\times N_t$ adjacency matrix.
 For a given pair $(m, n)$, `_efie_entry(cache, m, n)` computes $Z_{mn}$ by:
 
 1. Looping over the 2 support triangles of basis $m$ times 2 of basis $n$ (4 triangle pairs).
-2. **Self-cell** ($T_m^{(i)} = T_n^{(j)}$): calls `self_cell_contribution` for singular integration.
-3. **Edge-adjacent**: uses the high-order near-singular integration path.
-4. **Other pairs**: double loop over $N_q \times N_q$ quadrature points, accumulating:
+2. **Close pairs** (the same triangle, touching triangles, and triangles with overlapping bounding spheres): the static source integral in closed form, as described in [Singular Integration](../fundamentals/04-singular-integration.md).
+3. **Other pairs**: double loop over $N_q \times N_q$ quadrature points, accumulating:
 
 ```math
 \text{vec} = \bigl(\mathbf{f}_m(\mathbf{r}) \cdot \mathbf{f}_n(\mathbf{r}')\bigr) G(\mathbf{r}, \mathbf{r}'), \quad
 \text{scl} = \frac{(\nabla \cdot \mathbf{f}_m)(\nabla' \cdot \mathbf{f}_n)}{k^2} G(\mathbf{r}, \mathbf{r}')
 ```
 
-5. Final multiply by $-i\omega\mu_0$.
+4. Final multiply by $-i\omega\mu_0$.
 
 Each entry costs at most $4 \times N_q^2$ Green's function evaluations:
 

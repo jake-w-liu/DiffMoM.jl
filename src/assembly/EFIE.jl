@@ -271,8 +271,7 @@ struct EFIEApplyCache{TK, Tω, TD, TV}
     tri_ids::Matrix{Int}                 # (2, N)
     div_vals::Matrix{TD}                 # (2, N)
     rwg_vals::Vector{NTuple{2,Vector{TV}}}
-    # Adjacent-cell near-singular integration data
-    adjacent::TriangleAdjacency          # compact edge-adjacency rows
+    adjacent::TriangleAdjacency          # triangles that share an edge
     wq_hi::Vector{Float64}              # high-order quadrature weights
     quad_pts_hi::Vector{Vector{Vec3}}    # high-order quadrature points per triangle
     rwg_vals_hi::Vector{NTuple{2,Vector{TV}}}  # RWG values at high-order quad pts
@@ -368,7 +367,7 @@ function _build_efie_cache(
         bounds[t] = (center, _panel_radius(vertices, center))
     end
 
-    # High-order quadrature for inner integration of self/adjacent cells
+    # High-order quadrature for triangles that touch or lie close together
     quad_pts_hi = Vector{Vector{Vec3}}(undef, Nt)
     for t in 1:Nt
         quad_pts_hi[t] = tri_quad_points(mesh, t, xi_hi)
@@ -427,20 +426,10 @@ function _efie_cache_with_prefactors(
     )
 end
 
-@inline function _is_adjacent(cache::EFIEApplyCache, t1::Int, t2::Int)
-    return _has_triangle_neighbor(cache.adjacent, t1, t2)
-end
-
-@inline function _near_disjoint_panels(cache::EFIEApplyCache, tm::Int, tn::Int)
-    a, ra = cache.bounds[tm]
-    b, rb = cache.bounds[tn]
-    _panel_bounds_overlap(a, ra, b, rb) || return false
-    # Preserve the established treatment of vertex and edge neighbors.
-    tri = cache.mesh.tri
-    @inbounds for i in 1:3, j in 1:3
-        tri[i, tm] == tri[j, tn] && return false
-    end
-    return true
+# Triangles that coincide, touch or lie closer together than their size.
+@inline function _near_panels(cache::EFIEApplyCache, t1::Int, t2::Int)
+    return t1 == t2 ||
+           _panel_bounds_overlap(cache.bounds[t1]..., cache.bounds[t2]...)
 end
 
 @inline function _finalize_efie_entry(
@@ -480,36 +469,16 @@ end
             fn_vals = _rwg_vals(cache, n, itn)
             fn_vals_hi = _rwg_vals_hi(cache, n, itn)
 
-            if tm == tn
-                # Self-cell singularity extraction (high-order quadrature)
-                val += _self_cell_cached(
-                    cache.mesh, tm,
-                    fm_vals_hi,
-                    fn_vals_hi,
-                    dvm, dvn,
-                    Am, cache.k, inv_k2,
-                    cache.wq_hi,
-                    cache.quad_pts_hi[tm],
-                )
-            elseif _panel_bounds_overlap(cache.bounds[tm]..., cache.bounds[tn]...) &&
-                   _folded_panels(cache.mesh, tm, tn)
-                val += _folded_cell(cache.mesh, tn, cache.quad_pts_hi[tm],
-                    cache.quad_pts_hi[tn], fm_vals_hi, fn_vals_hi, dvm, dvn,
-                    Am, An, cache.wq_hi, cache.k, inv_k2)
-            elseif _is_adjacent(cache, tm, tn)
-                # Adjacent-cell near-singular integration
-                val += _adjacent_cell_cached(
-                    cache.mesh, tn,
-                    cache.quad_pts[tm], cache.quad_pts[tn],
-                    fm_vals, fn_vals,
-                    fm_vals_hi, fn_vals_hi,
-                    dvm, dvn,
-                    Am, An,
-                    cache.wq, cache.k, inv_k2,
-                    cache.wq_hi, cache.quad_pts_hi[tm], cache.quad_pts_hi[tn],
-                )
-            elseif _near_disjoint_panels(cache, tm, tn)
-                val += _close_disjoint_cell(cache, tm, tn, fm_vals_hi, fn_vals_hi, dvm, dvn)
+            if _near_panels(cache, tm, tn)
+                # The close rule treats its two triangles differently, so each
+                # pair of triangles needs one order for all basis functions on
+                # it. Otherwise the charge terms of a closed current loop do not
+                # cancel, and the quadrature error that remains grows as 1/k².
+                # Real functions may trade places. Bloch functions are never
+                # exchanged above, and the test triangle comes first for them.
+                val += tm <= tn || cache.rwg.has_periodic_bloch ?
+                    _close_cell(cache, tm, tn, fm_vals_hi, fn_vals_hi, dvm, dvn) :
+                    _close_cell(cache, tn, tm, fn_vals_hi, fm_vals_hi, dvn, dvm)
             else
                 # Standard product quadrature
                 greens = isnothing(lookup) ? nothing : lookup(tm, tn)
@@ -553,162 +522,15 @@ end
     return cache.rwg_vals_hi[n][2]
 end
 
-# ── Internal cached versions of self/adjacent cell (no eval_rwg calls) ──
-
-"""
-Self-cell contribution using precomputed high-order RWG values.
-Avoids calling eval_rwg in the hot inner loops.
-"""
-@inline function _self_cell_cached(
-    mesh::TriMesh, tm::Int,
-    fm_hi::Vector{<:SVector{3,<:Number}},
-    fn_hi::Vector{<:SVector{3,<:Number}},
-    div_m::Number, div_n::Number,
-    Am::Float64, k, inv_k2,
-    wq_hi, quad_pts_tm_hi::Vector{Vec3})
-
-    Nq_hi = length(wq_hi)
-    CT = complex(typeof(real(k)))
-
-    V1 = _mesh_vertex(mesh, mesh.tri[1, tm])
-    V2 = _mesh_vertex(mesh, mesh.tri[2, tm])
-    V3 = _mesh_vertex(mesh, mesh.tri[3, tm])
-
-    inv4pi = 1.0 / (4π)
-    dvmn_inv_k2 = conj(div_m) * div_n * inv_k2
-
-    # ── Smooth part: high-order product quadrature with G_smooth ──
-    val_smooth = zero(CT)
-    @inbounds for qm in 1:Nq_hi
-        rm = quad_pts_tm_hi[qm]
-        fm = fm_hi[qm]
-        for qn in 1:Nq_hi
-            rn = quad_pts_tm_hi[qn]
-            fn = fn_hi[qn]
-
-            Gs = _greens_smooth_unchecked(rm, rn, k)
-            vec_part = dot(fm, fn) * Gs
-            scl_part = dvmn_inv_k2 * Gs
-            weight = wq_hi[qm] * wq_hi[qn] * (2 * Am) * (2 * Am)
-            val_smooth += (vec_part - scl_part) * weight
-        end
-    end
-
-    # ── Singular part: semi-analytical with high-order outer quadrature ──
-    val_singular = zero(CT)
-    @inbounds for qm in 1:Nq_hi
-        rm = quad_pts_tm_hi[qm]
-        fm = fm_hi[qm]
-
-        S = _analytical_integral_1overR_unchecked(rm, V1, V2, V3)
-        inner_scalar = inv4pi * S
-
-        # Scalar potential singular part
-        scl_sing = dvmn_inv_k2 * inner_scalar
-
-        # Vector potential singular part: leading term
-        fn_at_rm = fn_hi[qm]
-        vec_lead = dot(fm, fn_at_rm) * inner_scalar
-
-        # Vector potential singular part: remainder (bounded integrand)
-        vec_rem = zero(CT)
-        for qn in 1:Nq_hi
-            rn = quad_pts_tm_hi[qn]
-            fn = fn_hi[qn]
-
-            R_vec = rm - rn
-            R = hypot(hypot(R_vec[1], R_vec[2]), R_vec[3])
-            if iszero(R)
-                continue
-            end
-
-            delta_fn = fn - fn_at_rm
-            vec_rem += dot(fm, delta_fn) * (inv4pi / R) * wq_hi[qn] * (2 * Am)
-        end
-
-        outer_weight = wq_hi[qm] * (2 * Am)
-        val_singular += ((vec_lead + vec_rem) - scl_sing) * outer_weight
-    end
-
-    return val_smooth + val_singular
-end
-
-"""
-Adjacent-cell contribution using precomputed high-order RWG values.
-"""
-@inline function _adjacent_cell_cached(
-    mesh::TriMesh, tn::Int,
-    quad_pts_tm::Vector{Vec3}, quad_pts_tn::Vector{Vec3},
-    fm_vals::Vector{<:SVector{3,<:Number}},
-    fn_vals::Vector{<:SVector{3,<:Number}},
-    fm_hi::Vector{<:SVector{3,<:Number}},
-    fn_hi::Vector{<:SVector{3,<:Number}},
-    div_m::Number, div_n::Number,
-    Am::Float64, An::Float64,
-    wq, k, inv_k2,
-    wq_hi, quad_pts_tm_hi::Vector{Vec3}, quad_pts_tn_hi::Vector{Vec3})
-
-    Nq = length(wq)
-    Nq_hi = length(wq_hi)
-    CT = complex(typeof(real(k)))
-
-    V1n = _mesh_vertex(mesh, mesh.tri[1, tn])
-    V2n = _mesh_vertex(mesh, mesh.tri[2, tn])
-    V3n = _mesh_vertex(mesh, mesh.tri[3, tn])
-
-    inv4pi = 1.0 / (4π)
-    dvmn_inv_k2 = conj(div_m) * div_n * inv_k2
-
-    # ── Smooth part: standard product quadrature with G_smooth ──
-    val_smooth = zero(CT)
-    @inbounds for qm in 1:Nq
-        rm = quad_pts_tm[qm]
-        fm = fm_vals[qm]
-        for qn in 1:Nq
-            rn = quad_pts_tn[qn]
-            fn = fn_vals[qn]
-
-            Gs = _greens_smooth_unchecked(rm, rn, k)
-            vec_part = dot(fm, fn) * Gs
-            scl_part = dvmn_inv_k2 * Gs
-            weight = wq[qm] * wq[qn] * (2 * Am) * (2 * An)
-            val_smooth += (vec_part - scl_part) * weight
-        end
-    end
-
-    # ── Singular 1/(4πR) part: semi-analytical ──
-    val_singular = zero(CT)
-    @inbounds for qm in 1:Nq_hi
-        rm = quad_pts_tm_hi[qm]
-        fm = fm_hi[qm]
-
-        # Analytical inner integral: S = ∫_{T_n} 1/|rm - r'| dS'
-        S = _analytical_integral_1overR_unchecked(rm, V1n, V2n, V3n)
-        inner_scalar = inv4pi * S
-
-        # Scalar potential singular part
-        scl_sing = dvmn_inv_k2 * inner_scalar
-
-        # Vector potential singular part: ∫_{T_n} f_n(r') / (4πR) dS'
-        vec_sing = zero(CT)
-        for qn in 1:Nq_hi
-            rn = quad_pts_tn_hi[qn]
-            fn_qn = fn_hi[qn]
-
-            R_vec = rm - rn
-            R = hypot(hypot(R_vec[1], R_vec[2]), R_vec[3])
-            if iszero(R)
-                continue
-            end
-
-            vec_sing += dot(fm, fn_qn) * (inv4pi / R) * wq_hi[qn] * (2 * An)
-        end
-
-        outer_weight = wq_hi[qm] * (2 * Am)
-        val_singular += (vec_sing - scl_sing) * outer_weight
-    end
-
-    return val_smooth + val_singular
+# `shift` moves the source triangle, for its image in a periodic cell.
+function _close_cell(c::EFIEApplyCache, tm::Int, tn::Int, fm_hi, fn_hi,
+                     div_m, div_n, shift::Vec3=zero(Vec3))
+    a = ntuple(i -> _mesh_vertex(c.mesh, c.mesh.tri[i, tm]) - shift, 3)
+    b = ntuple(i -> _mesh_vertex(c.mesh, c.mesh.tri[i, tn]), 3)
+    return _close_cell(a, b, triangle_normal(c.mesh, tn),
+                       c.quad_pts_hi[tm], c.quad_pts_hi[tn], fm_hi, fn_hi,
+                       div_m, div_n, c.areas[tm], c.areas[tn],
+                       c.wq_hi, c.k, c.inv_k2, shift)
 end
 
 """
@@ -721,10 +543,11 @@ end
                     max_cache_bytes=Sys.free_memory(),
                     max_adjacency_pairs=20_000_000)
 
-Assemble the dense EFIE matrix `Z_efie ∈ C^{N×N}`. Folded neighbors with
-overlapping projections use a bounded affine remainder. For disjoint triangles
-with overlapping centroid spheres the static source integral uses the
-closed-form scalar and first moments of `1/R`.
+Assemble the dense EFIE matrix `Z_efie ∈ C^{N×N}`. For triangles that coincide,
+touch or have overlapping centroid spheres, the static source integral uses the
+closed-form scalar and first moments of `1/R`. Each such pair is integrated in
+one order for all basis functions, so that the charge terms of a closed current
+loop cancel at every wavenumber.
 `k` is the wavenumber (can be complex for complex-step).
 """
 function assemble_Z_efie(mesh::TriMesh, rwg::RWGData, k;
@@ -1169,40 +992,3 @@ end
 Return matrix-free adjoint operator `Aᴴ` for Krylov adjoint solves.
 """
 matrixfree_efie_adjoint_operator(A::MatrixFreeEFIEOperator) = adjoint(A)
-
-# Reuse the reference nodes of the high rules in EFIEApplyCache.
-const _EFIE_CLOSE_NODES = map(order -> first(tri_quad_rule(order)), (7, 28, 112))
-
-# Extract the entire affine static source, using product quadrature only
-# for the bounded remainder. Matching nodes on nearby panels can otherwise
-# make the sampled vector and scalar potentials diverge as the gap closes.
-function _close_disjoint_cell(c::EFIEApplyCache, tm, tn, fm_hi, fn_hi, div_m, div_n)
-    a = ntuple(i -> _mesh_vertex(c.mesh, c.mesh.tri[i, tm]), 3)
-    b = ntuple(i -> _mesh_vertex(c.mesh, c.mesh.tri[i, tn]), 3)
-    w = c.wq_hi
-    nodes = _EFIE_CLOSE_NODES[length(w) == 7 ? 1 : length(w) == 28 ? 2 : 3]
-    src = c.quad_pts_hi[tn]
-    base = c.quad_pts_hi[tm][1]
-    divprod = conj(div_m) * div_n * c.inv_k2
-    init = zero(complex(c.k))
-    normal = triangle_normal(c.mesh, tn)
-    return _sum_close_panels(init, a, b, normal) do p, q, center, jac
-        result = init
-        @inbounds for i in eachindex(w)
-            u, v = nodes[i]
-            r = p + u * (q - p) + v * (center - p)
-            f = fm_hi[1] + (div_m / 2) * (r - base)
-            S, moment, height = _analytical_integral_1overR_unchecked(
-                zero(Vec3), b[1] - r, b[2] - r, b[3] - r, Val(true))
-            projected = fn_hi[1] + (div_n / 2) * ((r - src[1]) - height)
-            vector = S * projected + (div_n / 2) * moment
-            inner = (dot(f, vector) - divprod * S) / (4π)
-            for j in eachindex(w)
-                g = _greens_smooth_unchecked(r, src[j], c.k)
-                inner += (dot(f, fn_hi[j]) - divprod) * g * (2 * c.areas[tn] * w[j])
-            end
-            result += inner * (w[i] * jac)
-        end
-        return result
-    end
-end

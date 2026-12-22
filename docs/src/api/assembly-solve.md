@@ -153,9 +153,11 @@ normal component. Degenerate triangles raise `ArgumentError`.
 
 ### `self_cell_contribution(...)`
 
-Compute the EFIE self-cell integral for basis functions `m` and `n` on the same triangle using singularity extraction. The integral splits into:
-- **Smooth part**: Standard product quadrature with `G_smooth` (no singularity).
-- **Singular part**: Outer quadrature point with analytical inner `integral{ 1/R dS' }`.
+Compute the EFIE self-cell integral for basis functions `m` and `n` on the same triangle. The integral splits into:
+- **Smooth part**: product quadrature with `G_smooth` (no singularity).
+- **Static part**: outer quadrature with the closed-form source integral of `1/R` times the affine basis function.
+
+`adjacent_cell_contribution(...)` applies the same rule to two triangles that touch or lie close together. Both are what `assemble_Z_efie` uses.
 
 This is a low-level internal helper; most users should call `assemble_Z_efie` which handles self-cells automatically.
 

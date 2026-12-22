@@ -437,8 +437,11 @@ and all grid directions.
 `max_output_bytes` bounds the returned matrix. `max_work_bytes` bounds that
 matrix together with retained quadrature and direction workspaces, while
 `max_terms` bounds the basis/support/quadrature/direction loop count.
-When exceptional scale, geometry, or finite cancellation requires exact
-accumulation, `max_exact_work` bounds quadrature terms times BigFloat precision.
+Entries of exceptional scale, and entries that cancel to rounding level, are
+summed in high precision. `max_exact_work` bounds this work, counted as
+quadrature terms times BigFloat precision. Beyond it, cancelled entries keep
+their double-precision value, for example a function that does not radiate along
+its own current. Entries that overflow raise an error.
 
 Returns G_mat of size (3*NΩ, N) such that
   G_mat[(3*(q-1)+1):(3*q), n] = g_n(r̂_q) ∈ C³
@@ -571,23 +574,31 @@ function radiation_vectors(
                    _farfield_vector_reduction_requires_exact(
                        total, real_magnitudes, imag_magnitudes,
                        entry_term_count)
-                    exact_entries[q_dir, n] = 1
+                    # 1: cancelled to rounding level, 2: overflowed.
+                    exact_entries[q_dir, n] =
+                        all(isfinite, total) && all(isfinite, real_magnitudes) &&
+                        all(isfinite, imag_magnitudes) ? 1 : 2
                 end
             end
         end
 
-        exact_entry_count = count(!iszero, exact_entries)
-        if exact_entry_count > 0
-            exact_entry_work = BigInt(entry_term_count) *
-                               _RADIATION_EXACT_PRECISION
-            dynamic_exact_work = BigInt(exact_entry_count) * exact_entry_work
-            dynamic_exact_work <= exact_limit ||
+        exact_entry_work = BigInt(entry_term_count) *
+                           _RADIATION_EXACT_PRECISION
+        exact_work_used = big(0)
+        for mark in (0x02, 0x01)
+            marked_entries = count(==(mark), exact_entries)
+            iszero(marked_entries) && continue
+            required_work = exact_work_used + marked_entries * exact_entry_work
+            if required_work > exact_limit
+                mark == 0x01 && continue
                 throw(ArgumentError(
                     "exact radiation-vector retries require " *
-                    "$dynamic_exact_work precision-weighted terms, " *
+                    "$required_work precision-weighted terms, " *
                     "exceeding max_exact_work=$exact_limit"))
+            end
+            exact_work_used = required_work
             @inbounds for n in 1:N, q_dir in 1:NΩ
-                iszero(exact_entries[q_dir, n]) && continue
+                exact_entries[q_dir, n] == mark || continue
                 value = _radiation_vector_entry_exact(
                     n, q_dir, rhat_vec[q_dir], rwg, xi, areas, wq,
                     k, eta0)

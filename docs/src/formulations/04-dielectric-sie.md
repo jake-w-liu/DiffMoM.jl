@@ -128,15 +128,13 @@ The off-diagonal blocks couple each row to the opposite current through the **ma
 K[m,n] = \Big\langle \mathbf{f}_m,\; \text{PV}\!\int_\Gamma \nabla G(\mathbf{r},\mathbf{r}') \times \mathbf{f}_n(\mathbf{r}')\, dS' \Big\rangle .
 ```
 
-It is assembled by `assemble_magnetic_field_operator_3d` using *product* (double) quadrature over panel pairs. The per-pair kernel evaluated at quadrature points $(\mathbf{r}_m, \mathbf{r}_n)$ is
+It is assembled by `assemble_magnetic_field_operator_3d` from integrals over pairs of triangles with
 
 ```math
-\mathbf{f}_m \cdot \big(\nabla G(\mathbf{r}_m,\mathbf{r}_n) \times \mathbf{f}_n\big),
-\qquad
-\nabla G = \Big(-ik - \tfrac{1}{R}\Big) G\, \hat{\mathbf{R}}, \;\; \hat{\mathbf{R}} = \frac{\mathbf{r}-\mathbf{r}'}{R},
+\nabla G = \Big(-ik - \tfrac{1}{R}\Big) G\, \hat{\mathbf{R}}, \qquad \hat{\mathbf{R}} = \frac{\mathbf{r}-\mathbf{r}'}{R}.
 ```
 
-with the RWG Jacobian factor $2A$ applied on *each* panel of the pair. As with the $T$ blocks, each region contributes a $K$ block at its own wavenumber.
+Exchanging the two triangles changes the sign of $\nabla G$ and the order of the cross product, so $K$ is symmetric. The assembly integrates each pair once and keeps this symmetry exactly. On a flat triangle $\nabla G \times \mathbf{f}_n$ is normal to the surface, so a triangle does not couple with itself. As with the $T$ blocks, each region contributes a $K$ block at its own wavenumber.
 
 ### 4.2 Sign Convention on the Rows
 
@@ -149,9 +147,15 @@ A_{21} = +\big(c^{H}_{\text{ext}}K^{\text{ext}} + c^{H}_{\text{int}}K^{\text{int
 
 where the Gram contribution is explained next.
 
-### 4.3 Near-Singular Quadrature Promotion
+### 4.3 Touching and Close Triangles
 
-The $1/R$ factor in $\nabla G$ makes the $K$ kernel near-singular when the two panels are close. To control this, the assembly promotes any triangle pair sharing **at least one vertex** — self, edge-adjacent, *and* vertex-touching — to the higher-order `singular_quad_order` rule (default 7); all other (far) pairs use `quad_order` (default 3). Promoting the vertex-touching pairs, not just edge-sharing ones, measurably reduces the $K$ quadrature error (the source comment records roughly $0.99\% \to 0.27\%$ on an icosphere reference). The available rules are restricted to the package's quadrature orders (1, 3, 4, 7).
+The kernel $\nabla G$ grows as $1/R^2$, so a product rule fails for triangles that touch, however many points it has. On a cube with 288 edges, a 7-point rule leaves an error of 16 % in $K$, and 112 points still leave 4 %. The assembly therefore uses the triangle blocks of the [MFIE](07-pec-mfie-cfie.md):
+
+- The static part of the source integral is known in closed form, $\int \nabla\tfrac{1}{R} \times (\mathbf{r}'-\mathbf{p})\, dS' = \nabla S(\mathbf{r}) \times (\mathbf{r}-\mathbf{p})$ with $S(\mathbf{r}) = \int dS'/R$.
+- The rule `singular_quad_order` (default 7) integrates the bounded rest of the kernel.
+- The result still has a logarithmic singularity at the common edge or vertex. The rule over the test triangle has 8 by 8 points that crowd there.
+
+Triangles that do not touch but lie closer than their own size are treated in the same way. All other pairs use the product rule `quad_order` (default 3). The available rules are restricted to the package's quadrature orders (1, 3, 4, 7, 28, 112).
 
 ---
 
@@ -166,7 +170,7 @@ G_{\hat{\mathbf{n}}}[m,n] = \big\langle \mathbf{f}_m,\; \hat{\mathbf{n}} \times 
 = \int_{\Gamma} \mathbf{f}_m \cdot (\hat{\mathbf{n}} \times \mathbf{f}_n)\, dS,
 ```
 
-integrated only over the triangle(s) the two RWG functions *both* support, with the outward triangle normal $\hat{\mathbf{n}}$ (again with the $2A$ Jacobian). It is assembled by `_ncross_gram_3d`. This is a sparse, identity-like overlap matrix — the hallmark of a second-kind operator.
+integrated only over the triangle(s) the two RWG functions *both* support. The normal $\hat{\mathbf{n}}$ points from the interior into the exterior medium. The solver finds this direction from the enclosed volume, so the winding of the triangles does not matter. A closed surface inside another one is taken as a cavity that the exterior medium fills. It is assembled by `_ncross_gram_3d`. This is a sparse, identity-like overlap matrix — the hallmark of a second-kind operator.
 
 ### 5.2 Where It Enters
 
@@ -363,14 +367,14 @@ One run produced the output below; rerun the script for the current result:
 mesh: 4 triangles, RWG edges N = 6  (system size 2N = 12)
 exterior k = 0.7 + 0.0im, eta = 376.73 + 0.0im
 interior k = 1.1838 - 0.0172im, eta = 289.6 - 0.25im
-PMCHWT: formulation=pmchwt, |J|=0.00364, |M|=1.09005
-Muller: formulation=muller, |J|=0.00362, |M|=1.16338
-matrix difference ||A_pm - A_mu|| / ||A_pm|| = 0.4833 (distinct formulations)
-PMCHWT relative residual = 5.79e-16
-Muller relative residual = 3.43e-16
-PMCHWT vs Muller current agreement: relJ = 0.0433, relM = 0.0858
+PMCHWT: formulation=pmchwt, |J|=0.00371, |M|=1.09051
+Muller: formulation=muller, |J|=0.00371, |M|=1.09187
+matrix difference ||A_pm - A_mu|| / ||A_pm|| = 0.4845 (distinct formulations)
+PMCHWT relative residual = 2.97e-16
+Muller relative residual = 2.03e-16
+PMCHWT vs Muller current agreement: relJ = 0.0017, relM = 0.004
 Check current agreement over a mesh-refinement sequence.
-GMRES vs direct (PMCHWT) relative difference = 2.70e-15  (A_LU===nothing: true)
+GMRES vs direct (PMCHWT) relative difference = 7.65e-13  (A_LU===nothing: true)
 DONE
 ```
 
@@ -381,8 +385,9 @@ Key observations:
   represents attenuation.
 - The two formulations produce different matrices, and each printed solution
   has a small residual for this input.
-- Current agreement on one coarse mesh is not a convergence result; repeat the
-  comparison over mesh and quadrature refinement.
+- The two currents agree within 0.4 %. This shows that both systems are
+  integrated accurately, not that four triangles resolve the body. Repeat the
+  comparison on refined meshes.
 - `A_LU === nothing` confirms that the matrix-free GMRES result did not retain
   a dense factorization.
 
@@ -406,6 +411,13 @@ tolerances:
 current solutions on a closed sphere, checks the Müller weighted-system
 residual, and compares the dense and matrix-free Müller operators.
 
+`test/test_dielectric_kernel.jl` compares blocks of touching triangles with
+adaptive integration, checks the symmetry of $K$ and its accuracy on a cube and
+on a thin plate, and shows that neither the winding of the triangles nor a
+cavity changes the meaning of the result. `test/test_surface_fields.jl` compares
+the far field, the near fields and the absorbed power of a sphere with the Mie
+series.
+
 The worked example in Section 9 is the coarse-mesh counterpart. Its 4-triangle
 tetrahedron reproduces the checked properties (distinct matrices, small
 residuals, and GMRES agreement with the direct solve); the current agreement is
@@ -428,10 +440,23 @@ their conditioning and runtime depend on the assembled problem.
 - **Müller-specific.** The Müller weights are singular when $\mu_{\text{ext}} + \mu_{\text{int}} = 0$ or $\varepsilon_{\text{ext}} + \varepsilon_{\text{int}} = 0$, and the code errors in those cases. Müller RHS assembly also requires the interior medium (the plane-wave overload supplies it automatically).
 - **Finite, nonzero media.** `dielectric_medium_3d` requires `k0 > 0`, `eta0 > 0`, and both $\varepsilon_r, \mu_r$ finite and nonzero.
 
-**Accuracy notes.** Establish PMCHWT-vs-Müller agreement with a mesh and
-quadrature refinement study. Quadrature orders are restricted to the package's
-available rules; read the function docstrings for the accepted values and
-current defaults.
+**Accuracy notes.** The table compares far fields at the default orders with
+PMCHWT on the same mesh with 7 points for all separated triangles, for
+$\varepsilon_r = 4$. The bodies have a side or diameter $a$ with $k_0 a = 1.5$
+(cube and plates) or $k_0 a = 2$ (sphere).
+
+| Body | Edges | PMCHWT | Müller |
+|------|------:|-------:|-------:|
+| Sphere | 480 | 0.01 % | 0.01 % |
+| Cube | 288 | 0.01 % | 0.30 % |
+| Plate, thickness $0.1a$ | 288 | 0.10 % | 0.49 % |
+| Plate, thickness $0.03a$ | 288 | 0.24 % | 0.69 % |
+
+The PMCHWT column is the error of the integration. The Müller column also
+contains the difference between the two formulations. Neither shows the error of
+the mesh, which needs a refinement study. Quadrature orders are restricted to the
+package's available rules; read the function docstrings for the accepted values
+and current defaults.
 
 ---
 
@@ -476,7 +501,7 @@ See the full API reference at [API: Dielectric Surface Integral Equation (3D)](.
 
 6. **Lossless vs lossy.** Re-run the worked example with a *lossless* interior (`eps_in = 2.2`, `mu_in = 1.3`, no imaginary part). Confirm that `int.k` and `int.eta` become real, and compare the currents to the lossy case.
 
-7. **Quadrature promotion.** Assemble the $K$ operator with `singular_quad_order = 3` (no promotion) and with `singular_quad_order = 7`, and compare the resulting matrices. On a refined mesh, quantify the change in the PMCHWT-vs-Müller current agreement.
+7. **Integration of touching triangles.** Assemble the $K$ operator with `singular_quad_order = 3` and with `singular_quad_order = 7`, and compare the resulting matrices. Explain why the change is small although the kernel grows as $1/R^2$. Then change `quad_order` from 3 to 7 and find out which pairs of triangles limit the accuracy.
 
 8. **GMRES conditioning.** Solve a moderately refined sphere with `solver=:gmres` for both PMCHWT and Müller at the same tolerance, and compare the GMRES iteration counts from `res.stats`. Does Müller converge in fewer iterations, consistent with its second-kind conditioning?
 

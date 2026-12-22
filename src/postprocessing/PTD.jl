@@ -1,12 +1,21 @@
-# PTD.jl — Physical Theory of Diffraction (PO + Ufimtsev fringe correction)
+# PTD.jl — Physical theory of diffraction: physical optics plus edge currents
 #
-# Adds edge-diffraction corrections to the PO solution. The fringe
-# The fringe = exact_edge - PO_edge uses cot(ψ)-csc(ψ) = -tan(ψ/2),
-# which is finite everywhere (no shadow/reflection boundary singularities).
+# Physical optics gives each lit face the current of an infinite plane. Near an
+# edge the exact current of the wedge differs from it. The far field of this
+# difference, the fringe current, is added here for each edge and each of its
+# two faces.
+#
+# On each face the fringe current is integrated along strips that leave the
+# edge in the direction of the diffracted ray that grazes the face. For the
+# exact wedge solution this integral has a closed form for any direction of
+# incidence and observation, see `_ptd_strip_integrals`.
 #
 # Convention: exp(+jωt) time dependence throughout.
 #
-# Reference: Ufimtsev, "Fundamentals of the Physical Theory of Diffraction"
+# References: P. Y. Ufimtsev, "Fundamentals of the Physical Theory of
+# Diffraction". A. Michaeli, "Elimination of infinities in equivalent edge
+# currents, part I: fringe current components", IEEE Trans. Antennas Propag.,
+# vol. 34, no. 7, pp. 912-918, 1986.
 
 export DiffractionEdge, extract_diffraction_edges, PTDResult, solve_ptd
 
@@ -21,8 +30,9 @@ A diffraction edge extracted from a triangle mesh, storing the local wedge
 geometry needed for PTD computations.
 
 For interior edges, `face_o` and `face_n` are the two adjacent faces and
-`alpha` is the exterior wedge angle. For boundary edges, `face_n == 0` and
-`alpha == 2π` (half-plane).
+`alpha` is the exterior wedge angle, measured through the free space into which
+the normals point. It is `3π/2` at the edge of a cube with outward normals. For
+boundary edges, `face_n == 0` and `alpha == 2π` (half-plane).
 """
 struct DiffractionEdge
     v1::Int                    # vertex index 1
@@ -33,7 +43,7 @@ struct DiffractionEdge
     tangent::Vec3              # unit tangent (p2-p1)/|p2-p1|
     length::Float64            # edge length
     face_o::Int                # canonical first wedge face
-    face_n::Int                # "inner" face index (0 for boundary)
+    face_n::Int                # second wedge face (0 for boundary)
     normal_o::Vec3             # unit normal of face_o
     normal_n::Vec3             # unit normal of face_n (zero for boundary)
     alpha::Float64             # exterior wedge angle (radians), in (0, 2π]
@@ -237,34 +247,26 @@ end
 
 @inline function _ptd_accumulate_exact_contribution!(
     totals::Vector{Complex{BigFloat}},
-    prefactor::Float64,
-    sin2_beta::Float64,
-    f_ptd::Float64,
-    g_ptd::Float64,
+    electric::CVec3,
+    magnetic::CVec3,
     tE::Number,
     tH::Number,
-    beta_hat::Vec3,
-    phi_hat::Vec3,
     length::Float64,
     sinc_value::Float64,
     phase::ComplexF64,
 )
-    common = BigFloat(prefactor) * BigFloat(length) *
-             BigFloat(sinc_value) * Complex{BigFloat}(phase) /
-             BigFloat(sin2_beta)
+    common = Complex{BigFloat}(_PTD_PREFACTOR) * BigFloat(length) *
+             BigFloat(sinc_value) * Complex{BigFloat}(phase)
     @inbounds for component in 1:3
-        contribution = common * (
-            -BigFloat(f_ptd) * Complex{BigFloat}(tE) *
-                BigFloat(beta_hat[component]) -
-            BigFloat(g_ptd) * Complex{BigFloat}(tH) *
-                BigFloat(phi_hat[component]))
-        totals[component] += contribution
+        totals[component] += common * (
+            Complex{BigFloat}(tE) * Complex{BigFloat}(electric[component]) +
+            Complex{BigFloat}(tH) * Complex{BigFloat}(magnetic[component]))
     end
     return nothing
 end
 
 # ═══════════════════════════════════════════════════════════════════
-# Edge extraction (unchanged — working correctly)
+# Edge extraction
 # ═══════════════════════════════════════════════════════════════════
 
 @inline function _safe_uo(t::Vec3, n::Vec3)
@@ -362,18 +364,12 @@ function _extract_diffraction_edges_validated(
         δ = atan(y, x)
         abs(δ) > min_dihedral || continue
 
-        # With outward normals and the edge direction inherited from face_o,
-        # δ is the signed material fold angle. PTD uses the complementary
-        # free-space exterior angle α = nπ.
-        α = π - δ
-        α <= 0.0 && (α += 2π); α > 2π && (α -= 2π)
+        # The normals point into free space and face_o lies to the left of t.
+        # A positive δ then bends the surface away from its normals, as at the
+        # edges of a cube, and the free-space angle is larger than π.
+        α = π + δ
         (α > 1e-10 && α <= 2π) || continue
         uo = _safe_uo(t, no)
-        un = _safe_uo(t, nn)
-        αchk = mod(atan(dot(t, cross(uo, un)), dot(uo, un)), 2π)
-        if abs(αchk - α) > 1e-6
-            uo = -uo
-        end
         push!(out, DiffractionEdge(va, vb, p1, p2, c, t, le,
                                     fo, fn, no, nn, α, uo))
     end
@@ -391,175 +387,108 @@ function extract_diffraction_edges(mesh::TriMesh;
 end
 
 # ═══════════════════════════════════════════════════════════════════
-# PTD physics: azimuth, fringe coefficients, polarization basis
+# Far field of the fringe currents of one edge
 # ═══════════════════════════════════════════════════════════════════
 
-"""
-    _ptd_edge_azimuth(dir, edge) -> Union{Float64, Nothing}
+# E∞ = -jkη/(4π) (N - r̂ r̂·N), with kη taken into the strip integrals.
+const _PTD_PREFACTOR = -1im / (4π)
 
-Compute the azimuthal angle of direction `dir` in the edge-fixed coordinate
-system. The angle is measured from the o-face normal `n̂_o` (φ=0), with
-`t_o = ê × n̂_o` at φ=π/2. Returns `nothing` if `dir` is nearly parallel
-to the edge tangent.
-"""
-@inline function _ptd_edge_azimuth(dir::Vec3, edge::DiffractionEdge)
-    # Project direction perpendicular to edge tangent
-    d_perp = dir - dot(dir, edge.tangent) * edge.tangent
-    nd = norm(d_perp)
-    nd > 1e-12 || return nothing
-    d_hat = d_perp / nd
-    # Measure angle: x-axis = t_o = ê × n̂_o (= uo), y-axis = n̂_o
-    # This matches the edge-fixed frame where φ=0 is along the outward
-    # tangential direction in the o-face plane.
-    t_o = edge.uo
-    return mod(atan(dot(d_hat, edge.normal_o), dot(d_hat, t_o)) + 2π, 2π)
+# Angle α with cos(α) = μ for the strip integral. Beyond ±1 it is the value on
+# the side where the integral converges.
+@inline function _ptd_strip_angle(mu::Float64)
+    -1.0 <= mu <= 1.0 && return complex(acos(mu))
+    decay = acosh(abs(mu))
+    return mu > 0.0 ? complex(0.0, -decay) : complex(Float64(π), -decay)
 end
 
 """
-    _stable_XminusTan(u, n) -> Float64
+    _ptd_strip_integrals(n, lit, azimuth, alpha) -> (hard, soft)
 
-Compute X - (1/2)tan(u) stably using a common-denominator formula.
+Integrals of the fringe current over a face of a PEC wedge with exterior angle
+`nπ`. The face is the half-plane `x > 0, y = 0` and free space begins at its
+side `y > 0`. A unit wave arrives from the angle `azimuth`, measured from the
+face through free space. With `u` the total field on the face, relative to the
+incident field at the edge, and `κ` the wavenumber across the edge,
 
-Both X = (sin(π/n)/n) / [cos(π/n) - cos(2u/n)] and (1/2)tan(u) diverge
-at the shadow boundary (where cos(π/n) = cos(2u/n)), but their difference
-is finite. The common-denominator form avoids catastrophic cancellation.
+- `hard` is `κ∫ (u - u_PO) exp(jκx cos(alpha)) dx` for a field along the edge
+  with zero normal derivative on the metal (magnetic field),
+- `soft` is `∫ ∂y(u - u_PO) exp(jκx cos(alpha)) dx` for a field along the edge
+  that vanishes on the metal (electric field).
+
+`u_PO` is the field of physical optics on a face that is `lit` and zero
+otherwise. Both integrals follow from the Bessel series of the wedge field.
 """
-@inline function _stable_XminusTan(u::Float64, n::Float64; cap::Float64=10.0)
-    cos_u = cos(u)
-    sin_u = sin(u)
-    sin_pi_n = sin(π / n)
-    cos_pi_n = cos(π / n)
-    D = cos_pi_n - cos(2u / n)
-
-    denom = 2n * cos_u * D
-    if abs(denom) < sqrt(eps(Float64))
-        return setprecision(BigFloat, 512) do
-            ub = BigFloat(u)
-            nb = BigFloat(n)
-            value = (sin(BigFloat(π) / nb) / nb) /
-                    (cos(BigFloat(π) / nb) - cos(2ub / nb)) -
-                    tan(ub) / 2
-            clamp(Float64(value), -cap, cap)
-        end
+@inline function _ptd_strip_integrals(
+        n::Float64, lit::Bool, azimuth::Float64, alpha::ComplexF64)
+    difference = cos((π - alpha) / n) - cos(azimuth / n)
+    hard = -2im / n * sin((π - alpha) / n) / (sin(alpha) * difference)
+    soft = 2 / n * sin(azimuth / n) / difference
+    if lit
+        optics = cos(alpha) + cos(azimuth)
+        hard -= 2im / optics
+        soft += 2 * sin(azimuth) / optics
     end
+    return hard, soft
+end
 
-    num = 2cos_u * sin_pi_n - n * sin_u * D
-    return clamp(num / denom, -cap, cap)
+# The poles at the reflected ray and at alpha = π cancel. The one at alpha = 0
+# belongs to the ray along the face, whose field has no component from it.
+# Next to all of them use the mean of two neighbors.
+@inline function _ptd_regular_strip_integrals(
+        n::Float64, lit::Bool, azimuth::Float64, alpha::ComplexF64)
+    near = abs(alpha) < 1e-5 || abs(alpha - π) < 1e-5 ||
+           (lit && abs(alpha - (π - azimuth)) < 1e-5)
+    near || return _ptd_strip_integrals(n, lit, azimuth, alpha)
+    above = _ptd_strip_integrals(n, lit, azimuth, alpha + 1e-4)
+    below = _ptd_strip_integrals(n, lit, azimuth, alpha - 1e-4)
+    return (above[1] + below[1]) / 2, (above[2] + below[2]) / 2
+end
+
+# Which of the two faces carries a physical-optics current. `solve_po` lights a
+# triangle from the side of its normal only, so the back of a sheet is dark.
+@inline function _ptd_lit_faces(edge::DiffractionEdge, k_hat::Vec3)
+    return dot(k_hat, edge.normal_o) <= 0.0,
+           edge.face_n != 0 && dot(k_hat, edge.normal_n) <= 0.0
 end
 
 """
-    _stable_YplusTanG(v, n, γ, sign_Y, sign_tan) -> Float64
+    _ptd_edge_vectors(edge, k_hat, r_hat) -> (electric, magnetic)
 
-Compute  sign_Y · Y + sign_tan · (1/2)·tan(γ − v)  stably for a general
-wedge of exterior angle γ = n·π.
-
-`Y = (sin(π/n)/n) / [cos(π/n) − cos(2v/n)]`. Both `Y` and `tan(γ−v)` are
-evaluated through a single common-denominator expression
-
-    S = [ sign_Y·a·cos(γ−v) + sign_tan·(1/2)·sin(γ−v)·D ] / [ D·cos(γ−v) ],
-
-with `a = sin(π/n)/n` and `D = cos(π/n) − cos(2v/n)`. This is algebraically
-equal to `sign_Y·Y + sign_tan·(1/2)tan(γ−v)` and
-avoids catastrophic cancellation when the two large terms partially cancel
-away from a pole.
-
-For the half-plane case `n = 2` (γ = 2π) one has `tan(2π−v) = −tan(v)`, so
-this reduces to `sign_Y·Y − sign_tan·(1/2)tan(v)`.
-
-At a true reflection boundary `Y` and `tan(γ−v)` diverge together; the GTD
-fringe coefficient genuinely blows up there (ray theory limitation). One-sided
-values are clamped to `±cap`. Exactly on the boundary there is no unique
-one-sided value, so `_ptd_fringe_fg` uses the symmetric principal-value
-convention and omits that edge correction.
+Far field of the fringe currents per unit edge length, up to the factor
+`_PTD_PREFACTOR`, for the components of the incident `E` and `k̂ × E` along the
+edge. Both vectors are perpendicular to `r_hat`.
 """
-@inline function _stable_YplusTanG(v::Float64, n::Float64, γ::Float64,
-                                     sign_Y::Int, sign_tan::Int; cap::Float64=10.0)
-    a = sin(π / n) / n                 # = sin(π/n)/n
-    D = cos(π / n) - cos(2v / n)       # Y = a/D, diverges at the shadow boundary
-    γv = γ - v
-    cos_γv = cos(γv)
-    sin_γv = sin(γv)
-
-    denom = D * cos_γv
-    if abs(denom) < sqrt(eps(Float64))
-        return setprecision(BigFloat, 512) do
-            vb = BigFloat(v)
-            nb = BigFloat(n)
-            gammab = BigFloat(γ)
-            y_value = (sin(BigFloat(π) / nb) / nb) /
-                      (cos(BigFloat(π) / nb) - cos(2vb / nb))
-            value = BigFloat(sign_Y) * y_value +
-                    BigFloat(sign_tan) * tan(gammab - vb) / 2
-            clamp(Float64(value), -cap, cap)
-        end
+@inline function _ptd_edge_vectors(
+        edge::DiffractionEdge, k_hat::Vec3, r_hat::Vec3)
+    tangent = edge.tangent
+    cos_i = dot(tangent, k_hat)
+    sin_i = norm(cross(tangent, k_hat))
+    across(v) = v - dot(v, r_hat) * r_hat
+    tangent_across = across(tangent)
+    n = edge.alpha / π
+    lit_o, lit_n = _ptd_lit_faces(edge, k_hat)
+    # In each face: the direction away from the edge, the normal into free
+    # space, and the sense of their cross product along the edge.
+    faces = edge.face_n == 0 ?
+        ((-edge.uo, edge.normal_o, 1.0, lit_o),
+         (-edge.uo, -edge.normal_o, -1.0, false)) :
+        ((-edge.uo, edge.normal_o, 1.0, lit_o),
+         (cross(tangent, edge.normal_n), edge.normal_n, -1.0, lit_n))
+    electric = zero(CVec3)
+    magnetic = zero(CVec3)
+    for (inward, normal, sense, lit) in faces
+        azimuth = mod2pi(atan(-dot(k_hat, normal), -dot(k_hat, inward)))
+        mu = (sin_i * dot(r_hat, inward) +
+              cos_i * (dot(tangent, r_hat) - cos_i)) / sin_i^2
+        hard, soft = _ptd_regular_strip_integrals(
+            n, lit, azimuth, _ptd_strip_angle(mu))
+        at_edge = 2 / n - 2 * lit
+        electric -= (1im * soft / sin_i^2) * tangent_across
+        magnetic += sense * ((hard / sin_i) * across(inward) -
+            (1im * cos_i * (at_edge + 1im * mu * hard) / sin_i^2) *
+            tangent_across)
     end
-
-    num = sign_Y * a * cos_γv + sign_tan * 0.5 * sin_γv * D
-    return clamp(num / denom, -cap, cap)
-end
-
-"""
-    _ptd_fringe_fg(n, delta_s, delta_i, gamma) -> (f, g)
-
-Compute the real-valued PTD fringe coefficients f and g for a PEC wedge,
-following Sáez de Adana et al., eqs. 4.131-4.136.
-
-Uses the bottom-side illuminated formula (eq 4.133-4.134) which matches
-the azimuth convention where δⁱ is computed from k̂.
-
-Uses numerically stable combined computation of (X − tan) and (Y ± tan)
-to avoid catastrophic cancellation at shadow/reflection boundaries. The
-`(1/2)tan(γ−v)` reflection-boundary term is kept exact for *any* wedge
-angle γ = n·π (not only the half-plane n = 2), via `_stable_YplusTanG`.
-"""
-function _ptd_fringe_fg(n::Float64, delta_s::Float64, delta_i::Float64,
-                         gamma::Float64)
-    u = 0.5 * (delta_s - delta_i)
-    v = 0.5 * (delta_s + delta_i)
-    # A = X - (1/2)tan(u)  [stable, bounded at shadow boundary]
-    A = _stable_XminusTan(u, n; cap=Inf)
-
-    # Bottom-side formula (eq 4.133-4.134):
-    # f = X - Y - 1/2 tan(u) - 1/2 tan(γ-v)
-    # g = X + Y - 1/2 tan(u) + 1/2 tan(γ-v)
-    #
-    # The (1/2)tan(γ-v) term is computed exactly through _stable_YplusTanG,
-    # which pairs it with ∓Y in a common-denominator form. Y and tan(γ-v)
-    # both diverge at the reflection boundary and must be combined stably.
-    # For n=2, γ=2π and tan(2π-v)=-tan(v), giving the half-plane form.
-    B_bot = _stable_YplusTanG(v, n, gamma, -1, -1; cap=Inf)
-    C_bot = _stable_YplusTanG(v, n, gamma, +1, +1; cap=Inf)
-
-    f = clamp(A + B_bot, -10.0, 10.0)
-    g = clamp(A + C_bot, -10.0, 10.0)
-    if !isfinite(f) || !isfinite(g)
-        # At the exact GTD ray boundary, the two one-sided limits diverge with
-        # opposite signs.  A coordinate-independent symmetric convention is
-        # to omit the singular edge term; neighboring rays retain their
-        # correctly signed, capped values.
-        return 0.0, 0.0
-    end
-
-    return (f, g)
-end
-
-"""
-    _ptd_beta_phi_basis(ray_hat, tangent) -> Union{Tuple{Vec3,Vec3}, Nothing}
-
-Compute edge-fixed polarization basis vectors (β̂, φ̂) for a ray direction,
-following Balanis Eq. 3.63-3.66.
-
-Returns `(β̂, φ̂)` or `nothing` if the ray is nearly parallel to the edge.
-"""
-@inline function _ptd_beta_phi_basis(ray_hat::Vec3, tangent::Vec3)
-    v = -cross(tangent, ray_hat)
-    nv = norm(v)
-    nv > 1e-12 || return nothing
-    φ̂ = v / nv
-    β̂v = cross(φ̂, ray_hat)
-    nβ = norm(β̂v)
-    nβ > 1e-12 || return nothing
-    return (β̂v / nβ, φ̂)
+    return electric, magnetic
 end
 
 function _ptd_direction_big(
@@ -570,53 +499,34 @@ function _ptd_direction_big(
     k_hat::Vec3,
     amplitude::Float64,
     polarization::Vec3,
-    prefactor::Float64,
 )
     totals = zeros(Complex{BigFloat}, 3)
     r_hat = _validated_farfield_direction(supplied_r_hat)
 
     for edge in edges
+        any(_ptd_lit_faces(edge, k_hat)) || continue
         tangent = edge.tangent
-        length = edge.length
-        center = edge.center
-        gamma = edge.alpha
-
-        sin_beta = norm(cross(tangent, k_hat))
-        sin_beta > 1e-4 || continue
-        sin2_beta = sin_beta^2
-        delta_i = _ptd_edge_azimuth(k_hat, edge)
-        isnothing(delta_i) && continue
+        norm(cross(tangent, k_hat)) > 1e-4 || continue
 
         tangent_electric, tangent_magnetic, _ =
             _ptd_incident_components(
                 amplitude, polarization, k_hat, tangent)
         incident_center_phase = _source_directional_phase(
-            k, k_vec, k_hat, center, -1.0,
+            k, k_vec, k_hat, edge.center, -1.0,
             "PTD incident edge phase")
-
-        sin_beta_s = norm(cross(tangent, r_hat))
-        sin_beta_s > 1e-4 || continue
-        delta_s = _ptd_edge_azimuth(r_hat, edge)
-        isnothing(delta_s) && continue
-
-        n = gamma / π
-        f_ptd, g_ptd =
-            _ptd_fringe_fg(n, delta_s, delta_i, gamma)
-        basis = _ptd_beta_phi_basis(r_hat, tangent)
-        isnothing(basis) && continue
-        beta_hat, phi_hat = basis
+        electric, magnetic = _ptd_edge_vectors(edge, k_hat, r_hat)
 
         q_edge = dot(r_hat - k_hat, tangent)
-        sinc_value = _ptd_edge_sinc_value(k, q_edge, length)
+        sinc_value = _ptd_edge_sinc_value(k, q_edge, edge.length)
         outgoing_center_phase = _source_directional_phase(
-            k, supplied_r_hat, r_hat, center, 1.0,
+            k, supplied_r_hat, r_hat, edge.center, 1.0,
             "PTD scattered edge phase")
-        phase = outgoing_center_phase * incident_center_phase
 
         _ptd_accumulate_exact_contribution!(
-            totals, prefactor, sin2_beta, f_ptd, g_ptd,
+            totals, electric, magnetic,
             tangent_electric, tangent_magnetic,
-            beta_hat, phi_hat, length, sinc_value, phase)
+            edge.length, sinc_value,
+            outgoing_center_phase * incident_center_phase)
     end
     return totals
 end
@@ -629,13 +539,12 @@ end
     k_hat::Vec3,
     amplitude::Float64,
     polarization::Vec3,
-    prefactor::Float64,
     direction::Int,
 )
     return setprecision(BigFloat, _PTD_EXACT_PRECISION) do
         totals = _ptd_direction_big(
             edges, supplied_r_hat, k, k_vec, k_hat,
-            amplitude, polarization, prefactor)
+            amplitude, polarization)
         converted = ntuple(3) do component
             value = ComplexF64(totals[component])
             isfinite(value) ||
@@ -678,7 +587,6 @@ end
         k_hat::Vec3,
         amplitude::Float64,
         polarization::Vec3,
-        prefactor::Float64,
         direction::Int)
     return setprecision(BigFloat, _PTD_EXACT_PRECISION) do
         po_totals = _po_farfield_direction_mesh_big(
@@ -686,7 +594,7 @@ end
             k_vec, k_hat, polarization)
         ptd_totals = _ptd_direction_big(
             edges, supplied_r_hat, k, k_vec, k_hat,
-            amplitude, polarization, prefactor)
+            amplitude, polarization)
         return CVec3(ntuple(component -> begin
             converted = ComplexF64(
                 po_totals[component] + ptd_totals[component])
@@ -708,11 +616,26 @@ end
               min_dihedral_deg, include_boundary,
               max_work_bytes=536_870_912)
 
-Compute the PO+PTD scattered far-field for a PEC body.
+Compute the PO+PTD scattered far-field for a PEC sheet or body.
 
-Calls `solve_po` for the PO contribution, then adds PTD fringe corrections
-from diffraction edges using the Sáez de Adana et al. formulation
-(eqs 4.131-4.146): fringe = exact_edge - PO_edge.
+Calls `solve_po` for the PO contribution, then adds the far field of the fringe
+currents at each edge. The fringe current is the exact current of a wedge with
+the local angle minus the PO current, on both faces. Edges flatter than
+`min_dihedral_deg` are ignored. Raise it above the facet angle of a curved
+surface, so that only its true edges count.
+
+As in `solve_po`, a triangle is lit when its normal faces the source. Point the
+normals of a body outward and those of a sheet toward the source. An edge
+between two dark triangles adds nothing.
+
+Limits: PO has no multiple reflections, so re-entrant edges raise an
+`ArgumentError`. Edges are treated one by one, without repeated diffraction and
+without shadows cast by other parts. Within a few degrees of grazing incidence
+the fringe current reaches across the face, and the correction is unreliable
+near the forward direction. This includes a box at exactly normal incidence,
+whose side faces are at grazing: on its far side physical optics alone is then
+closer to the full solution.
+
 `max_work_bytes` bounds the combined raw payload of the PO and PTD outputs and
 construction workspaces before either solver allocates its field arrays.
 
@@ -737,16 +660,13 @@ function solve_ptd(mesh::TriMesh, freq_hz::Real, excitation::PlaneWaveExcitation
     edges = _extract_diffraction_edges_validated(
         mesh, min_dihedral, include_boundary)
 
-    # The Sáez de Adana coefficient branch is validated for boundary
-    # half-planes. An interior wedge needs a physical illuminated-side
-    # classification; face order, vertex labels, coordinates, and normal
-    # orientation are not invariant choices. Reject interior wedges rather
-    # than make the field depend on mesh representation.
-    any(edge -> edge.face_n != 0, edges) &&
+    # Between the faces of a re-entrant edge waves bounce more than once. This
+    # part of the exact field reaches far from the edge and PO lacks it.
+    any(edge -> edge.alpha < π, edges) &&
         throw(ArgumentError(
-            "solve_ptd requires boundary half-plane edges, but the mesh " *
-            "contains an interior diffraction wedge. Use solve_po for this " *
-            "mesh or pass boundary-only diffraction geometry."))
+            "solve_ptd does not support re-entrant edges, and this mesh has " *
+            "one between triangles whose normals point toward each other. " *
+            "If the body is convex there, turn its normals outward."))
 
     _, work_limit = _preflight_ptd_work(
         ntriangles(mesh), length(edges), length(grid.w), max_work_bytes)
@@ -765,15 +685,13 @@ function solve_ptd(mesh::TriMesh, freq_hz::Real, excitation::PlaneWaveExcitation
     E0    = excitation.E0
     pol   = Vec3(excitation.pol)
 
-    # ── Phase 3: PTD fringe far-field (eqs 4.145-4.146) ──
+    # ── Phase 2: far field of the fringe currents ──
     #
-    # E_θ = -(1/(2π)) × [-t̂·Ēⁱ/sin²β × f - t̂·(k̂ᵢ×Ēⁱ)/sin²β × g]
-    #        × L × sinc_phase
-    # E_φ = -(1/(2π)) × [-t̂·Ēⁱ/sin²β × f + t̂·(k̂ᵢ×Ēⁱ)/sin²β × g]
-    #        × L × sinc_phase
+    # E∞ = -j/(4π) Σ_edges L sinc(kL q/2) exp(jk(r̂ - k̂)·c)
+    #      [t̂·Eⁱ v_E + t̂·(k̂×Eⁱ) v_H],   q = (r̂ - k̂)·t̂
     #
-    # where f, g are real-valued PTD fringe coefficients (eqs 4.131-4.136)
-    # and θ̂, φ̂ are the far-field polarization basis vectors.
+    # for edges of length L and center c, with the vectors v_E and v_H of
+    # `_ptd_edge_vectors`.
 
     E_ff_ptd = zeros(ComplexF64, 3, NΩ)
     # Six componentwise absolute sums bound the forward error of the three
@@ -782,8 +700,6 @@ function solve_ptd(mesh::TriMesh, freq_hz::Real, excitation::PlaneWaveExcitation
     reduction_magnitudes = zeros(Float64, 6, NΩ)
     exact_directions = falses(NΩ)
     exact_direction_count = 0
-
-    prefactor = -1.0 / (2π)
 
     # Precompute direction Vec3s once (avoids a column-slice allocation per direction).
     rhat_vec = Vector{Vec3}(undef, NΩ)
@@ -795,17 +711,11 @@ function solve_ptd(mesh::TriMesh, freq_hz::Real, excitation::PlaneWaveExcitation
     # directions. Keeping the edge loop outermost avoids recomputing them NΩ
     # times without allocating an O(number-of-edges) workspace.
     for edge in edges
+        any(_ptd_lit_faces(edge, k_hat)) || continue
         ê = edge.tangent
         L = edge.length
         Q₀ = edge.center
-        γ = edge.alpha   # exterior wedge angle
-
-        # ── Incident cone angle and azimuth ──
-        sin_beta = norm(cross(ê, k_hat))
-        sin_beta > 1e-4 || continue
-        sin2_beta = sin_beta^2
-        delta_i = _ptd_edge_azimuth(k_hat, edge)
-        isnothing(delta_i) && continue
+        norm(cross(ê, k_hat)) > 1e-4 || continue
 
         # The edge-line phase below already contains the incident propagation
         # term.  Keep these coefficients as the unphased incident amplitudes
@@ -819,21 +729,7 @@ function solve_ptd(mesh::TriMesh, freq_hz::Real, excitation::PlaneWaveExcitation
             exact_directions[q] && continue
             supplied_r_hat = rhat_vec[q]
             r_hat = _validated_farfield_direction(supplied_r_hat)
-
-            # ── Scattered cone angle and azimuth ──
-            sin_beta_s = norm(cross(ê, r_hat))
-            sin_beta_s > 1e-4 || continue
-            delta_s = _ptd_edge_azimuth(r_hat, edge)
-            isnothing(delta_s) && continue
-
-            # ── PTD fringe coefficients (real-valued, eq 4.137-4.138) ──
-            n = γ / π
-            f_ptd, g_ptd = _ptd_fringe_fg(n, delta_s, delta_i, γ)
-
-            # ── Scattered field ──
-            basis = _ptd_beta_phi_basis(r_hat, ê)
-            isnothing(basis) && continue
-            beta_hat, phi_hat = basis
+            electric, magnetic = _ptd_edge_vectors(edge, k_hat, r_hat)
 
             # ── Edge line integral (sinc × phase) ──
             delta_k = r_hat - k_hat
@@ -849,7 +745,6 @@ function solve_ptd(mesh::TriMesh, freq_hz::Real, excitation::PlaneWaveExcitation
             # can overflow even when the physical contribution is finite.
             needs_exact = incident_requires_exact
             @inbounds for factor in (
-                prefactor, sin2_beta, f_ptd, g_ptd,
                 real(tE), imag(tE), real(tH), imag(tH),
                 L, sinc_val, real(phase), imag(phase),
             )
@@ -861,9 +756,8 @@ function solve_ptd(mesh::TriMesh, freq_hz::Real, excitation::PlaneWaveExcitation
                 continue
             end
 
-            common = (prefactor * L * sinc_val * phase) / sin2_beta
-            E_vec = common *
-                (-f_ptd * tE * beta_hat - g_ptd * tH * phi_hat)
+            common = _PTD_PREFACTOR * L * sinc_val * phase
+            E_vec = common * (tE * electric + tH * magnetic)
             if !all(isfinite, E_vec)
                 exact_direction_count = _ptd_register_exact_direction!(
                     exact_directions, q, exact_direction_count)
@@ -925,7 +819,7 @@ function solve_ptd(mesh::TriMesh, freq_hz::Real, excitation::PlaneWaveExcitation
         exact_directions[direction] || continue
         exact_value = _ptd_direction_exact(
             edges, rhat_vec[direction], k, k_vec, k_hat,
-            E0, pol, prefactor, direction)
+            E0, pol, direction)
         E_ff_ptd[1, direction] = exact_value[1]
         E_ff_ptd[2, direction] = exact_value[2]
         E_ff_ptd[3, direction] = exact_value[3]
@@ -933,7 +827,7 @@ function solve_ptd(mesh::TriMesh, freq_hz::Real, excitation::PlaneWaveExcitation
     all(isfinite, E_ff_ptd) ||
         throw(OverflowError("PTD far field contains non-finite values"))
 
-    # ── Phase 4: Combine PO + PTD ──
+    # ── Phase 3: Combine PO + PTD ──
     # Recompute the complete physical expression when independently rounded
     # PO and edge fields nearly cancel.  Adding their stored Float64 values
     # cannot recover a residual below either component's rounding error.
@@ -963,7 +857,7 @@ function solve_ptd(mesh::TriMesh, freq_hz::Real, excitation::PlaneWaveExcitation
         exact_directions[direction] || continue
         exact_value = _ptd_combined_direction_exact(
             mesh, edges, rhat_vec[direction], k, k_vec, k_hat,
-            E0, pol, prefactor, direction)
+            E0, pol, direction)
         E_ff_combined[1, direction] = exact_value[1]
         E_ff_combined[2, direction] = exact_value[2]
         E_ff_combined[3, direction] = exact_value[3]

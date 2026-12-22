@@ -2188,7 +2188,9 @@ println("\n── Test 42: PeriodicMetrics ──")
             count(mode -> mode.propagating, cancellation_modes);
             exact=true,
         )
-        @test_throws ArgumentError DiffMoM._floquet_current_fourier_coefficients(
+        # Beyond the limit the rounded sum stays, with an error of a few units
+        # in the last place of the largest current.
+        _, cancellation_rounded = DiffMoM._floquet_current_fourier_coefficients(
             cancellation_mesh,
             cancellation_rwg,
             cancellation_currents,
@@ -2197,6 +2199,8 @@ println("\n── Test 42: PeriodicMetrics ──")
             N_orders=0,
             max_exact_fourier_terms=cancellation_exact_terms - 1,
         )
+        @test norm(only(cancellation_rounded) - cancellation_reference) <=
+              1e-15 * maximum(abs, cancellation_currents)
     end
 
     # ── A: Only specular mode propagates for λ/2 cell at normal incidence ──

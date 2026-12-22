@@ -3,9 +3,9 @@
 # This file implements closed-surface PMCHWT and Muller block systems using RWG
 # electric and magnetic equivalent surface currents. The electric-current EFIE
 # blocks reuse the package's singularity-treated EFIE assembly. The magnetic
-# field K operator is assembled by principal-value product quadrature, with
-# higher-order quadrature on near-singular panel pairs (those sharing at least
-# one vertex: self, edge-adjacent, and vertex-touching).
+# field K operator reuses the triangle-pair blocks of the MFIE with a different
+# test vector (MFIE.jl). Touching and close pairs take the static part of the
+# source integral in closed form and a graded outer rule.
 
 export DielectricMedium3D, DielectricSIEResult3D
 export dielectric_medium_3d, assemble_magnetic_field_operator_3d
@@ -13,6 +13,8 @@ export MatrixFreeMagneticFieldOperator3D, MatrixFreeDielectricSIE3D
 export matrixfree_magnetic_field_operator_3d, matrixfree_dielectric_sie_operator_3d
 export assemble_dielectric_sie_rhs_3d, assemble_dielectric_sie_3d
 export assemble_pmchwt_3d, assemble_muller_3d, solve_dielectric_sie_3d
+export farfield_dielectric_sie_3d, scattered_fields_dielectric_sie_3d
+export interior_fields_dielectric_sie_3d, absorbed_power_dielectric_sie_3d
 
 struct DielectricMedium3D
     eps_r::ComplexF64
@@ -45,12 +47,20 @@ struct MatrixFreeMagneticFieldOperator3D{
     wq_hi::Vector{Float64}
     pts_hi::Vector{Vector{Vec3}}
     areas_hi::Vector{Float64}
-    near_pairs::TriangleAdjacency
+    near_pairs::TriangleAdjacency      # pairs that share a vertex
+    cache::MFIEApplyCache              # owns the arrays above
+end
+
+function MatrixFreeMagneticFieldOperator3D(
+        cache::MFIEApplyCache, rwg::RWGData, near_pairs::TriangleAdjacency)
+    return MatrixFreeMagneticFieldOperator3D(
+        cache.mesh, rwg, cache.k, cache.wq, cache.pts, cache.areas,
+        cache.wq_hi, cache.pts_hi, cache.areas, near_pairs, cache)
 end
 
 # Matches the exact ComplexF64 row-reduction bound used by the matrix-free
-# EFIE primitive. The ordinary path remains allocation-free; exponent-range
-# loss, overflow, and ill-conditioned finite reductions enter this cold path.
+# EFIE primitive. Only overflow, loss of small products and ill-conditioned
+# finite reductions enter this path.
 const _MFIE_MATVEC_FALLBACK_PRECISION_3D = 4352
 const _DEFAULT_MAX_SURFACE_NEAR_PAIRS_3D = 20_000_000
 const _SURFACE_EMPTY_VECTOR_BYTES_3D = Base.summarysize(Vec3[])
@@ -86,6 +96,7 @@ mutable struct MatrixFreeDielectricSIE3D{
     tmp3::Vector{ComplexF64}
     tmp4::Vector{ComplexF64}
     tmp5::Vector{ComplexF64}
+    row_sizes::Vector{NTuple{3,Float64}}   # workspace of the K products
     work_lock::ReentrantLock
 end
 
@@ -125,6 +136,7 @@ function MatrixFreeDielectricSIE3D(
         c_ze_ext, c_ze_int, c_zh_ext, c_zh_int,
         Gram, c_g_e, c_g_h,
         work_J, work_M, tmp1, tmp2, tmp3, tmp4, tmp5,
+        Vector{NTuple{3,Float64}}(undef, length(work_J)),
         ReentrantLock(),
     )
 end
@@ -209,12 +221,8 @@ function _assert_closed_surface_sie_3d(mesh::TriMesh, rwg::RWGData;
     return nothing
 end
 
-# Triangle pairs that are near-singular for the magnetic-field K kernel, i.e.
-# pairs sharing at least one vertex (this subsumes edge-sharing pairs, which
-# share two vertices). These pairs use the higher-order quadrature rule. The
-# 1/R singularity of grad(G) makes both edge-touching AND vertex-touching pairs
-# under-integrated by the coarse far rule, so vertex-touching pairs use the
-# configured near-pair quadrature order.
+# Upper bounds of the memory for the geometry of the K operator and for the list
+# of triangle pairs that share a vertex.
 function _surface_cache_work_bytes_3d(
         fixed_payload_bytes::Int,
         triangle_count::Int,
@@ -351,61 +359,93 @@ function _triangle_near_pairs_3d(
     return _triangle_adjacency_from_pairs!(pairs, Nt)
 end
 
-function _surface_quad_cache_3d(mesh::TriMesh, xi, wq::Vector{Float64})
-    Nt = ntriangles(mesh)
-    pts = Vector{Vector{Vec3}}(undef, Nt)
-    areas = Vector{Float64}(undef, Nt)
-    for t in 1:Nt
-        pts[t] = tri_quad_points(mesh, t, xi)
-        areas[t] = triangle_area(mesh, t)
-    end
-    return wq, pts, areas
-end
-
 function _surface_cache_fixed_payload_bytes_3d(
         triangle_count::Int,
         quadrature_count::Int,
         singular_quadrature_count::Int)
-    triangle_payload = BigInt(triangle_count) * (
-        2 * sizeof(Vector{Vec3}) + 2 * _SURFACE_EMPTY_VECTOR_BYTES_3D +
-        (quadrature_count + singular_quadrature_count) * sizeof(Vec3) +
-        2 * sizeof(Float64))
-    weight_payload = BigInt(
-        quadrature_count + singular_quadrature_count) * sizeof(Float64)
-    total = triangle_payload + weight_payload
-    total <= typemax(Int) ||
-        throw(ArgumentError(
-            "magnetic-field cache fixed-payload estimate overflows Int"))
-    return Int(total)
+    # A closed surface has three edges for every two triangles.
+    _, gram_weights = tri_quad_rule(_MFIE_GRAM_QUAD_ORDER)
+    return _mfie_cache_fixed_payload_bytes(
+        cld(3 * triangle_count, 2), triangle_count, quadrature_count,
+        singular_quadrature_count, length(gram_weights), _MFIE_SINGULAR_POINTS)
 end
 
 function _build_surface_operator_cache_3d(
         mesh::TriMesh,
+        rwg::RWGData,
+        kc::ComplexF64,
         quad_order::Int,
         singular_quad_order::Int;
         max_cache_bytes::Integer=_default_max_dense_payload_bytes(),
         max_near_pairs::Integer=_DEFAULT_MAX_SURFACE_NEAR_PAIRS_3D)
-    xi, wq = tri_quad_rule(quad_order)
-    xi_hi, wq_hi = tri_quad_rule(singular_quad_order)
-    fixed_payload_bytes = _surface_cache_fixed_payload_bytes_3d(
-        ntriangles(mesh), length(wq), length(wq_hi))
+    _, wq = tri_quad_rule(quad_order)
+    _, wq_hi = tri_quad_rule(singular_quad_order)
     near_pairs = _triangle_near_pairs_3d(
         mesh;
-        fixed_payload_bytes=fixed_payload_bytes,
+        fixed_payload_bytes=_surface_cache_fixed_payload_bytes_3d(
+            ntriangles(mesh), length(wq), length(wq_hi)),
         max_cache_bytes=max_cache_bytes,
         max_near_pairs=max_near_pairs)
-    _, pts, areas = _surface_quad_cache_3d(mesh, xi, wq)
-    _, pts_hi, areas_hi = _surface_quad_cache_3d(mesh, xi_hi, wq_hi)
-    return wq, pts, areas, wq_hi, pts_hi, areas_hi, near_pairs
+    cache = _build_magnetic_cache(
+        mesh, rwg, kc;
+        quad_order=quad_order,
+        near_quad_order=singular_quad_order,
+        max_cache_bytes=max_cache_bytes)
+    return cache, near_pairs
+end
+
+# Solid angle of a triangle seen from `p`, positive when its vertices run
+# counterclockwise around the direction that points away from `p`.
+@inline function _triangle_solid_angle(p::Vec3, a::Vec3, b::Vec3, c::Vec3)
+    u, v, w = a - p, b - p, c - p
+    nu, nv, nw = norm(u), norm(v), norm(w)
+    return 2 * atan(dot(u, cross(v, w)),
+                    nu * nv * nw + dot(u, v) * nw + dot(u, w) * nv +
+                    dot(v, w) * nu)
 end
 
 """
-    _ncross_gram_3d(mesh, rwg; quad_order=3)
+    _dielectric_outward_normals_3d(mesh, rwg)
+
+Unit normals that point from the interior into the exterior medium, whatever
+the winding of the triangles. A surface inside another one bounds a cavity that
+the exterior medium fills, so its normals point into the cavity. Each further
+level of nesting reverses them again.
+"""
+function _dielectric_outward_normals_3d(mesh::TriMesh, rwg::RWGData)
+    normals = _closed_surface_outward_normals(mesh, rwg)
+    Nt = ntriangles(mesh)
+    roots = _surface_component_roots(rwg, Nt)
+    components = unique(roots)
+    length(components) == 1 && return normals
+    vertex(i, t) = _mesh_vertex(mesh, mesh.tri[i, t])
+    inverted = falses(Nt)
+    for component in components
+        point = vertex(1, component)
+        # Sum of the solid angles of every other component: 4π in magnitude
+        # when the component encloses the point, zero otherwise.
+        angles = Dict{Int,Float64}()
+        for t in 1:Nt
+            roots[t] == component && continue
+            angles[roots[t]] = get(angles, roots[t], 0.0) +
+                _triangle_solid_angle(point, vertex(1, t), vertex(2, t), vertex(3, t))
+        end
+        inverted[component] = isodd(count(>(2π) ∘ abs, values(angles)))
+    end
+    for t in 1:Nt
+        inverted[roots[t]] && (normals[t] = -normals[t])
+    end
+    return normals
+end
+
+"""
+    _ncross_gram_3d(mesh, rwg; quad_order=3, normals=nothing)
 
 Assemble the second-kind identity overlap matrix
 `G[m,n] = <f_m, nhat x f_n>` integrated over the surface. Because two RWG
 functions overlap only on triangles they both support, the integral is taken
-over the common triangle(s) using the outward triangle normal `nhat`. This is
+over the common triangle(s). `normals` holds the unit normal `nhat` of every
+triangle. Without it, the winding of the triangles decides. This is
 the principal-value residue ("nhat x Gram") term that the magnetic-field K
 operator omits; in the Muller system it appears off-diagonal with coefficient
 `(c_ext - c_int)*(1/2)`. (It cancels identically in PMCHWT, where the two
@@ -413,18 +453,22 @@ off-diagonal coefficients are equal, so PMCHWT is unaffected.)
 """
 function _ncross_gram_3d(mesh::TriMesh, rwg::RWGData;
                          quad_order::Int=3,
+                         normals::Union{Nothing,Vector{Vec3}}=nothing,
                          max_storage_bytes::Integer=_default_max_dense_payload_bytes())
     xi, wq = tri_quad_rule(quad_order)
     Nt = ntriangles(mesh)
     N = rwg.nedges
     pts = Vector{Vector{Vec3}}(undef, Nt)
     areas = Vector{Float64}(undef, Nt)
-    normals = Vector{Vec3}(undef, Nt)
     for t in 1:Nt
         pts[t] = tri_quad_points(mesh, t, xi)
         areas[t] = triangle_area(mesh, t)
-        normals[t] = triangle_normal(mesh, t)
     end
+    triangle_normals = normals === nothing ?
+        [triangle_normal(mesh, t) for t in 1:Nt] : normals
+    length(triangle_normals) == Nt ||
+        throw(DimensionMismatch(
+            "$(length(triangle_normals)) normals were given for $Nt triangles"))
     tri_to_basis = [Int[] for _ in 1:Nt]
     for n in 1:N
         push!(tri_to_basis[rwg.tplus[n]], n)
@@ -462,7 +506,7 @@ function _ncross_gram_3d(mesh::TriMesh, rwg::RWGData;
     entry = 1
     @inbounds for t in 1:Nt
         A = areas[t]
-        nh = normals[t]
+        nh = triangle_normals[t]
         ptst = pts[t]
         basis_on_t = tri_to_basis[t]
         for m in basis_on_t, n in basis_on_t
@@ -496,23 +540,14 @@ function _ncross_gram_3d(mesh::TriMesh, rwg::RWGData;
     return LocalMassMatrix(N, rows, cols, vals)
 end
 
-@inline function _mfie_triangle_pair_entry_3d(rwg::RWGData, m::Int, n::Int,
-                                             tm::Int, tn::Int,
-                                             k, wq, pts, areas)
-    val = 0.0 + 0.0im
-    Am = areas[tm]
-    An = areas[tn]
-    @inbounds for qm in eachindex(wq)
-        rm = pts[tm][qm]
-        fm = eval_rwg(rwg, m, rm, tm)
-        for qn in eachindex(wq)
-            rn = pts[tn][qn]
-            fn = eval_rwg(rwg, n, rn, tn)
-            kernel = cross(_grad_greens_unchecked(rm, rn, k), fn)
-            val += wq[qm] * wq[qn] * dot(fm, kernel) * (2 * Am) * (2 * An)
-        end
-    end
-    return val
+# K is symmetric: exchanging the two triangles changes the sign of ∇G and the
+# order of the cross product. Every pair is therefore integrated in one order,
+# with the outer rule on the triangle of the smaller number. This keeps the
+# matrix exactly symmetric. On a flat triangle ∇G × f is normal to the surface,
+# so a triangle has no coupling with itself.
+@inline function _magnetic_pair_block_3d(cache::MFIEApplyCache, tm::Int, tn::Int)
+    return tm < tn ? _mfie_pair_block(cache, tm, tn, _DirectTest()) :
+           transpose(_mfie_pair_block(cache, tn, tm, _DirectTest()))
 end
 
 @inline function _finalize_mfie_entry_3d(value, m::Int, n::Int)
@@ -526,6 +561,7 @@ end
 
 """
     assemble_magnetic_field_operator_3d(mesh, rwg, k; quad_order=3,
+                                        singular_quad_order=7,
                                         max_output_bytes=Sys.free_memory(),
                                         max_cache_bytes=Sys.free_memory(),
                                         max_near_pairs=20_000_000)
@@ -533,6 +569,12 @@ end
 Assemble the dense magnetic-field principal-value operator
 `K[m,n] = <f_m, PV ∫ grad(G) x f_n dS'>`. This is the off-diagonal surface
 current coupling used in PMCHWT/Muller systems.
+
+Triangles that touch or lie closer than their own size take the static part of
+the source integral in closed form. `singular_quad_order` integrates the smooth
+rest, and a rule graded towards the common edge or vertex integrates over the
+test triangle. All other pairs use the product rule of order `quad_order`.
+`max_near_pairs` limits the list of touching pairs.
 """
 function assemble_magnetic_field_operator_3d(mesh::TriMesh, rwg::RWGData, k;
                                              quad_order::Int=3,
@@ -554,32 +596,33 @@ function assemble_magnetic_field_operator_3d(mesh::TriMesh, rwg::RWGData, k;
     _assert_closed_surface_sie_3d(mesh, rwg;
                                   mesh_precheck=mesh_precheck,
                                   area_tol_rel=area_tol_rel)
+    cache, _ = _build_surface_operator_cache_3d(
+        mesh, rwg, kc, quad_order, singular_quad_order;
+        max_cache_bytes=max_cache_bytes,
+        max_near_pairs=max_near_pairs)
     N = rwg.nedges
-    wq, pts, areas, wq_hi, pts_hi, areas_hi, near_pairs =
-        _build_surface_operator_cache_3d(
-            mesh, quad_order, singular_quad_order;
-            max_cache_bytes=max_cache_bytes,
-            max_near_pairs=max_near_pairs)
+    Nt = ntriangles(mesh)
     K = zeros(ComplexF64, N, N)
 
-    Threads.@threads for m in 1:N
-        @inbounds for n in 1:N
-            acc = 0.0 + 0.0im
-            for tm in (rwg.tplus[m], rwg.tminus[m])
-                for tn in (rwg.tplus[n], rwg.tminus[n])
-                    if tm == tn || near_pairs[tm, tn]
-                        acc += _mfie_triangle_pair_entry_3d(
-                            rwg, m, n, tm, tn, kc, wq_hi, pts_hi, areas_hi,
-                        )
-                    else
-                        acc += _mfie_triangle_pair_entry_3d(
-                            rwg, m, n, tm, tn, kc, wq, pts, areas,
-                        )
-                    end
+    # Triangles of one color share no basis function, so each thread writes its
+    # own rows. The blocks with tm < tn fill K first. Adding the transpose
+    # supplies the others.
+    for class in _mfie_triangle_color_classes(cache)
+        Threads.@threads for index in eachindex(class)
+            tm = class[index]
+            @inbounds for tn in (tm + 1):Nt
+                block = _magnetic_pair_block_3d(cache, tm, tn)
+                for ln in 1:3, lm in 1:3
+                    K[cache.tri_bases[lm, tm], cache.tri_bases[ln, tn]] +=
+                        block[lm, ln]
                 end
             end
-            K[m, n] = _finalize_mfie_entry_3d(acc, m, n)
         end
+    end
+    @inbounds for n in 1:N, m in 1:n
+        entry = _finalize_mfie_entry_3d(K[m, n] + K[n, m], m, n)
+        K[m, n] = entry
+        K[n, m] = entry
     end
     return K
 end
@@ -597,34 +640,19 @@ function matrixfree_magnetic_field_operator_3d(mesh::TriMesh, rwg::RWGData, k;
     _assert_closed_surface_sie_3d(mesh, rwg;
                                   mesh_precheck=mesh_precheck,
                                   area_tol_rel=area_tol_rel)
-    wq, pts, areas, wq_hi, pts_hi, areas_hi, near_pairs =
-        _build_surface_operator_cache_3d(
-            mesh, quad_order, singular_quad_order;
-            max_cache_bytes=max_cache_bytes,
-            max_near_pairs=max_near_pairs)
-    return MatrixFreeMagneticFieldOperator3D(mesh, rwg, kc,
-                                             wq, pts, areas,
-                                             wq_hi, pts_hi, areas_hi,
-                                             near_pairs)
+    cache, near_pairs = _build_surface_operator_cache_3d(
+        mesh, rwg, kc, quad_order, singular_quad_order;
+        max_cache_bytes=max_cache_bytes,
+        max_near_pairs=max_near_pairs)
+    return MatrixFreeMagneticFieldOperator3D(cache, rwg, near_pairs)
 end
 
-function _matrixfree_magnetic_field_operator_with_wavenumber_3d(
-        base::MatrixFreeMagneticFieldOperator3D,
-        k)
-    kc = _validated_surface_wavenumber_3d(k)
-    return MatrixFreeMagneticFieldOperator3D(
-        base.mesh,
-        base.rwg,
-        kc,
-        base.wq,
-        base.pts,
-        base.areas,
-        base.wq_hi,
-        base.pts_hi,
-        base.areas_hi,
-        base.near_pairs,
-    )
-end
+_matrixfree_magnetic_field_operator_with_wavenumber_3d(
+    base::MatrixFreeMagneticFieldOperator3D, k) =
+    MatrixFreeMagneticFieldOperator3D(
+        _magnetic_cache_with_wavenumber(
+            base.cache, _validated_surface_wavenumber_3d(k)),
+        base.rwg, base.near_pairs)
 
 function _matrixfree_efie_operator_with_prefactors_3d(
         base::MatrixFreeEFIEOperator,
@@ -652,18 +680,16 @@ Base.eltype(::MatrixFreeMagneticFieldOperator3D) = ComplexF64
 @inline function _mfie_entry_3d(A::MatrixFreeMagneticFieldOperator3D, m::Int, n::Int)
     1 <= m <= A.rwg.nedges || throw(BoundsError(A, (m, n)))
     1 <= n <= A.rwg.nedges || throw(BoundsError(A, (m, n)))
+    cache = A.cache
     acc = 0.0 + 0.0im
-    for tm in (A.rwg.tplus[m], A.rwg.tminus[m])
-        for tn in (A.rwg.tplus[n], A.rwg.tminus[n])
-            if tm == tn || A.near_pairs[tm, tn]
-                acc += _mfie_triangle_pair_entry_3d(
-                    A.rwg, m, n, tm, tn, A.k, A.wq_hi, A.pts_hi, A.areas_hi,
-                )
-            else
-                acc += _mfie_triangle_pair_entry_3d(
-                    A.rwg, m, n, tm, tn, A.k, A.wq, A.pts, A.areas,
-                )
-            end
+    @inbounds for side_m in 1:2
+        tm = cache.tri_ids[side_m, m]
+        lm = _mfie_local_index(cache, tm, m)
+        for side_n in 1:2
+            tn = cache.tri_ids[side_n, n]
+            tm == tn && continue
+            ln = _mfie_local_index(cache, tn, n)
+            acc += _magnetic_pair_block_3d(cache, tm, tn)[lm, ln]
         end
     end
     return _finalize_mfie_entry_3d(acc, m, n)
@@ -691,6 +717,42 @@ Base.getindex(A::MatrixFreeMagneticFieldOperator3D, i::Int, j::Int) =
     end
 end
 
+# Products that underflow are smaller than 2^-1022 and vanish beside a row of
+# this size.
+const _SMALL_ROW_MAGNITUDE_3D = 2.0^-900
+@inline _largest_component(value::ComplexF64) =
+    max(abs(real(value)), abs(imag(value)))
+
+# Add `factor * input` to row `m` and update the three numbers that judge its
+# rounding error: the summed magnitudes of the real and of the imaginary parts,
+# and the largest product.
+@inline function _add_magnetic_term_3d!(
+        y::AbstractVector{ComplexF64}, sizes::Vector{NTuple{3,Float64}},
+        m::Int, factor::ComplexF64, input::ComplexF64)
+    (iszero(factor) || iszero(input)) && return nothing
+    term = factor * input
+    @inbounds begin
+        real_magnitude, imag_magnitude, largest = sizes[m]
+        y[m] += term
+        sizes[m] = (real_magnitude + abs(real(term)),
+                    imag_magnitude + abs(imag(term)),
+                    max(largest, _largest_component(factor) *
+                                 _largest_component(input)))
+    end
+    return nothing
+end
+
+# True when a row must be repeated in high precision: after an overflow, after a
+# cancellation to rounding level, or when the whole row is so small that products
+# below the normal range matter.
+@inline function _magnetic_row_requires_exact_3d(
+        value::ComplexF64, sizes::NTuple{3,Float64}, term_count::Int)
+    isfinite(value) && all(isfinite, sizes) || return true
+    any(size -> 0 < size < _SMALL_ROW_MAGNITUDE_3D, sizes) && return true
+    return _matrixfree_complex_reduction_requires_exact(
+        value, sizes[1], sizes[2], term_count)
+end
+
 function LinearAlgebra.mul!(y::AbstractVector{ComplexF64},
                             A::MatrixFreeMagneticFieldOperator3D,
                             x::AbstractVector)
@@ -698,40 +760,39 @@ function LinearAlgebra.mul!(y::AbstractVector{ComplexF64},
     length(x) == N || throw(DimensionMismatch("x length $(length(x)) != $N"))
     length(y) == N || throw(DimensionMismatch("y length $(length(y)) != $N"))
     xread = Base.mightalias(y, x) ? copy(x) : x
-    @inbounds for m in 1:N
-        acc = 0.0 + 0.0im
-        real_magnitude = 0.0
-        imag_magnitude = 0.0
-        needs_fallback = false
-        try
-            for n in 1:N
-                entry = _mfie_entry_3d(A, m, n)
-                input = xread[n]
-                if !iszero(entry) && !iszero(input) &&
-                   (_matrixfree_extreme_factor(entry) ||
-                    _matrixfree_extreme_factor(input))
-                    needs_fallback = true
-                    break
-                end
-                term = entry * input
-                next_acc = acc + term
-                real_magnitude += abs(Float64(real(term)))
-                imag_magnitude += abs(Float64(imag(term)))
-                if !isfinite(next_acc) || !isfinite(real_magnitude) ||
-                   !isfinite(imag_magnitude)
-                    needs_fallback = true
-                    break
-                end
-                acc = next_acc
+    return _magnetic_product_3d!(
+        y, A, xread, Vector{NTuple{3,Float64}}(undef, N))
+end
+
+# y = K x for y that shares no memory with x. `sizes` is a workspace with one
+# entry per row.
+function _magnetic_product_3d!(
+        y::AbstractVector{ComplexF64},
+        A::MatrixFreeMagneticFieldOperator3D,
+        xread::AbstractVector,
+        sizes::Vector{NTuple{3,Float64}})
+    cache = A.cache
+    N = size(A, 1)
+    Nt = length(cache.areas)
+    fill!(sizes, (0.0, 0.0, 0.0))
+    fill!(y, zero(ComplexF64))
+    # K is symmetric, so the block of two triangles serves the rows of both.
+    @inbounds for tn in 2:Nt, tm in 1:(tn - 1)
+        block = _mfie_pair_block(cache, tm, tn, _DirectTest())
+        for ln in 1:3
+            n = cache.tri_bases[ln, tn]
+            for lm in 1:3
+                m = cache.tri_bases[lm, tm]
+                factor = block[lm, ln]
+                _add_magnetic_term_3d!(y, sizes, m, factor, ComplexF64(xread[n]))
+                _add_magnetic_term_3d!(y, sizes, n, factor, ComplexF64(xread[m]))
             end
-        catch err
-            err isa OverflowError || rethrow()
-            needs_fallback = true
         end
-        needs_fallback |= _matrixfree_complex_reduction_requires_exact(
-            acc, real_magnitude, imag_magnitude, N)
-        y[m] = needs_fallback ?
-               _matrixfree_mfie_row_bigfloat_3d(A, xread, m) : acc
+    end
+    @inbounds for m in 1:N
+        if _magnetic_row_requires_exact_3d(y[m], sizes[m], 6 * Nt)
+            y[m] = _matrixfree_mfie_row_bigfloat_3d(A, xread, m)
+        end
     end
     return y
 end
@@ -956,6 +1017,7 @@ function _surface_sie_blocks_3d(mesh::TriMesh, rwg::RWGData, k0::Real,
         _ncross_gram_3d(
             mesh, rwg;
             quad_order=quad_order,
+            normals=_dielectric_outward_normals_3d(mesh, rwg),
             max_storage_bytes=work_limit)
     else
         nothing
@@ -1097,8 +1159,10 @@ function matrixfree_dielectric_sie_operator_3d(mesh::TriMesh, rwg::RWGData,
     N = rwg.nedges
     cache_limit = _validated_resource_limit(
         "max_cache_bytes", max_cache_bytes)
+    # Seven complex vectors and `row_sizes`, which holds three real numbers per
+    # row and is rounded up to two complex vectors here.
     workspace_payload = _checked_array_payload_bytes(
-        ComplexF64, 7, N;
+        ComplexF64, 9, N;
         label="matrix-free dielectric SIE work vectors")
     workspace_bytes = _estimated_surface_payload_bytes_3d(
         workspace_payload, "matrix-free dielectric SIE work vectors")
@@ -1188,6 +1252,7 @@ function matrixfree_dielectric_sie_operator_3d(mesh::TriMesh, rwg::RWGData,
         _ncross_gram_3d(
             mesh, rwg;
             quad_order=quad_order,
+            normals=_dielectric_outward_normals_3d(mesh, rwg),
             max_storage_bytes=max_gram_storage_bytes) :
         zeros(ComplexF64, 0, 0)
     return MatrixFreeDielectricSIE3D(
@@ -1486,8 +1551,8 @@ function LinearAlgebra.mul!(y::AbstractVector{ComplexF64},
         #        - (c_ze_ext K_ext + c_ze_int K_int) M + c_g_e Gram M
         mul!(A.tmp1, A.Ze_ext, A.work_J)
         mul!(A.tmp2, A.Ze_int, A.work_J)
-        mul!(A.tmp3, A.K_ext, A.work_M)
-        mul!(A.tmp4, A.K_int, A.work_M)
+        _magnetic_product_3d!(A.tmp3, A.K_ext, A.work_M, A.row_sizes)
+        _magnetic_product_3d!(A.tmp4, A.K_int, A.work_M, A.row_sizes)
         if A.c_g_e != 0
             mul!(A.tmp5, A.Gram, A.work_M)
         end
@@ -1499,8 +1564,8 @@ function LinearAlgebra.mul!(y::AbstractVector{ComplexF64},
 
         # H-row: (c_zh_ext K_ext + c_zh_int K_int) J + c_g_h Gram J
         #        + c_zh_ext Zh_ext M + c_zh_int Zh_int M
-        mul!(A.tmp1, A.K_ext, A.work_J)
-        mul!(A.tmp2, A.K_int, A.work_J)
+        _magnetic_product_3d!(A.tmp1, A.K_ext, A.work_J, A.row_sizes)
+        _magnetic_product_3d!(A.tmp2, A.K_int, A.work_J, A.row_sizes)
         mul!(A.tmp3, A.Zh_ext, A.work_M)
         mul!(A.tmp4, A.Zh_int, A.work_M)
         if A.c_g_h != 0
@@ -1748,4 +1813,140 @@ function solve_dielectric_sie_3d(mesh::TriMesh, rwg::RWGData, k0::Real,
         max_adjacency_pairs=max_adjacency_pairs,
         max_near_pairs=max_near_pairs,
     )
+end
+
+function _validate_surface_result_3d(mesh::TriMesh, rwg::RWGData,
+                                     result::DielectricSIEResult3D)
+    _validate_mesh_rwg_pair(mesh, rwg)
+    length(result.J) == rwg.nedges == length(result.M) ||
+        throw(DimensionMismatch(
+            "the result holds $(length(result.J)) electric and " *
+            "$(length(result.M)) magnetic coefficients, but the basis has " *
+            "$(rwg.nedges) edges."))
+    return nothing
+end
+
+"""
+    farfield_dielectric_sie_3d(mesh, rwg, result, grid; quad_order=3,
+                               max_output_bytes=Sys.free_memory())
+
+Scattered electric far field of a solved dielectric surface problem in the
+directions of the `SphGrid` `grid`. Returns a `3 x NΩ` matrix of `r E exp(ikr)`,
+the same quantity as [`compute_farfield`](@ref), so [`bistatic_rcs`](@ref),
+[`backscatter_rcs`](@ref) and [`radiated_power`](@ref) apply to it. The exterior
+medium must be lossless. Pass its real wave impedance as `eta0` to
+`radiated_power` when it is not vacuum.
+"""
+function farfield_dielectric_sie_3d(mesh::TriMesh, rwg::RWGData,
+                                    result::DielectricSIEResult3D,
+                                    grid::SphGrid;
+                                    quad_order::Int=3,
+                                    max_output_bytes::Integer=
+                                        _default_max_dense_payload_bytes())
+    _validate_surface_result_3d(mesh, rwg, result)
+    k = _validated_plane_wave_exterior_wavenumber_3d(result.exterior.k)
+    eta = result.exterior.eta
+    directions = _validate_sph_grid(grid)
+    _enforce_payload_limit(
+        _checked_array_payload_bytes(
+            ComplexF64, 3, directions; label="dielectric far field"),
+        max_output_bytes, "dielectric far field", "max_output_bytes")
+    field = Matrix{ComplexF64}(undef, 3, directions)
+    # A block of directions at a time keeps the radiation matrix below 64 MiB.
+    block = max(1, (64 * 1024^2) ÷ (3 * sizeof(ComplexF64) * rwg.nedges))
+    for first_index in 1:block:directions
+        range = first_index:min(first_index + block - 1, directions)
+        part = SphGrid(grid.rhat[:, range], grid.theta[range],
+                       grid.phi[range], grid.w[range])
+        G = radiation_vectors(mesh, rwg, part, k;
+                              quad_order=quad_order, eta0=1.0)
+        electric = compute_farfield(G, result.J, length(range))
+        magnetic = compute_farfield(G, result.M, length(range))
+        for (column, i) in enumerate(range)
+            rhat = Vec3(grid.rhat[1, i], grid.rhat[2, i], grid.rhat[3, i])
+            rhat /= norm(rhat)
+            field[:, i] .= eta .* CVec3(electric[:, column]) .-
+                           cross(rhat, CVec3(magnetic[:, column]))
+        end
+    end
+    all(isfinite, field) ||
+        throw(OverflowError(
+            "dielectric far field is outside the representable ComplexF64 range"))
+    return field
+end
+
+function _surface_current_fields_3d(mesh::TriMesh, rwg::RWGData,
+                                    result::DielectricSIEResult3D,
+                                    medium::DielectricMedium3D,
+                                    observation_points, sign::Float64, kwargs)
+    _validate_surface_result_3d(mesh, rwg, result)
+    single = observation_points isa Vec3
+    points = single ? [observation_points] : observation_points
+    unit_field(I) = compute_nearfield(
+        mesh, rwg, I, points, medium.k; eta0=1.0, kwargs...)
+    curl_field(I) = compute_nearfield_h(
+        mesh, rwg, I, points, medium.k; kwargs...)
+    E = sign .* (medium.eta .* unit_field(result.J) .- curl_field(result.M))
+    H = sign .* (curl_field(result.J) .+ unit_field(result.M) ./ medium.eta)
+    all(isfinite, E) && all(isfinite, H) ||
+        throw(OverflowError(
+            "dielectric surface fields are outside the representable " *
+            "ComplexF64 range"))
+    return single ? (CVec3(E[:, 1]), CVec3(H[:, 1])) : (E, H)
+end
+
+"""
+    scattered_fields_dielectric_sie_3d(mesh, rwg, result, observation_points; kwargs...)
+
+Scattered electric and magnetic fields of a solved dielectric surface problem
+at points outside the body. Returns `(E, H)`. Both are `CVec3` for one `Vec3`
+and `3 x Nobs` matrices for a vector of points or a `3 x Nobs` matrix. Add the
+incident field to get the total field. The keywords `quad_order`,
+`check_surface`, `surface_tol`, `max_work_bytes`, `max_interaction_terms` and
+`max_exact_work` have the meaning described in [`compute_nearfield`](@ref).
+
+At a point inside the body the returned fields equal minus the incident field,
+by the extinction theorem. This is a useful accuracy check. Use
+[`interior_fields_dielectric_sie_3d`](@ref) for the fields inside.
+"""
+scattered_fields_dielectric_sie_3d(mesh::TriMesh, rwg::RWGData,
+                                   result::DielectricSIEResult3D,
+                                   observation_points; kwargs...) =
+    _surface_current_fields_3d(mesh, rwg, result, result.exterior,
+                               observation_points, 1.0, kwargs)
+
+"""
+    interior_fields_dielectric_sie_3d(mesh, rwg, result, observation_points; kwargs...)
+
+Total electric and magnetic fields at points inside the body of a solved
+dielectric surface problem. Return values and keywords are those of
+[`scattered_fields_dielectric_sie_3d`](@ref). Points outside the body give a
+field close to zero.
+"""
+interior_fields_dielectric_sie_3d(mesh::TriMesh, rwg::RWGData,
+                                  result::DielectricSIEResult3D,
+                                  observation_points; kwargs...) =
+    _surface_current_fields_3d(mesh, rwg, result, result.interior,
+                               observation_points, -1.0, kwargs)
+
+"""
+    absorbed_power_dielectric_sie_3d(mesh, rwg, result; quad_order=3)
+
+Time-average power that enters the body of a solved dielectric surface problem,
+`P = 1/2 Re ∮ (n̂ × M)·J* dS`. It is zero for a lossless body up to the
+discretization error, which can be larger than the loss of a weakly absorbing
+body.
+"""
+function absorbed_power_dielectric_sie_3d(mesh::TriMesh, rwg::RWGData,
+                                          result::DielectricSIEResult3D;
+                                          quad_order::Int=3)
+    _validate_surface_result_3d(mesh, rwg, result)
+    gram = _ncross_gram_3d(
+        mesh, rwg;
+        quad_order=quad_order,
+        normals=_dielectric_outward_normals_3d(mesh, rwg))
+    power = real(dot(result.J, gram * result.M)) / 2
+    isfinite(power) ||
+        throw(OverflowError("absorbed power is outside the Float64 range"))
+    return power
 end

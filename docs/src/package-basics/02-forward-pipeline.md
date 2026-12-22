@@ -125,15 +125,13 @@ function assemble_Z_efie(mesh::TriMesh, rwg::RWGData, k::Float64;
 ```
 
 **Key features:**
-- **Singularity extraction**: Separate treatment of $1/R$ singularity using analytical integration
-- **Adaptive quadrature**: Gauss-Legendre quadrature for well-separated elements
-- **Vectorization**: Block assembly for performance
-- **Full assembly**: The code loops over all (m,n) pairs for generality
+- **Singularity extraction**: the static kernel $1/R$ is integrated over the source triangle in closed form
+- **Threads**: the rows of the matrix are shared among the Julia threads
+- **Symmetry**: for real basis functions only half of the matrix is computed
 
 **Quadrature strategy:**
-- **Self-term** ($m=n$): Semi-analytical integration with singularity extraction
-- **Near-term** ($R < \lambda/10$): Higher-order adaptive quadrature
-- **Far-term**: Standard Gauss-Legendre with reduced order
+- **Close triangles** (the same triangle, touching triangles, or overlapping bounding spheres): closed-form static source integral, product quadrature for the smooth rest, as described in [Singular Integration](../fundamentals/04-singular-integration.md)
+- **All other pairs**: product quadrature with the rule chosen by `quad_order`
 
 ### 2.4 Impedance Loading (`src/assembly/Impedance.jl`)
 
@@ -504,7 +502,7 @@ Combine with other techniques:
   - `select_preconditioner`, `prepare_conditioned_system`
 
 - **Field postprocessing**: `src/postprocessing/NearField.jl`, `src/postprocessing/FarField.jl`
-  - `compute_nearfield`, `compute_total_field`, `compute_farfield`
+  - `compute_nearfield`, `compute_nearfield_h`, `compute_total_field`, `compute_farfield`
 
 - **Diagnostics**: `src/postprocessing/Diagnostics.jl`
   - `condition_diagnostics`, `energy_ratio`, residual checks

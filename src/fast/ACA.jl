@@ -841,8 +841,7 @@ function _fill_dense_block_batched!(
     end
 
     for tm in row_tris, tn in col_tris
-        (tm == tn || _is_adjacent(cache, tm, tn) ||
-         _near_disjoint_panels(cache, tm, tn)) && continue
+        _near_panels(cache, tm, tn) && continue
         length(green_cache) >= max_cached_greens && break
         _get_greens(tm, tn)
     end

@@ -1218,11 +1218,11 @@ function _floquet_current_fourier_coefficients(mesh::TriMesh, rwg::RWGData,
             end
         end
 
-        coefficient_requires_exact = false
+        bounds_overflow = !all(isfinite, integral_real_bounds) ||
+                          !all(isfinite, integral_imag_bounds)
+        coefficient_requires_exact = bounds_overflow
         @inbounds for component in 1:3
             coefficient_requires_exact |=
-                !isfinite(integral_real_bounds[component]) ||
-                !isfinite(integral_imag_bounds[component]) ||
                 _matrixfree_complex_reduction_requires_exact(
                     integral[component],
                     integral_real_bounds[component],
@@ -1232,12 +1232,15 @@ function _floquet_current_fourier_coefficients(mesh::TriMesh, rwg::RWGData,
         if coefficient_requires_exact
             exact_terms = _periodic_fourier_term_count(
                 Nt, N, Nq, propagating_count; exact=true)
-            _enforce_periodic_fourier_term_limit(
+            bounds_overflow && _enforce_periodic_fourier_term_limit(
                 exact_terms, max_exact_fourier_terms,
                 "max_exact_fourier_terms")
-            return modes, _floquet_current_fourier_coefficients_exact(
-                rwg, I_coeffs, modes, A_cell, quad_pts,
-                areas, tri_to_basis, wq)
+            # A component that vanishes by symmetry cancels to rounding level.
+            # Beyond the limit its double-precision value stays.
+            exact_terms <= max_exact_fourier_terms &&
+                return modes, _floquet_current_fourier_coefficients_exact(
+                    rwg, I_coeffs, modes, A_cell, quad_pts,
+                    areas, tri_to_basis, wq)
         end
 
         J_tildes[mi] = integral / A_cell
@@ -1354,7 +1357,8 @@ Sanity check: for a PEC plate at normal incidence, R₀₀ = -1.
 
 `max_work_bytes` bounds retained raw array payload. `max_fourier_terms` bounds
 ordinary current-integration work, and `max_exact_fourier_terms` separately
-bounds an exceptional exact retry.
+bounds an exact retry. Beyond this limit, a component that cancels to rounding
+level keeps its double-precision value and extreme scaling raises an error.
 
 Returns (modes, R_coeffs) where R_coeffs[i] is the complex reflection
 coefficient for modes[i].
@@ -1427,7 +1431,8 @@ normalized by the incident field amplitude.
 
 `max_work_bytes` bounds retained raw array payload. `max_fourier_terms` bounds
 ordinary current-integration work, and `max_exact_fourier_terms` separately
-bounds an exceptional exact retry.
+bounds an exact retry. Beyond this limit, a component that cancels to rounding
+level keeps its double-precision value and extreme scaling raises an error.
 """
 function reflection_coefficient_vectors(mesh::TriMesh, rwg::RWGData,
                                         I_coeffs::Vector{<:Number},

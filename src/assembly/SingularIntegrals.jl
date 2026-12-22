@@ -372,17 +372,14 @@ end
                            [wq_hi, quad_pts_tm_hi])
 
 Compute the EFIE self-cell integral for basis functions m, n on the same
-triangle tm using singularity extraction.
+triangle tm.
 
 Returns `(vec_part - scl_part)` before multiplication by `-iωμ₀`.
 
-The integral splits as:
-  I = I_smooth  (product quadrature with G_smooth)
-    + I_singular (outer quadrature, analytical inner ∫ 1/R dS')
-
-When high-order quadrature data (wq_hi, quad_pts_tm_hi) is provided, the
-self-cell uses it for both smooth and singular parts.  This matches the
-adjacent-cell treatment and improves impedance matrix accuracy.
+The static kernel `1/(4πR)` is integrated over the source in closed form, for
+the constant and the affine part of the RWG function. The smooth rest of the
+Green function uses the product rule. If `wq_hi` and `quad_pts_tm_hi` are given,
+both parts use this higher rule. This is the rule of `assemble_Z_efie`.
 """
 function self_cell_contribution(
     mesh::TriMesh, rwg::RWGData,
@@ -392,98 +389,12 @@ function self_cell_contribution(
     rwg_vals_n::Vector{<:SVector{3,<:Number}},
     div_m::Number, div_n::Number,
     Am::Float64, wq, k,
-    wq_hi, quad_pts_tm_hi::Vector{Vec3})
+    wq_hi=wq, quad_pts_tm_hi::Vector{Vec3}=quad_pts_tm)
 
-    _validate_mesh_rwg_pair(mesh, rwg)
-    Nq = length(wq)
-    Nq_hi = length(wq_hi)
-    CT = complex(typeof(real(k)))
-
-    V1 = _mesh_vertex(mesh, mesh.tri[1, tm])
-    V2 = _mesh_vertex(mesh, mesh.tri[2, tm])
-    V3 = _mesh_vertex(mesh, mesh.tri[3, tm])
-
-    # ── Smooth part: high-order product quadrature with G_smooth ──
-    # Self-cell G_smooth has a cusp at R=0; use high-order rule for accuracy
-    val_smooth = zero(CT)
-    for qm in 1:Nq_hi
-        rm = quad_pts_tm_hi[qm]
-        fm = eval_rwg(rwg, m_test, rm, tm)
-        for qn in 1:Nq_hi
-            rn = quad_pts_tm_hi[qn]
-            fn = eval_rwg(rwg, n_src, rn, tm)
-
-            Gs = _greens_smooth_unchecked(rm, rn, k)
-            vec_part = dot(fm, fn) * Gs
-            scl_part = conj(div_m) * div_n * Gs / (k^2)
-            weight = wq_hi[qm] * wq_hi[qn] * (2 * Am) * (2 * Am)
-            val_smooth += (vec_part - scl_part) * weight
-        end
-    end
-
-    # ── Singular part: semi-analytical with high-order outer quadrature ──
-    # For each outer quad point r_qm, compute:
-    #   S = ∫_T 1/|r_qm - r'| dS'  (analytical)
-    #
-    # Vector part: ∫_T f_m·f_n/(4πR) dS'
-    #   = f_m·f_n(r_qm) × S/(4π)
-    #     + ∫_T f_m·[f_n(r') - f_n(r_qm)]/(4πR) dS'  (regular, high-order quad)
-    #
-    # Scalar part: div_m × div_n × S / (4πk²)
-    inv4pi = 1.0 / (4π)
-
-    val_singular = zero(CT)
-    for qm in 1:Nq_hi
-        rm = quad_pts_tm_hi[qm]
-        fm = eval_rwg(rwg, m_test, rm, tm)
-
-        S = analytical_integral_1overR(rm, V1, V2, V3)
-        inner_scalar = inv4pi * S
-
-        # Scalar potential singular part
-        scl_sing = conj(div_m) * div_n * inner_scalar / (k^2)
-
-        # Vector potential singular part: leading term
-        fn_at_rm = eval_rwg(rwg, n_src, rm, tm)
-        vec_lead = dot(fm, fn_at_rm) * inner_scalar
-
-        # Vector potential singular part: remainder (bounded integrand)
-        vec_rem = zero(CT)
-        for qn in 1:Nq_hi
-            rn = quad_pts_tm_hi[qn]
-            fn = eval_rwg(rwg, n_src, rn, tm)
-
-            R_vec = rm - rn
-            R = hypot(hypot(R_vec[1], R_vec[2]), R_vec[3])
-            if iszero(R)
-                continue  # [f_n(rn) - f_n(rm)] = 0 when rn = rm
-            end
-
-            delta_fn = fn - fn_at_rm
-            vec_rem += dot(fm, delta_fn) * (inv4pi / R) * wq_hi[qn] * (2 * Am)
-        end
-
-        outer_weight = wq_hi[qm] * (2 * Am)
-        val_singular += ((vec_lead + vec_rem) - scl_sing) * outer_weight
-    end
-
-    return val_smooth + val_singular
-end
-
-# Backward-compatible method without high-order data (uses wq for both)
-function self_cell_contribution(
-    mesh::TriMesh, rwg::RWGData,
-    m_test::Int, n_src::Int, tm::Int,
-    quad_pts_tm::Vector{Vec3},
-    rwg_vals_m::Vector{<:SVector{3,<:Number}},
-    rwg_vals_n::Vector{<:SVector{3,<:Number}},
-    div_m::Number, div_n::Number,
-    Am::Float64, wq, k)
-
-    return self_cell_contribution(mesh, rwg, m_test, n_src, tm,
-        quad_pts_tm, rwg_vals_m, rwg_vals_n,
-        div_m, div_n, Am, wq, k,
-        wq, quad_pts_tm)
+    return adjacent_cell_contribution(
+        mesh, rwg, m_test, n_src, tm, tm, quad_pts_tm, quad_pts_tm,
+        rwg_vals_m, rwg_vals_n, div_m, div_n, Am, Am, wq, k,
+        wq_hi, quad_pts_tm_hi, quad_pts_tm_hi)
 end
 
 # After projection onto either panel, the two wedges at a common
@@ -528,36 +439,6 @@ end
     return false
 end
 
-# An edge or vertex in common does not prevent two panels from
-# folding into near coincidence. Extend the affine source to r, then
-# integrate f(r)/R analytically. The remaining numerator is exactly
-# (div_n/2) * (r′ - r), so its quotient by R stays bounded. The high
-# rule for both terms matches the self-cell limit.
-function _folded_cell(mesh, tn, test, src, fm, fn, div_m, div_n,
-                      Am, An, w, k, inv_k2)
-    b = ntuple(i -> _mesh_vertex(mesh, mesh.tri[i, tn]), 3)
-    divprod = conj(div_m) * div_n * inv_k2
-    result = zero(complex(k))
-    for i in eachindex(w)
-        r = test[i]
-        S = _analytical_integral_1overR_unchecked(r, b...)
-        f0 = fn[1] + (div_n / 2) * (r - src[1])
-        inner = (dot(fm[i], f0) - divprod) * (S / (4π))
-        for j in eachindex(w)
-            g = _greens_smooth_unchecked(r, src[j], k)
-            val = (dot(fm[i], fn[j]) - divprod) * g
-            delta = src[j] - r
-            R = norm(delta)
-            if !iszero(R)
-                val += dot(fm[i], (div_n / 2) * (delta / R)) / (4π)
-            end
-            inner += val * (2 * An * w[j])
-        end
-        result += inner * (w[i] * (2 * Am))
-    end
-    return result
-end
-
 """
     adjacent_cell_contribution(mesh, rwg, m_test, n_src, tm, tn,
                                 quad_pts_tm, quad_pts_tn,
@@ -566,18 +447,13 @@ end
                                 wq, k,
                                 wq_hi, quad_pts_tm_hi, quad_pts_tn_hi)
 
-Compute the EFIE integral for adjacent triangle pairs (sharing an edge)
-using singularity subtraction.
+Compute the EFIE integral for two triangles that touch or lie close together.
 
-When the panels fold over each other, subtract the affine source value
-at the observation point and integrate the bounded difference with the
-high rule, as in a self cell.
-
-For coplanar triangles, splits G = G_smooth + 1/(4πR):
-- Smooth part: standard Nq×Nq product quadrature with G_smooth (bounded)
-- Singular 1/(4πR) part (uses high-order quadrature on BOTH triangles for symmetry):
-  * Scalar potential: high-order outer quad × analytical inner `∫ 1/R dS'`
-  * Vector potential: high-order outer quad × high-order inner quad with `f_n/R`
+The static kernel `1/(4πR)` is integrated over the source `tn` in closed form,
+for the constant and the affine part of the RWG function. The outer rule covers
+`tm`, cut along the projected edges of `tn`. The smooth rest of the Green
+function uses the product rule. Both parts use the high rule. This is the rule
+of `assemble_Z_efie`.
 
 Returns `(vec_part - scl_part)` before multiplication by `-iωμ₀`.
 """
@@ -594,77 +470,13 @@ function adjacent_cell_contribution(
     wq_hi, quad_pts_tm_hi::Vector{Vec3}, quad_pts_tn_hi::Vector{Vec3})
 
     _validate_mesh_rwg_pair(mesh, rwg)
-    if _folded_panels(mesh, tm, tn)
-        fm = [eval_rwg(rwg, m_test, r, tm) for r in quad_pts_tm_hi]
-        fn = [eval_rwg(rwg, n_src, r, tn) for r in quad_pts_tn_hi]
-        return _folded_cell(mesh, tn, quad_pts_tm_hi, quad_pts_tn_hi,
-                            fm, fn, div_m, div_n, Am, An, wq_hi, k, inv(k^2))
-    end
-    Nq = length(wq)
-    Nq_hi = length(wq_hi)
-    CT = complex(typeof(real(k)))
-
-    V1n = _mesh_vertex(mesh, mesh.tri[1, tn])
-    V2n = _mesh_vertex(mesh, mesh.tri[2, tn])
-    V3n = _mesh_vertex(mesh, mesh.tri[3, tn])
-
-    inv4pi = 1.0 / (4π)
-
-    # ── Smooth part: standard product quadrature with G_smooth ──
-    val_smooth = zero(CT)
-    for qm in 1:Nq
-        rm = quad_pts_tm[qm]
-        fm = rwg_vals_m[qm]
-        for qn in 1:Nq
-            rn = quad_pts_tn[qn]
-            fn = rwg_vals_n[qn]
-
-            Gs = _greens_smooth_unchecked(rm, rn, k)
-            vec_part = dot(fm, fn) * Gs
-            scl_part = conj(div_m) * div_n * Gs / (k^2)
-            weight = wq[qm] * wq[qn] * (2 * Am) * (2 * An)
-            val_smooth += (vec_part - scl_part) * weight
-        end
-    end
-
-    # ── Singular 1/(4πR) part: semi-analytical ──
-    # Both outer and inner use high-order quadrature to preserve Z symmetry.
-    # Scalar potential: analytical inner ∫1/R, high-order outer.
-    # Vector potential: high-order outer × high-order inner with f_n/R.
-    val_singular = zero(CT)
-    for qm in 1:Nq_hi
-        rm = quad_pts_tm_hi[qm]
-        fm = eval_rwg(rwg, m_test, rm, tm)
-
-        # Analytical inner integral: S = ∫_{T_n} 1/|rm - r'| dS'
-        S = analytical_integral_1overR(rm, V1n, V2n, V3n)
-        inner_scalar = inv4pi * S
-
-        # Scalar potential singular part (exact via analytical integral)
-        scl_sing = conj(div_m) * div_n * inner_scalar / (k^2)
-
-        # Vector potential singular part: ∫_{T_n} f_n(r') / (4πR) dS'
-        # Use high-order quadrature — the integrand is near-singular but bounded
-        # (observation point rm is on the adjacent triangle, not on T_n itself)
-        vec_sing = zero(CT)
-        for qn in 1:Nq_hi
-            rn = quad_pts_tn_hi[qn]
-            fn_hi = eval_rwg(rwg, n_src, rn, tn)
-
-            R_vec = rm - rn
-            R = hypot(hypot(R_vec[1], R_vec[2]), R_vec[3])
-            if iszero(R)
-                continue
-            end
-
-            vec_sing += dot(fm, fn_hi) * (inv4pi / R) * wq_hi[qn] * (2 * An)
-        end
-
-        outer_weight = wq_hi[qm] * (2 * Am)
-        val_singular += (vec_sing - scl_sing) * outer_weight
-    end
-
-    return val_smooth + val_singular
+    a = ntuple(i -> _mesh_vertex(mesh, mesh.tri[i, tm]), 3)
+    b = ntuple(i -> _mesh_vertex(mesh, mesh.tri[i, tn]), 3)
+    fm = [eval_rwg(rwg, m_test, r, tm) for r in quad_pts_tm_hi]
+    fn = [eval_rwg(rwg, n_src, r, tn) for r in quad_pts_tn_hi]
+    return _close_cell(a, b, triangle_normal(mesh, tn),
+                       quad_pts_tm_hi, quad_pts_tn_hi, fm, fn,
+                       div_m, div_n, Am, An, wq_hi, k, inv(k^2))
 end
 
 # An enclosing sphere per panel gives a conservative, rotation-invariant
@@ -674,9 +486,11 @@ end
                norm(vertices[3] - center))
 end
 
+# Many meshes contain pairs whose spheres touch exactly. The margin puts them on
+# the same side of the test whatever the rounding errors are.
 @inline function _panel_bounds_overlap(c1, r1, c2, r2)
     d = c1 - c2
-    return dot(d, d) <= (r1 + r2)^2
+    return dot(d, d) <= (1 + 1e-9) * (r1 + r2)^2
 end
 
 # Integrate a convex polygon as a fan about its vertex mean.
@@ -750,4 +564,52 @@ function _sum_close_panels(f::F, total, a, b, normal) where {F}
         count = ni
     end
     return _sum_close_polygon(f, total, polygon, count)
+end
+
+# Outer rules of `_close_cell`: nodes and weights with 7, 28 and 112 points.
+const _CLOSE_CELL_RULES = map(tri_quad_rule, (7, 28, 112))
+
+# ∫∫ [conj(f_m)·f_n - conj(∇·f_m) (∇·f_n)/k²] G for two flat triangles that
+# coincide, touch or lie close together. `a` and `b` are their vertices, `test`
+# and `src` quadrature points with the weights `w`, and `fm` and `fn` the values
+# of the basis functions there.
+#
+# RWG functions are affine, so the static source integral is exact with the
+# scalar integral and the first moment of 1/R. The outer rule covers the test
+# triangle cut along the projected source edges, where the potential bends when
+# the triangles almost coincide. The smooth rest of G keeps the product rule.
+# `shift` moves the source triangle, for its image in a periodic cell.
+function _close_cell(a, b, normal, test, src, fm, fn, div_m, div_n,
+                     area_m, area_n, w, k, inv_k2, shift::Vec3=zero(Vec3))
+    divprod = conj(div_m) * div_n * inv_k2
+    init = zero(complex(float(divprod)))
+    smooth = init
+    @inbounds for i in eachindex(w)
+        r = test[i] - shift
+        inner = init
+        for j in eachindex(w)
+            inner += (dot(fm[i], fn[j]) - divprod) * w[j] *
+                     _greens_smooth_unchecked(r, src[j], k)
+        end
+        smooth += inner * w[i]
+    end
+
+    nodes, weights = _CLOSE_CELL_RULES[
+        length(w) <= 7 ? 1 : length(w) <= 28 ? 2 : 3]
+    base = test[1] - shift
+    static = _sum_close_panels(init, a, b, normal) do p, q, center, jac
+        panel = init
+        @inbounds for i in eachindex(weights)
+            u, v = nodes[i]
+            r = p + u * (q - p) + v * (center - p)
+            f = fm[1] + (div_m / 2) * (r - base)
+            S, moment, height = _analytical_integral_1overR_unchecked(
+                zero(Vec3), b[1] - r, b[2] - r, b[3] - r, Val(true))
+            projected = fn[1] + (div_n / 2) * ((r - src[1]) - height)
+            source = S * projected + (div_n / 2) * moment
+            panel += (dot(f, source) - divprod * S) * weights[i]
+        end
+        return panel * jac
+    end
+    return static / (4π) + smooth * (4 * area_m * area_n)
 end

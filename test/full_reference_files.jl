@@ -306,4 +306,9 @@ const FULL_REFERENCE_AFTER_CORE = [
     "test_planar_dxf_units.jl",
     "test_mesh_reader_storage.jl",
     "test_gap_sources.jl",
+    "test_surface_fields.jl",
+    "test_dielectric_kernel.jl",
+    "test_periodic_close_images.jl",
+    "test_edge_diffraction.jl",
+    "test_loop_currents.jl",
 ]

@@ -103,7 +103,7 @@ where:
 - `Z_free`: free-space EFIE from `assemble_Z_efie`.
 - `Z_corr`: periodic image correction using `greens_periodic_correction`.
 
-`Z_corr` uses standard product quadrature for all triangle pairs because `DeltaG` is smooth (no `1/R` singularity).
+`DeltaG` has no singularity inside the cell, so `Z_corr` uses product quadrature for almost all triangle pairs. Metal that reaches the cell edge touches its own periodic images there. For those pairs the image term is integrated with the same rules as neighboring triangles in one mesh. Moving a pattern across the cell edge therefore leaves the result unchanged.
 
 **Parameters:**
 
@@ -193,7 +193,7 @@ Compute complex reflection coefficients for propagating Floquet modes by integra
 | `eta0` | `Float64` | `376.730313668` | Free-space impedance. |
 | `max_work_bytes` | `Integer` | `536_870_912` | Maximum raw payload for modes, outputs, and retained Fourier-integration workspaces. |
 | `max_fourier_terms` | `Integer` | `200_000_000` | Maximum ordinary current-integration terms, including current samples and all propagating modes. |
-| `max_exact_fourier_terms` | `Integer` | `2_000_000` | Maximum terms in an exceptional exact current-integration retry. |
+| `max_exact_fourier_terms` | `Integer` | `2_000_000` | Maximum terms of an exact current-integration retry. Beyond it, components that cancel to rounding level keep their double-precision value. |
 
 **Returns:** `(modes, R_coeffs)`:
 - `modes::Vector{FloquetMode}`
@@ -227,7 +227,7 @@ direction.
 | `eta0` | `Float64` | `376.730313668` | Free-space impedance. |
 | `max_work_bytes` | `Integer` | `536_870_912` | Maximum raw payload for modes, outputs, and retained Fourier-integration workspaces. |
 | `max_fourier_terms` | `Integer` | `200_000_000` | Maximum ordinary current-integration terms, including current samples and all propagating modes. |
-| `max_exact_fourier_terms` | `Integer` | `2_000_000` | Maximum terms in an exceptional exact current-integration retry. |
+| `max_exact_fourier_terms` | `Integer` | `2_000_000` | Maximum terms of an exact current-integration retry. Beyond it, components that cancel to rounding level keep their double-precision value. |
 
 **Returns:** `(modes, R_vecs)`:
 - `modes::Vector{FloquetMode}`

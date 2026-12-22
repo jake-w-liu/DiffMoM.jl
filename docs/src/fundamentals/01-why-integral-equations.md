@@ -64,13 +64,15 @@ The scattered field is radiated by equivalent surface currents $\mathbf{J}_s$ an
 
 ### 1.3 Impedance Boundary Condition (Generalization)
 
-For surfaces with finite impedance $Z_s$, the boundary condition is:
+For a thin sheet with finite impedance $Z_s$, the boundary condition is:
 
 ```math
-\hat{\mathbf{n}} \times \mathbf{E}^{\text{tot}}(\mathbf{r}) = Z_s \mathbf{J}_s(\mathbf{r}), \quad \mathbf{r} \in \Gamma
+\hat{\mathbf{n}} \times \mathbf{E}^{\text{tot}}(\mathbf{r}) = Z_s\, \hat{\mathbf{n}} \times \mathbf{J}_s(\mathbf{r}), \quad \mathbf{r} \in \Gamma
 ```
 
-where $\mathbf{J}_s$ is the surface current density. This reduces to the PEC case when $Z_s = 0$.
+where $\mathbf{J}_s$ is the total surface current density on both sides of the sheet. The tangential electric field is the same on both sides, so no magnetic current is needed. This reduces to the PEC case when $Z_s = 0$.
+
+The condition describes a sheet that transmits part of the wave. An opaque body with a surface impedance, such as a coated or lossy metal body, also needs magnetic surface currents and is not covered by this condition.
 
 ---
 
@@ -393,7 +395,7 @@ While dense MoM limits problem size, it provides a gold standard for verifying a
 1. **Derivation practice:** Starting from Maxwell's equations in differential form, derive the vector potential expression for the scattered electric field:
    $\mathbf{E}^{\text{sca}} = -i\omega\mathbf{A} - \nabla\phi$.
 
-2. **Boundary condition analysis:** Explain why the impedance boundary condition $\hat{\mathbf{n}} \times \mathbf{E}^{\text{tot}} = Z_s \mathbf{J}_s$ reduces to the PEC condition when $Z_s = 0$, and to the PMC (perfect magnetic conductor) condition when $Z_s \to \infty$.
+2. **Boundary condition analysis:** Explain why the sheet impedance condition $\hat{\mathbf{n}} \times \mathbf{E}^{\text{tot}} = Z_s\, \hat{\mathbf{n}} \times \mathbf{J}_s$ reduces to the PEC condition when $Z_s = 0$. What remains of the sheet when $Z_s \to \infty$? Why is this limit free space and not a perfect magnetic conductor?
 
 3. **Green's function properties:** Prove that the free-space Green's function $G(\mathbf{r},\mathbf{r}') = e^{-ikR}/(4\pi R)$ satisfies:
    - The Helmholtz equation: $(\nabla^2 + k^2)G = -\delta(\mathbf{r}-\mathbf{r}')$

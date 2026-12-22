@@ -1,7 +1,7 @@
 name = "DiffMoM"
 uuid = "bff380b4-c285-4328-812e-213c0f6e21bc"
 license = "MIT"
-version = "0.3.0"
+version = "0.3.1"
 authors = ["Jake W. Liu <jwliu@ntut.edu.tw>"]
 
 [deps]

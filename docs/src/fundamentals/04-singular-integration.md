@@ -14,7 +14,7 @@ After this chapter, you should be able to:
 
 1. Explain why EFIE self terms and adjacent-cell terms need special treatment.
 2. Derive the `G = G_smooth + 1/(4πR)` split used in code.
-3. Describe how `analytical_integral_1overR` is used inside `self_cell_contribution` and `adjacent_cell_contribution`.
+3. Describe how the scalar integral and the first moment of `1/R` give the static part of a close pair.
 4. Identify the quadrature branches of `assemble_Z_efie`.
 5. Identify which interaction classes use the generic quadrature path.
 
@@ -98,128 +98,100 @@ when the signed height or the edge distance is zero.
 
 ---
 
-## 4. Self-Cell Contribution Algorithm
+## 4. The Rule for Close Triangles
 
-`self_cell_contribution(...)` returns the self-triangle integral contribution for `(vec_part - scl_part)` before multiplying by `-iωμ0`.
+`assemble_Z_efie` treats two triangles as close if they coincide, touch, or
+have overlapping bounding spheres. The sphere of a triangle extends from its
+centroid to its farthest vertex. The test is conservative, so some separated
+triangles also receive the more expensive treatment. All other pairs use product
+quadrature with the full Green function.
 
-It is decomposed into:
+For a close pair the two parts of the Green function are integrated separately.
 
-```math
-I_{\text{self}} = I_{\text{smooth}} + I_{\text{singular}}.
-```
+### 4.1 Smooth Part
 
-### 4.1 Smooth Product-Quadrature Part
-
-For the same triangle, it still performs product quadrature with `greens_smooth`:
+The smooth part uses the product rule with `max(7, quad_order)` points on both
+triangles:
 
 ```math
 I_{\text{smooth}}
 =\sum_{q_m,q_n}
-\left[f_m\cdot f_n\,G_{\text{smooth}} - \frac{(\nabla\cdot f_m)(\nabla\cdot f_n)}{k^2}G_{\text{smooth}}\right]
- w_{q_m}w_{q_n}(2A)^2.
+\left[f_m\cdot f_n - \frac{(\nabla\cdot f_m)(\nabla\cdot f_n)}{k^2}\right]
+G_{\text{smooth}}\,
+ w_{q_m}w_{q_n}(2A_m)(2A_n).
 ```
 
-### 4.2 Singular Part
+### 4.2 Static Part
 
-For each outer quadrature point `r_m`:
-
-1. compute `S = analytical_integral_1overR(r_m, V1, V2, V3)`,
-2. set `inner_scalar = S/(4π)`,
-3. scalar singular term:
+An RWG function is affine on a triangle. With the projection $\boldsymbol\xi$ of
+the observation point $\mathbf r$ onto the source plane it reads
 
 ```math
-\text{scl}_{\text{sing}} = \frac{(\nabla\cdot f_m)(\nabla\cdot f_n)}{k^2}\,\frac{S}{4\pi},
+\mathbf f_n(\mathbf r') = \mathbf f_n(\boldsymbol\xi) +
+\frac{\nabla_s\cdot\mathbf f_n}{2}(\mathbf r'-\boldsymbol\xi).
 ```
 
-4. vector singular leading term:
+The source integral therefore needs only two closed forms. One is the scalar
+integral $S=\int_T dS'/R$ of Section 3. The other is the first moment, which
+follows from the divergence theorem in the source plane:
 
 ```math
-\text{vec}_{\text{lead}} = (f_m(r_m)\cdot f_n(r_m))\,\frac{S}{4\pi},
+\mathbf M = \int_T \frac{\mathbf r'-\boldsymbol\xi}{R}\,dS'
+=\oint_{\partial T} R\,\hat{\mathbf n}_{\rm edge}\,dl.
 ```
 
-5. vector remainder (bounded integrand):
+The edge normal points outward in the source plane. The inner integral is then
 
 ```math
-\text{vec}_{\text{rem}}
-= \int_T f_m(r_m)\cdot\frac{f_n(r')-f_n(r_m)}{4\pi|r_m-r'|}\, dS'.
+\frac{1}{4\pi}\left[
+\mathbf f_m(\mathbf r)\cdot\left(\mathbf f_n(\boldsymbol\xi)\,S +
+\frac{\nabla_s\cdot\mathbf f_n}{2}\,\mathbf M\right)
+- \frac{(\nabla\cdot f_m)(\nabla\cdot f_n)}{k^2}\,S\right].
 ```
 
-The remainder is computed by quadrature and skips the `R=0` sample explicitly.
+No sample of `1/R` remains. This matters most for triangles that share an edge.
+There the distance falls to zero along the whole edge, and a product rule with
+seven points per triangle misses several percent of the vector potential.
+
+### 4.3 Outer Rule
+
+If the test triangle lies close to the source plane, the potential bends sharply
+where it crosses an edge of the source triangle. The source edge lines, extended
+along the source normal, cut the test triangle into polygons. Each polygon is
+covered with a fan of triangles about its vertex mean, and each of these gets a
+rule with 7 points, or 28 and 112 points for a higher `quad_order`.
+
+### 4.4 One Order for Each Pair
+
+The rule treats the two triangles differently, so exchanging them changes the
+result by the quadrature error. This error must not depend on the basis
+functions. A current that flows in a closed loop carries no charge on any
+triangle, and its charge terms have to cancel. They do so only if each pair of
+triangles has one value for all basis functions. Any remainder is divided by
+`k²` and dominates at low frequency.
+
+`_efie_entry` therefore always integrates numerically over the triangle with the
+smaller number. Bloch functions carry phases and cannot trade places. For them
+the test triangle always takes the numerical rule, which gives the same
+cancellation.
 
 ---
 
-## 5. Adjacent-Cell Contribution Algorithm
+## 5. Direct Calls
 
-`adjacent_cell_contribution(...)` handles edge-sharing triangle pairs where `1/R` is near-singular (bounded but poorly approximated by low-order quadrature). It uses the same `G = G_smooth + 1/(4πR)` kernel split as `self_cell_contribution`.
-
-### 5.1 Smooth Part on Ordinary Neighbors
-
-Standard `Nq × Nq` product quadrature with `greens_smooth` — identical in form to the self-cell smooth part, but evaluated over two distinct triangles `tm` and `tn`.
-
-### 5.2 Singular `1/(4πR)` Part on Ordinary Neighbors
-
-For each outer quadrature point `r_m` on `tm`:
-
-1. **Scalar potential** (exact): `S = analytical_integral_1overR(r_m, V1_n, V2_n, V3_n)` — the same analytical formula used for self-cells. The full Graglia (1993) formula with off-plane `arctan` correction is used, so this is exact for both coplanar and non-coplanar adjacent triangles.
-
-2. **Vector potential** (high-order quadrature): the inner integral `∫ f_n(r') / (4π|r_m - r'|) dS'` is evaluated with order-7 quadrature on `tn`. Unlike the self-cell case, `r_m` lies on the adjacent triangle (not on `tn`), so `1/R > 0` everywhere and the integrand is bounded. High-order quadrature is needed because `1/R` is large near the shared edge.
-
-### 5.3 Folded panels
-
-A common edge or vertex does not guarantee that interior quadrature
-points remain well separated. If either projected pair of wedges about
-a shared vertex overlaps in its interior, apply singularity subtraction
-to both potentials. Extend the affine source onto the observation point
-and use
-
-```math
-\mathbf f_n(\mathbf r') = \mathbf f_n(\mathbf r) +
-\frac{\nabla_s\cdot\mathbf f_n}{2}(\mathbf r'-\mathbf r).
-```
-
-The first term multiplies the analytical scalar integral. The quotient
-$(\mathbf r'-\mathbf r)/R$ in the second term has unit norm. Both the
-bounded remainder and the smooth part use the same high rule as a self cell.
-
-### 5.4 Adjacent-Cell Detection
-
-`EFIEApplyCache` builds edge-to-triangle records at construction time and stores
-the deduplicated symmetric adjacency in compact-row form: one `offsets` vector
-and one contiguous `neighbors` vector. Resident storage is
-`O(N_t + N_{\mathrm{adj}})` rather than an `N_t × N_t` pair matrix. On a
-manifold triangle mesh each row has at most three edge-neighbors, so
-`_is_adjacent(cache, t1, t2)` scans only a tiny row with no hashing or
-allocation.
+`self_cell_contribution(...)` and `adjacent_cell_contribution(...)` apply this
+rule to one pair of basis functions on one pair of triangles. They return
+`(vec_part - scl_part)` before the multiplication by `-iωμ0`. The assembly uses
+the same routine with precomputed values.
 
 ---
 
 ## 6. How EFIE Assembly Uses It
 
-`_efie_entry` selects the rule for each pair in this order.
+`_efie_entry` loops over the two triangles of each basis function.
 
-1. The same triangle uses `_self_cell_cached`.
-2. Folded edge or vertex neighbors use `_folded_cell`.
-3. Other triangles sharing an edge use `_adjacent_cell_cached`.
-4. Disjoint triangles with intersecting bounding spheres use `_close_disjoint_cell`.
-5. Remaining pairs use product quadrature with the full Green function.
-
-The sphere for each triangle extends from its centroid to its farthest
-vertex. Sphere intersection is a conservative test, so some separated
-triangles also receive the more expensive treatment. In this branch,
-the source edge lines extended along the source normal cut the test panel
-into polygons. The outer quadrature covers each polygon with a fan of
-triangles. For an affine source, the static term uses both the scalar
-integral and the first moment about the projected observation point.
-The latter follows from the planar divergence theorem.
-
-```math
-\int_T \frac{\mathbf r'-\boldsymbol\xi}{R}\,dS'
-=\oint_{\partial T} R\,\hat{\mathbf n}_{\rm edge}\,dl.
-```
-
-Here the edge normal points outward in the source plane. The bounded
-remainder uses product quadrature. Both the outer and inner numerical
-rules on close disjoint pairs use `max(7, quad_order)` points per triangle.
+1. Close pairs, selected by `_near_panels`, use `_close_cell`.
+2. Remaining pairs use product quadrature with the full Green function.
 
 Final scaling is applied after accumulation:
 
@@ -229,15 +201,23 @@ Z_{mn} = -i\,\omega\mu_0\,(\text{accumulated }(\text{vec}-\text{scl})).
 
 with `omega_mu0 = k * eta0`.
 
+`EFIEApplyCache` also keeps the list of triangles that share an edge, in compact
+rows with one `offsets` and one `neighbors` vector. Its size grows with the
+number of triangles. The rule above does not need this list.
+
 ---
 
-## 7. Supported Singularity Treatments
+## 7. Accuracy
 
-1. **Self cells**: exact singularity extraction for `tm == tn`.
-2. **Edge-sharing cells**: singularity subtraction with high-order inner quadrature.
-3. **Coplanar and non-coplanar cells**: full off-plane `analytical_integral_1overR` (Graglia 1993 / Wilton et al. 1984) with `arctan` correction terms.
-4. **Folded neighbors** use a bounded affine remainder. Other vertex-only pairs use product quadrature.
-5. **Close disjoint cells** use analytical static moments and a split outer rule when the bounding spheres intersect.
+The table shows the relative error of the radar cross section of a conducting
+sphere of radius `a` against the Mie series, over all directions. The faceted
+sphere has the volume of the true one, and `quad_order` is 3.
+
+| Triangles | Unknowns | `ka = 1` | `ka = 2.2` |
+|---:|---:|---:|---:|
+| 80 | 120 | 0.18 % | 1.8 % |
+| 320 | 480 | 0.018 % | 0.18 % |
+| 1280 | 1920 | 0.007 % | 0.019 % |
 
 ---
 
@@ -257,9 +237,8 @@ Z = assemble_Z_efie(mesh, rwg, k; mesh_precheck=false)
 @assert all(isfinite, real.(Z))
 @assert all(isfinite, imag.(Z))
 
-# Symmetry-style sanity (integration noise tolerated)
-rel_sym = norm(Z - transpose(Z)) / max(norm(Z), 1e-30)
-println("relative transpose-mismatch = ", rel_sym)
+# The matrix of real basis functions is symmetric to the last bit
+@assert Z == transpose(Z)
 ```
 
 For package-level regression, use:
@@ -277,10 +256,9 @@ julia --project=. -e 'using Pkg; Pkg.test()'
 | Full free-space kernel | `src/basis/Greens.jl` | `greens` |
 | Smooth split kernel | `src/basis/Greens.jl` | `greens_smooth` |
 | Analytical `∫ 1/R` over triangle | `src/assembly/SingularIntegrals.jl` | `analytical_integral_1overR` |
-| Self-cell regularized integral | `src/assembly/SingularIntegrals.jl` | `self_cell_contribution` |
-| Adjacent-cell near-singular integral | `src/assembly/SingularIntegrals.jl` | `adjacent_cell_contribution` |
-| Triangle-pair classification | `src/assembly/EFIE.jl` | `_efie_entry` |
-| Adjacent-pair detection | `src/assembly/EFIE.jl` | `_build_efie_cache`, `_is_adjacent` |
+| Integral over a close pair | `src/assembly/SingularIntegrals.jl` | `_close_cell` |
+| The same for one pair of basis functions | `src/assembly/SingularIntegrals.jl` | `self_cell_contribution`, `adjacent_cell_contribution` |
+| Selection of close pairs | `src/assembly/EFIE.jl` | `_near_panels`, `_efie_entry` |
 | Top-level dense EFIE assembly | `src/assembly/EFIE.jl` | `assemble_Z_efie` |
 
 ---
@@ -298,10 +276,10 @@ julia --project=. -e 'using Pkg; Pkg.test()'
 - [ ] Explain why `1/R` needs special handling for self and adjacent terms.
 - [ ] Derive and interpret `G = G_smooth + 1/(4πR)`.
 - [ ] Map `analytical_integral_1overR` inputs to triangle geometry.
-- [ ] Describe `self_cell_contribution` as smooth + singular + remainder parts.
-- [ ] Describe `adjacent_cell_contribution` and derive the bounded affine remainder for a fold.
-- [ ] Locate the rules in `_efie_entry` and the sphere test in `_near_disjoint_panels`.
-- [ ] Explain when a vertex-only neighbor requires subtraction and how the sphere test selects close disjoint pairs.
+- [ ] Derive the first moment of `1/R` from the divergence theorem.
+- [ ] Explain why the outer rule cuts the test triangle along the source edges.
+- [ ] Locate the rules in `_efie_entry` and the sphere test in `_near_panels`.
+- [ ] Explain why each pair of triangles needs one order for all basis functions.
 
 ---
 

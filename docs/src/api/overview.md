@@ -123,7 +123,7 @@ total electric field, or far-field observables.
 - **Far-field computation:** `make_sph_grid`, `radiation_vectors`, `compute_farfield`, `incident_farfield`
   Sample the far-field radiation pattern on a spherical grid. `incident_farfield(excitation, r_hat, k)` returns the asymptotic amplitude of the incident field radiated by an excitation (e.g. `MonopoleExcitation`, `DipoleExcitation`) in direction `r̂`.
 
-- **Near-field computation:** `compute_nearfield`, `compute_total_field`
+- **Near-field computation:** `compute_nearfield`, `compute_nearfield_h`, `compute_total_field`
   Evaluate the scattered electric field, or the total electric field
   `E_total = E_inc + E_sca`, at arbitrary observation points away from the
   surface using the mixed-potential EFIE representation for `E_sca`.

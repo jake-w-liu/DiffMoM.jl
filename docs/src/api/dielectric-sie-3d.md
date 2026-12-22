@@ -7,9 +7,9 @@ Byte-budget defaults on this page query the process's OS-reported available memo
 Reference for the closed-surface dielectric surface integral equation (SIE) solver for homogeneous isotropic bodies. Two formulations are supported: the first-kind **PMCHWT** (Poggio-Miller-Chang-Harrington-Wu-Tsai) system and the second-kind **Müller** system. Both equivalent-current formulations solve for the tangential electric and magnetic surface currents `[J; M]` on the closed boundary between an exterior and an interior medium, using RWG basis functions on a closed triangle mesh.
 
 The electric-current blocks reuse the package's singularity-treated EFIE
-assembly (see [assembly-solve.md](assembly-solve.md)); the magnetic-field `K`
-operator is assembled by principal-value product quadrature with higher-order
-quadrature on near-singular panel pairs. The PMCHWT/Müller sphere comparison
+assembly (see [assembly-solve.md](assembly-solve.md)). The magnetic-field `K`
+operator takes the singular part of touching and close panel pairs in closed
+form, as the MFIE does. The PMCHWT/Müller sphere comparison
 and its current tolerances live in the `PMCHWT vs Muller currents agree
 (dielectric sphere)` testset.
 
@@ -85,7 +85,7 @@ Assemble the dense magnetic-field principal-value operator
 K[m,n] = <f_m, PV integral{ grad(G(r,r')) x f_n(r') dS' }>
 ```
 
-where `G` is the homogeneous-medium Green function at wavenumber `k`. This is the off-diagonal surface-current coupling block used in the PMCHWT/Müller systems. Triangle pairs that share at least one vertex (self, edge-adjacent, and vertex-touching) are integrated with the higher-order `singular_quad_order` rule; all other pairs use `quad_order`.
+where `G` is the homogeneous-medium Green function at wavenumber `k`. This is the off-diagonal surface-current coupling block used in the PMCHWT/Müller systems. Triangles that touch or lie closer than their own size take the static part of the source integral in closed form, `singular_quad_order` integrates the smooth rest, and a rule graded towards the common edge or vertex integrates over the test triangle. All other pairs use the product rule `quad_order`. The matrix is exactly symmetric.
 
 **Parameters:**
 
@@ -94,8 +94,8 @@ where `G` is the homogeneous-medium Green function at wavenumber `k`. This is th
 | `mesh` | `TriMesh` | -- | Closed triangle mesh. |
 | `rwg` | `RWGData` | -- | RWG basis data (must be non-periodic, built from `mesh`). |
 | `k` | Real or Complex | -- | Wavenumber in the medium (rad/m). |
-| `quad_order` | `Int` | `3` | Quadrature order for far (non-touching) triangle pairs. |
-| `singular_quad_order` | `Int` | `7` | Quadrature order for near-singular pairs (sharing >= 1 vertex). |
+| `quad_order` | `Int` | `3` | Quadrature order for separated triangle pairs. |
+| `singular_quad_order` | `Int` | `7` | Order of the source rule for the smooth part of the kernel on touching and close pairs. |
 | `mesh_precheck` | `Bool` | `true` | If `true`, assert mesh quality with `allow_boundary=false, require_closed=true`. |
 | `area_tol_rel` | `Float64` | `1e-12` | Relative tolerance for degenerate-triangle detection in the precheck. |
 | `max_output_bytes` | `Integer` | `Sys.free_memory()` | Raw-payload ceiling for the dense `N x N` result, checked before mesh and quadrature work. |
@@ -115,7 +115,7 @@ K = assemble_magnetic_field_operator_3d(mesh, rwg, k0)
 
 ### `matrixfree_magnetic_field_operator_3d(mesh, rwg, k; quad_order=3, singular_quad_order=7, mesh_precheck=true, area_tol_rel=1e-12, max_cache_bytes=Sys.free_memory(), max_near_pairs=20_000_000)`
 
-Build a matrix-free version of the magnetic-field `K` operator. Parameters are identical to `assemble_magnetic_field_operator_3d`; no dense `N x N` matrix is allocated. Instead, the returned `MatrixFreeMagneticFieldOperator3D` caches the per-triangle quadrature points/weights and the near-pair mask, and computes entries on demand.
+Build a matrix-free version of the magnetic-field `K` operator. Parameters are identical to `assemble_magnetic_field_operator_3d`; no dense `N x N` matrix is allocated. Instead, the returned `MatrixFreeMagneticFieldOperator3D` keeps the geometry and the quadrature points of the triangles and computes entries on demand.
 
 **Returns:** `MatrixFreeMagneticFieldOperator3D`.
 
@@ -144,6 +144,7 @@ struct MatrixFreeMagneticFieldOperator3D <: AbstractMatrix{ComplexF64}
     pts_hi::Vector{Vector{Vec3}}
     areas_hi::Vector{Float64}
     near_pairs::TriangleAdjacency
+    cache::MFIEApplyCache
 end
 ```
 
@@ -157,10 +158,11 @@ end
 | `wq` | `Vector{Float64}` | Quadrature weights for the far (coarse) rule. |
 | `pts` | `Vector{Vector{Vec3}}` | Coarse-rule quadrature points per triangle. |
 | `areas` | `Vector{Float64}` | Triangle areas (m^2). |
-| `wq_hi` | `Vector{Float64}` | Quadrature weights for the high-order (near-singular) rule. |
+| `wq_hi` | `Vector{Float64}` | Quadrature weights for the smooth part of the kernel on touching and close pairs. |
 | `pts_hi` | `Vector{Vector{Vec3}}` | High-order quadrature points per triangle. |
-| `areas_hi` | `Vector{Float64}` | Triangle areas for the high-order rule (m^2). |
+| `areas_hi` | `Vector{Float64}` | The same array as `areas`. |
 | `near_pairs` | `TriangleAdjacency` | Compact-row Boolean matrix; `near_pairs[ti, tj] = true` if distinct triangles `ti`, `tj` share at least one vertex. Storage is `O(Nt + Nnear)` rather than `O(Nt^2)`. |
+| `cache` | `MFIEApplyCache` | Internal geometry shared with the MFIE. It owns the arrays above. |
 
 Construct with `matrixfree_magnetic_field_operator_3d`.
 
@@ -231,8 +233,8 @@ where `A11`/`A22` are the (row-weighted) EFIE `T` blocks for the electric/magnet
 | `epsr_ext` | Real or Complex | `1.0 + 0im` | Exterior relative permittivity. |
 | `mur_ext` | Real or Complex | `1.0 + 0im` | Exterior relative permeability. |
 | `formulation` | `Symbol` | `:pmchwt` | `:pmchwt` or `:muller`. |
-| `quad_order` | `Int` | `3` | Quadrature order for far panel pairs. |
-| `singular_quad_order` | `Int` | `7` | Quadrature order for near-singular panel pairs. |
+| `quad_order` | `Int` | `3` | Quadrature order for separated panel pairs. |
+| `singular_quad_order` | `Int` | `7` | Source rule for the smooth part of `grad(G)` on touching and close pairs. |
 | `eta0` | `Real` | `376.730313668` | Free-space impedance (Ohm). |
 | `mesh_precheck` | `Bool` | `true` | Assert closed-surface mesh quality before assembly. |
 | `area_tol_rel` | `Float64` | `1e-12` | Relative degenerate-triangle tolerance. |
@@ -274,7 +276,10 @@ Assemble the dense second-kind **Müller** system. Equivalent to `assemble_diele
 
 The Müller formulation applies mu/eps-weighted row coefficients to both the
 diagonal `T` blocks and the off-diagonal `K` blocks, and includes the `nhat x`
-Gram identity residue omitted by the principal-value `K` operator. Its matrix
+Gram identity residue omitted by the principal-value `K` operator. The normal
+of this term points from the interior into the exterior medium, whatever the
+winding of the triangles. A closed surface inside another one is taken as a
+cavity that the exterior medium fills. The Müller matrix
 is distinct from PMCHWT even though both discretize the same boundary-value
 problem; assess current and observable agreement under refinement.
 
@@ -335,6 +340,7 @@ mutable struct MatrixFreeDielectricSIE3D{TZe,TZh,TK,TG} <: AbstractMatrix{Comple
     tmp3::Vector{ComplexF64}
     tmp4::Vector{ComplexF64}
     tmp5::Vector{ComplexF64}
+    row_sizes::Vector{NTuple{3,Float64}}
     work_lock::ReentrantLock
 end
 ```
@@ -356,6 +362,7 @@ end
 | `c_g_h` | `ComplexF64` | H-row off-diagonal Gram coefficient `(c_zh_ext - c_zh_int) * 0.5`. |
 | `work_J`, `work_M` | `Vector{ComplexF64}` | Length-`N` input buffers for the `J`/`M` sub-blocks. |
 | `tmp1`-`tmp5` | `Vector{ComplexF64}` | Length-`N` scratch buffers for the matvec. |
+| `row_sizes` | `Vector{NTuple{3,Float64}}` | Length-`N` workspace of the `K` products. |
 | `work_lock` | `ReentrantLock` | Serializes access to the reusable work buffers for thread-safe shared use. |
 
 Construct with `matrixfree_dielectric_sie_operator_3d`. For PMCHWT the weights are all `1` and the Gram term is skipped; for Müller they are the mu/eps weights and the Gram term is active.
@@ -384,8 +391,8 @@ With `solver=:direct` the dense `2N x 2N` matrix is assembled and LU-factorized.
 | `mur_ext` | Real or Complex | `1.0 + 0im` | Exterior relative permeability. |
 | `formulation` | `Symbol` | `:pmchwt` | `:pmchwt` or `:muller`. |
 | `solver` | `Symbol` | `:direct` | `:direct` (dense LU) or `:gmres` (matrix-free Krylov). |
-| `quad_order` | `Int` | `3` | Quadrature order for far panel pairs. |
-| `singular_quad_order` | `Int` | `7` | Quadrature order for near-singular panel pairs. |
+| `quad_order` | `Int` | `3` | Quadrature order for separated panel pairs. |
+| `singular_quad_order` | `Int` | `7` | Source rule for the smooth part of `grad(G)` on touching and close pairs. |
 | `eta0` | `Real` | `376.730313668` | Free-space impedance (Ohm). |
 | `mesh_precheck` | `Bool` | `true` | Assert closed-surface mesh quality before assembly. |
 | `area_tol_rel` | `Float64` | `1e-12` | Relative degenerate-triangle tolerance. |
@@ -455,6 +462,39 @@ end
 | `interior` | `DielectricMedium3D` | Interior medium used in the solve. |
 
 The stacked solution is `vcat(res.J, res.M)`, which satisfies `res.A * vcat(res.J, res.M) ~ res.rhs`.
+
+---
+
+## Fields and Power
+
+The solved currents `J = n̂ × H` and `M = -n̂ × E` give all fields. The result
+does not store the mesh, so pass the `mesh` and `rwg` used in the solve.
+
+| Function | Result |
+|----------|--------|
+| `farfield_dielectric_sie_3d(mesh, rwg, res, grid)` | Scattered far field, a `3 x NΩ` matrix in the convention of `compute_farfield`. `bistatic_rcs`, `backscatter_rcs`, and `radiated_power` accept it. |
+| `scattered_fields_dielectric_sie_3d(mesh, rwg, res, points)` | Scattered `(E, H)` outside the body. |
+| `interior_fields_dielectric_sie_3d(mesh, rwg, res, points)` | Total `(E, H)` inside the body. |
+| `absorbed_power_dielectric_sie_3d(mesh, rwg, res)` | Time-average power that enters the body. |
+
+`points` is one `Vec3`, a vector of `Vec3`, or a real `3 x Nobs` matrix. The
+keywords are those of [`compute_nearfield`](farfield-rcs.md).
+
+```julia
+grid = make_sph_grid(36, 72)
+far  = farfield_dielectric_sie_3d(mesh_closed, rwg_closed, res, grid)
+rcs  = bistatic_rcs(far)                       # m² for a 1 V/m incident wave
+P_sca = radiated_power(far, grid)
+P_abs = absorbed_power_dielectric_sie_3d(mesh_closed, rwg_closed, res)
+E_in, H_in = interior_fields_dielectric_sie_3d(
+    mesh_closed, rwg_closed, res, Vec3(0.0, 0.0, 0.0))
+```
+
+Two checks need no reference solution. Extinction from the forward far field
+equals `P_sca + P_abs`, and the scattered fields evaluated inside the body
+equal minus the incident field. The testset `Fields of electric and magnetic
+surface currents` applies both to lossless and lossy spheres and compares the
+far field with the Mie series.
 
 ---
 

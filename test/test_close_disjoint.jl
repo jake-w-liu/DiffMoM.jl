@@ -48,9 +48,9 @@ end
     end
     m, r = pair(g)
     e = D._build_efie_cache(m, r, k)
-    @test D._near_disjoint_panels(e, 1, 5)
-    @test !D._near_disjoint_panels(e, 1, 2)
-    @test !D._near_disjoint_panels(D._build_efie_cache(pair(6.)..., k), 1, 5)
+    @test D._near_panels(e, 1, 5)
+    @test D._near_panels(e, 1, 2)
+    @test !D._near_panels(D._build_efie_cache(pair(6.)..., k), 1, 5)
     E = assemble_Z_efie(m, r, k)
     M = assemble_Z_mfie(m, r, k)
     @test E == transpose(E)
