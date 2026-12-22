@@ -1,5 +1,5 @@
 module MeshFiles
-using Test, LinearAlgebra, DiffMoM
+using Test, LinearAlgebra, Random, DiffMoM
 
 const FOLDER = mktempdir()
 function read_text(reader, name, text)
@@ -79,6 +79,39 @@ end
         @test ntriangles(copied) == 6
         @test build_rwg(copied; allow_junctions=true).nedges == unknowns
     end
+end
+
+@testset "A merge tolerance close to the rounding of the coordinates" begin
+    # 22 steps of a coordinate near 1, and 4e14 cells across the body
+    tolerance = 1.37 * 2.0^-49
+    random = Xoshiro(3)
+    merger = DiffMoM._new_stl_vertex_merger(tolerance)
+    DiffMoM._merge_stl_vertex!(merger, (1e-3 / 3, 0.0, 1 / 7))
+    together(p, q) = sum(abs2, big.(p) .- big.(q)) <= big(tolerance)^2 # exact
+    merged = wrong = 0
+    for _ in 1:400
+        center = ntuple(_ -> 0.5 + rand(random) / 2, 3)
+        kept = Dict{Int,NTuple{3,Float64}}()
+        for _ in 1:10
+            point = center .+ ntuple(_ -> rand(random, -20:20) * 2.0^-53, 3)
+            vertex = DiffMoM._merge_stl_vertex!(merger, point)
+            partners = [k for (k, q) in kept if together(point, q)]
+            merged += !isempty(partners)
+            wrong += isempty(partners) ? haskey(kept, vertex) : !(vertex in partners)
+            isempty(partners) && (kept[vertex] = point)
+        end
+    end
+    @test merged > 500
+    @test wrong == 0
+
+    # The time and the memory do not depend on the tolerance.
+    path = write_stl_mesh(joinpath(FOLDER, "plate.stl"),
+                          make_rect_plate(3.0, 3.0, 20, 20); ascii=true)
+    bytes = map((1e-6, 1e-6, 1e-12)) do merge_tol
+        @test nvertices(read_stl_mesh(path; merge_tol)) == 21^2
+        @allocated read_stl_mesh(path; merge_tol)
+    end
+    @test bytes[3] < 1.5 * bytes[2]
 end
 
 @testset "The layout of MSH 4.0 is not taken for 4.1" begin

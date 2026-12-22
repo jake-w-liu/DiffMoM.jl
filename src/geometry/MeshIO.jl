@@ -56,9 +56,9 @@ mutable struct _ToleranceSTLVertexMerger <: _STLVertexMerger
     use_big_cells::Bool
 end
 
-const _STL_SMALL_CELL_LIMIT = 1_099_511_627_776.0 # 2^40
-# At this limit, subtraction and division move a cell coordinate by much less
-# than one unit. Two points at most one tolerance apart can therefore differ
+const _STL_SMALL_CELL_LIMIT = 1_125_899_906_842_624.0 # 2^50
+# At this limit, subtraction and division move a cell coordinate by at most a
+# quarter of a unit. Two points at most one tolerance apart can therefore differ
 # by at most two rounded cell indices on an axis.
 const _STL_SMALL_NEIGHBOR_RADIUS = 2
 
