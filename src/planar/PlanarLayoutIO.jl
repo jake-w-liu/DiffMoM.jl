@@ -432,10 +432,10 @@ function read_dxf(path::AbstractString;unit_m=nothing,curve_tolerance=nothing,ci
             end
             closed || push!(vertices,points[end])
             if constant>0
-                _layout_stroke!(polygons,layer,hcat(vertices...),constant,0,curve_tolerance,max_elements;closed,max_bytes)
+                _layout_stroke!(polygons,layer,reduce(hcat,vertices),constant,0,curve_tolerance,max_elements;closed,max_bytes)
             else
                 closed || throw(ArgumentError("open zero-width DXF polyline is not filled metal"))
-                _layout_polygon!(polygons,layer,hcat(vertices...),max_elements)
+                _layout_polygon!(polygons,layer,reduce(hcat,vertices),max_elements)
             end
         elseif kind=="CIRCLE"
             center=unit*_dxf_point(row)
