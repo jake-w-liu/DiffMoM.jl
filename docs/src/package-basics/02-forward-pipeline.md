@@ -216,8 +216,8 @@ I = solve_forward(Z, v)  # Uses a verified dense factorization
 GMRES is available via `solver=:gmres`, with `src/solver/IterativeSolve.jl` providing
 the Krylov.jl wrapper. Both left and right preconditioning are supported.
 For automatic method selection based on problem size, use `solve_scattering`
-in `src/Workflow.jl`, which selects dense direct, dense GMRES, or ACA GMRES
-depending on the number of unknowns.
+in `src/Workflow.jl`, which selects dense direct, dense GMRES, ACA GMRES, or
+MLFMA depending on the number of unknowns.
 
 After any solve, the current vector can be postprocessed into local or
 asymptotic observables:
@@ -257,9 +257,8 @@ I = I_cond
 ```
 
 **Preconditioner types:**
-- **Mass matrix preconditioner**: $\mathbf{M}^{-1/2}$ diagonal scaling
-- **Operator splitting**: Calderón preconditioner (future)
-- **Domain decomposition**: For large problems
+- **Mass matrix preconditioner**: `select_preconditioner` builds $\mathbf{M}$ from the sum of the patch mass matrices, and `prepare_conditioned_system` multiplies both sides of the system by $\mathbf{M}^{-1}$ from the left
+- **Near-field preconditioner**: `build_nearfield_preconditioner` factorizes the entries of close basis functions for GMRES
 
 ### 2.8 Validation Diagnostics
 
@@ -432,7 +431,7 @@ end
 4. **Memory exhaustion**
    - Estimate memory: `estimate_dense_matrix_gib`
    - Use iterative solver with preconditioner
-   - Coarsen mesh or use domain decomposition
+   - Coarsen mesh or use ACA or MLFMA (`solve_scattering`)
 
 5. **Impedance solution diverges**
    - Check impedance sign convention (reactive vs. resistive)
@@ -441,7 +440,7 @@ end
 
 ### 4.2 Performance Optimization
 
-- **Matrix assembly**: Reuse EFIE matrix for multiple frequencies (scaling)
+- **Matrix assembly**: Reuse the EFIE matrix for all impedance values and excitations of one frequency
 - **Parameter studies**: Precompute geometry-dependent terms ($\mathbf{M}^{(p)}$)
 - **Batch solving**: Multiple RHS with single factorization
 - **Memory mapping**: Out-of-core storage for very large matrices

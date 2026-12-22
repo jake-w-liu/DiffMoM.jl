@@ -104,9 +104,9 @@ For a given pair $(m, n)$, `_efie_entry(cache, m, n)` computes $Z_{mn}$ by:
 
 4. Final multiply by $-i\omega\mu_0$.
 
-Each entry costs at most $4 \times N_q^2$ Green's function evaluations:
+An entry without close pairs costs $4 \times N_q^2$ Green's function evaluations. Close pairs use at least the 7-point rule, also with a smaller `quad_order`, and need more:
 
-| `quad_order` | $N_q$ | Max evaluations per entry |
+| `quad_order` | $N_q$ | Evaluations without close pairs |
 |-------------|--------|---------------------------|
 | 1           | 1      | 4                         |
 | 3           | 3      | 36                        |

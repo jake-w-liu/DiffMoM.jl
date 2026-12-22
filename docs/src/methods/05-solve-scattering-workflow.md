@@ -122,8 +122,8 @@ Preconditioning is used only by the iterative paths.
 | `:aca_gmres` | Dense inadmissible ACA blocks |
 | `:mlfma` | The MLFMA near-field matrix |
 
-Automatic dense and ACA preconditioning uses sparse LU. Automatic MLFMA
-preconditioning uses incomplete LU. `:diag` and `:none` are explicit options;
+Automatic preconditioning uses sparse LU. Only MLFMA systems with more than
+`dense_direct_limit` unknowns use incomplete LU. `:diag` and `:none` are explicit options;
 `:ilu` is accepted only for MLFMA.
 
 `nf_cutoff_lambda` affects the dense-GMRES near-field extraction. ACA

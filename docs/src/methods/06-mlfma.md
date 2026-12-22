@@ -197,7 +197,8 @@ For `method=:mlfma`, the current workflow builds the preconditioner from the nea
 P_nf = build_nearfield_preconditioner(A_mlfma.Z_near; factorization=:ilu)
 ```
 
-`preconditioner=:auto` maps to `:ilu` in this branch.
+`preconditioner=:auto` maps to `:ilu` in this branch, or to `:lu` if the system has
+no more than `dense_direct_limit` unknowns.
 
 ### 7.2 Optional Reordered Preconditioner
 

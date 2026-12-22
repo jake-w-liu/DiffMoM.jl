@@ -117,13 +117,13 @@ where $\mathbf{V}_m \in \mathbb{C}^{N \times m}$ has orthonormal columns and $\b
 
 ### 2.4 Convergence and Eigenvalue Clustering
 
-The convergence rate of GMRES depends on the **distribution of eigenvalues** of $\mathbf{Z}$. Formally, if the eigenvalues of $\mathbf{Z}$ can be enclosed in a set $\mathcal{S} \subset \mathbb{C}$ that excludes the origin, then after $m$ iterations
+The convergence rate of GMRES depends on the **distribution of eigenvalues** of $\mathbf{Z}$. Formally, let $\mathbf{Z}=\mathbf{X}\boldsymbol{\Lambda}\mathbf{X}^{-1}$ with the eigenvectors in the columns of $\mathbf{X}$. If the eigenvalues can be enclosed in a set $\mathcal{S} \subset \mathbb{C}$ that excludes the origin, then after $m$ iterations
 
 ```math
-\frac{\|\mathbf{r}_m\|}{\|\mathbf{r}_0\|} \le \min_{p \in \mathcal{P}_m,\, p(0)=1} \max_{\lambda \in \mathcal{S}} |p(\lambda)|,
+\frac{\|\mathbf{r}_m\|}{\|\mathbf{r}_0\|} \le \kappa(\mathbf{X}) \min_{p \in \mathcal{P}_m,\, p(0)=1} \max_{\lambda \in \mathcal{S}} |p(\lambda)|,
 ```
 
-where $\mathcal{P}_m$ is the set of polynomials of degree $m$. The key implication is:
+where $\mathcal{P}_m$ is the set of polynomials of degree at most $m$ and $\kappa(\mathbf{X})$ is the condition number of the eigenvector matrix. It is 1 for a normal matrix. If it is large, the eigenvalues alone say little about the convergence. The key implication is:
 
 - **Clustered eigenvalues**: If the eigenvalues cluster around a single point $c \ne 0$, a low-degree polynomial can make $|p(\lambda)|$ small on the cluster, leading to fast convergence.
 - **Scattered eigenvalues**: If eigenvalues are spread widely (including near the origin), high-degree polynomials are needed, resulting in slow convergence.
@@ -299,9 +299,9 @@ end
 
 The `nnz_ratio` field records the fraction of nonzero entries relative to the full $N \times N$ matrix, which is useful for diagnostics.
 
-### 4.3 Building the Preconditioner: Four Overloads
+### 4.3 Building the Preconditioner
 
-The function `build_nearfield_preconditioner` has four method signatures, each suited to a different workflow:
+The function `build_nearfield_preconditioner` has methods for different workflows:
 
 **Overload 1: From a dense matrix**
 
@@ -339,6 +339,15 @@ P_nf = build_nearfield_preconditioner(mesh, rwg, k, cutoff;
 ```
 
 Internally creates a temporary `MatrixFreeEFIEOperator` to compute the required entries, then discards it. This is the most self-contained overload, requiring no pre-assembled operator.
+
+**Overload 5: From an ACA operator or a sparse near-field matrix**
+
+```julia
+P_nf = build_nearfield_preconditioner(A_aca::ACAOperator; factorization=:lu)
+P_nf = build_nearfield_preconditioner(A_mlfma.Z_near; factorization=:lu)
+```
+
+Uses the near-field entries that an ACA or MLFMA operator stores anyway. These methods need no cutoff, because the operator defines the near field.
 
 ### 4.4 Krylov.jl Operator Wrappers
 
@@ -585,7 +594,7 @@ If `stats.niter` equals `maxiter` and the residual is above tolerance, the solve
 
 ### 7.5 Memory Considerations
 
-The sparse near-field matrix requires approximately $16 \cdot \mathrm{nnz}$ bytes (complex double entries). For $N = 10{,}000$ and $d_{\mathrm{cut}} = 1\lambda$ with 10% fill, this is roughly $16 \times 10^7 = 160$ MB---much less than the $16 \times 10^8 = 1.6$ GB required for the full dense matrix.
+The sparse near-field matrix requires approximately $24 \cdot \mathrm{nnz}$ bytes (a complex double entry and its row index). For $N = 10{,}000$ and $d_{\mathrm{cut}} = 1\lambda$ with 10% fill, this is roughly $24 \times 10^7 = 240$ MB---much less than the $16 \times 10^8 = 1.6$ GB required for the full dense matrix.
 
 LU factorization introduces fill-in whose storage depends on the sparsity
 pattern and ordering. Measure the factors for the target matrix before choosing
@@ -763,7 +772,7 @@ This section maps the concepts presented in this chapter to the source files and
 
 | Function | File | Description |
 |---|---|---|
-| `build_nearfield_preconditioner` | `NearFieldPreconditioner.jl` | Build sparse NF preconditioner (4 overloads) |
+| `build_nearfield_preconditioner` | `NearFieldPreconditioner.jl` | Build sparse NF preconditioner |
 | `rwg_centers` | `NearFieldPreconditioner.jl` | Compute RWG basis function centers |
 | `solve_gmres` | `IterativeSolve.jl` | Forward GMRES solve with optional preconditioning |
 | `solve_gmres_adjoint` | `IterativeSolve.jl` | Adjoint GMRES solve with adjoint preconditioner |

@@ -280,7 +280,7 @@ For $k = 1, 2, \dots, \texttt{max\_rank}$:
 The Frobenius norm $\|\mathbf{U}_k\mathbf{V}_k'\|_F$ is updated incrementally without forming the full product:
 
 ```math
-\|\mathbf{U}_k \mathbf{V}_k'\|_F^2 = \|\mathbf{U}_{k-1} \mathbf{V}_{k-1}'\|_F^2 + 2\operatorname{Re}\!\sum_{j<k} (\mathbf{u}_j^H \mathbf{u}_k)(\mathbf{v}_j^H \mathbf{v}_k) + \|\mathbf{u}_k\|^2 \|\mathbf{v}_k\|^2.
+\|\mathbf{U}_k \mathbf{V}_k'\|_F^2 = \|\mathbf{U}_{k-1} \mathbf{V}_{k-1}'\|_F^2 + 2\operatorname{Re}\!\sum_{j<k} (\mathbf{u}_j^H \mathbf{u}_k)\,\overline{(\mathbf{v}_j^H \mathbf{v}_k)} + \|\mathbf{u}_k\|^2 \|\mathbf{v}_k\|^2.
 ```
 
 ### 4.4 Why Partial Pivoting Works
