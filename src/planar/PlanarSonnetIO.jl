@@ -3456,7 +3456,7 @@ function _sonnet_feed_params(prob::PlanarProblem,port::PlanarPort,freq;
         nf=port.wall in (:west,:east) ? prob2.grid.nx : prob2.grid.ny
         skw=merge((;solve_kw...),modescale(nf))
         profile===nothing && return solve_planar(prob2,freq;skw...)
-        z=port.wall in (:west,:east) ? repeat(profile',nf,1) : repeat(profile,1,nf)
+        z=port.wall in (:west,:east) ? repeat(transpose(profile),nf,1) : repeat(profile,1,nf)
         return solve_planar(prob2,freq;surface_zs=[z],skw...)
     end
     yl=solve(_sonnet_feed_standard(prob,port,nfeed)).y

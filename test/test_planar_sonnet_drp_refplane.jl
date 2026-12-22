@@ -310,3 +310,32 @@ end
         @test half(1,2)≈half(2,1)[2:-1:1,2:-1:1] atol=1e-9
     end
 end
+
+@testset "Feed standards keep the surface impedance of the metal" begin
+    # The native program prints the line parameters that it calibrates a wall port
+    # with. Port 2 is a strip of a metal with skin effect at the right wall.
+    fixture=joinpath(@__DIR__,"fixtures","native_cup_junction")
+    number="([-+0-9.eE]+) - j([0-9.eE]+)"
+    printed=Regex("! P2 F=([0-9.]+) Eeff=\\($number\\) Z0=\\($number\\)")
+    rows=[parse.(Float64,m.captures) for m in eachmatch(printed,read(joinpath(fixture,"cup_response.log"),String))]
+    @test length(rows)==3
+    project=read_sonnet_project(joinpath(fixture,"cup.son"))
+    for (gigahertz,er,ei,zr,zi) in rows
+        f=1e9gigahertz
+        model=sonnet_planar_problem(project;freq=f,_materials=true,_details=true)
+        port=only(q for q in model.problem.ports if q.wall===:east)
+        cal=DiffMoM._sonnet_feed_params(model.problem,port,f;nfeed=16,sheet_zs=model.sheet_zs)
+        zc,gl=DiffMoM._line_params_of_abcd(cal.line)
+        @test -(gl/cal.length*299792458/(2pi*f))^2≈er-ei*im rtol=5e-3
+        @test zc≈zr-zi*im rtol=5e-3
+    end
+    # An inductive line has the same parameters along x and along y.
+    mktempdir() do directory
+        line=[(0,4),(0,5),(10,5),(10,4)];ports=[strip_port(1,5,0),strip_port(2,5,2)]
+        metal="MET \"Thin\" 1 SUP 0 0 0 100\n"
+        response(points,planes)=solve_sonnet_project(strip_project(directory,
+            [strip_polygon(5,points;metal=0)],ports;planes,metal),3e9).s
+        @test response(line,"DRP1 LEFT FIX 3\n")≈
+            response([(y,x) for (x,y) in line],"DRP1 TOP FIX 3\n") atol=1e-9
+    end
+end

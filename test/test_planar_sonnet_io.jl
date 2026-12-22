@@ -1189,9 +1189,8 @@ end
     # Parity against archived Lite data: calibrated output vs the
     # de-embedded (D) response, raw output vs ND. Residual stays bounded
     # and grows ~linearly with frequency (the 1.5x junction over-removal).
-    # Lite's D stream also de-embeds the wall STD port's feed-line
-    # discontinuity — a separate A1-family residual (~0.02 on S22 here) —
-    # so the D comparison covers only the CUP-driven terms.
+    # Both programs also remove the launch of the wall port from D, which
+    # is .019 of S22 at 10 GHz.
     function sid_rows(name)
         [parse.(Float64,split(strip(l))) for l in
             eachline(joinpath(fixture,name)) if occursin(r"^\d.*e",l)]
@@ -1203,10 +1202,7 @@ end
             native=ComplexF64[row[2]+row[3]im row[6]+row[7]im;
                               row[4]+row[5]im row[8]+row[9]im]
             ours=baseline_response(f;raw=mode)
-            terms=name=="geo_response_d.sid" ? ((1,1),(2,1),(1,2)) :
-                ((1,1),(2,1),(1,2),(2,2))
-            @test maximum(abs(ours.s[i...]-native[i...]) for i in terms)<=
-                (f==1e9 ? 2e-4 : 2e-3)
+            @test maximum(abs,ours.s-native)<=(f==1e9 ? 2e-4 : 2e-3)
         end
     end
 

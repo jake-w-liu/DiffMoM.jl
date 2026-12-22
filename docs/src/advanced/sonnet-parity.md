@@ -1306,8 +1306,8 @@ CUP ports degrade to ordinary wall ports natively, and FLOAT/polygon-plane
 ground references, port-zero CUP, diagonal and non-open edges reject
 loudly. Against the installed Lite 18.53 archive
 (`test/fixtures/native_cup_junction`) the calibrated output matches the
-de-embedded response within |dS| ≤ 2e-4 at 1 GHz and ≤ 2e-3 at 10 GHz on
-the CUP-driven terms — a bounded ~1.5x junction-measurement residual in
+de-embedded response within |dS| ≤ 2e-4 at 1 GHz and ≤ 2e-3 at 10 GHz in
+all four terms — a bounded ~1.5x junction-measurement residual in
 the same basis family as the pin-feed gap (Lite's ideal lumped contact
 versus the cell-column junction). A `CUPGRP` block on a non-CUP `POR1`
 token is inert natively — Lite keys co-calibration on the CUP token and
@@ -1813,6 +1813,7 @@ ladder remain open.
 | A chain of dependent variables needs exponential time / expressions | every use of a variable evaluated its definition again: 20 variables that each use the one before twice took 3.7 s, 40 would take days | the value of each variable is kept during one evaluation; the same 20 take 0.3 ms |
 | Unit records in lower case fell back to the default unit / file reader | `res koh` in the DIM section made a component of 10 ohms out of 10 kilohms, without a message | the names of the unit records are read in either case, like all other keywords |
 | Component pins and co-calibrated ports refused on pads beside the grid / attachment | a pad edge 1e-7 cell beside the grid, a pad that ends inside a cell and a pad between cell centres stopped the project with "floating bridge endpoints must span occupied pad edge cells" or "native CUP port edge is not an open polygon edge" | pins and pads may lie 1e-3 cell beside the grid, and the terminal takes the cells that the raster gave to its pad |
+| Feed standards of the left and right walls with the conjugate surface impedance of their metal / de-embedding | the archived `cup_response.log` prints `Eeff` 2.601−1.601j and `Z0` 203.97−57.74j Ω for a strip with skin effect at 1 GHz; ours had −0.604−1.604j and 90.2−130.3j Ω, as the inductive part of the metal counted as capacitive. With a plane 3 mm from the wall `S` was off by 0.092 at 3 GHz for a strip of 100 pH/sq and by 4e-4 for a copper strip; strips at the top and bottom walls were right | the standards carry the impedance itself: 2.604−1.604j and 203.7−57.7j Ω, and a line gives the same `S` along x and along y to 1e-9 |
 
 ## Completion gates
 
