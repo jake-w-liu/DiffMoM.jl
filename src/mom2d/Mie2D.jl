@@ -1216,7 +1216,7 @@ function mie_total_field_2d(k0::Float64, a::Float64, eps_r::Float64,
                                      phi_inc=phi_inc, nmax=nmax, pec=pec,
                                      max_field_terms=max_field_terms,
                                      max_output_bytes=max_output_bytes)
-    exact_total_work = exact_incident_work
+    cancelled_work = 0
     fallback_coefficients::Union{Nothing,Vector{ComplexF64}} = nothing
     internal_magnitude = pec || eps_r == 0.0 ? 0.0 :
         sqrt(abs(eps_r)) * (k0 * a)
@@ -1251,8 +1251,12 @@ function mie_total_field_2d(k0::Float64, a::Float64, eps_r::Float64,
             work_units = _mie2d_exceptional_point_work_units(
                 requested_order, eps_r, pec, coefficients)
             point_work = Base.checked_mul(work_units, precision)
-            if point_work <= _MAX_MIE2D_EXACT_WORK - exact_total_work
-                exact_total_work += point_work
+            # One point may use the whole limit.  Further points share a tenth
+            # of it: all points on a conductor cancel, and each takes about 0.1 s.
+            work_limit = cancelled_work == 0 ? _MAX_MIE2D_EXACT_WORK :
+                         _MAX_MIE2D_EXACT_WORK ÷ 10
+            if point_work <= work_limit - cancelled_work
+                cancelled_work += point_work
                 combined = _mie_scattered_point_big_2d(
                     k0, a, eps_r, r_obs[m], phi_inc,
                     requested_order, pec, m;
