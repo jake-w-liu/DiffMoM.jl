@@ -137,7 +137,7 @@ end
     # A calibrated line may be longer than half a wave. To continue it, its
     # whole turns must be known.
     project=read_sonnet_project(joinpath(fixture,"drp_base.son"))
-    problem=sonnet_planar_problem(project;freq=3.5e9,_materials=true).problem
+    problem=sonnet_planar_problem(project;freq=3.5e9,_materials=true)
     mil=2.54e-5;zc=87-4im;gamma=.4+im*2π*3.5e9/299792458*sqrt(1.05)
     for calibrated in (1000mil,2000mil,5000mil),wanted in (.93calibrated,2100mil,9000mil)
         cal=DiffMoM.PlanarDoubleDelayCalibration(Matrix{ComplexF64}(I,2,2),

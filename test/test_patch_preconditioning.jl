@@ -250,7 +250,7 @@ end
     @test row_error(1e-200 .* matrix, 1e200 .* solution, rhs, ComplexF64) < 1e-13
 
     # The memory of the check does not grow with the matrix and is what the
-    # documented limits count.
+    # documented limits count. macOS rounds a large array up to 16 kB pages.
     allocated(system, values, right) =
         @allocated row_error(system, values, right, ComplexF64)
     for count in (1, 12, columns)
@@ -258,7 +258,7 @@ end
         allocated(matrix, values, right)
         used = allocated(matrix, values, right)
         @test check_bytes(N, count, ComplexF64) <= used <=
-              check_bytes(N, count, ComplexF64) + 4096
+              check_bytes(N, count, ComplexF64) + 2^14 + 4096
     end
     # Up to seven solutions share one small block, more are checked in tiles.
     @test check_bytes(100_000, 1, ComplexF64) < 60_000
