@@ -399,7 +399,12 @@ function read_dxf(path::AbstractString;unit_m=nothing,curve_tolerance=nothing,ci
                 start_width==end_width || throw(ArgumentError("variable-width DXF polyline requires a varying-width path adapter"))
                 i+=1
                 while i<=length(entities) && entities[i][1][2]=="VERTEX"
-                    v=entities[i]; _dxf_number(v,30)==0 || throw(ArgumentError("nonplanar DXF vertex"))
+                    v=entities[i]
+                    # The control points of a spline lie beside the curve.
+                    if parse(Int,_dxf_field(v,70,"0"))&16!=0
+                        i+=1; continue
+                    end
+                    _dxf_number(v,30)==0 || throw(ArgumentError("nonplanar DXF vertex"))
                     _dxf_number(v,40,start_width/unit)*unit==constant &&
                         _dxf_number(v,41,end_width/unit)*unit==constant ||
                         throw(ArgumentError("variable-width DXF polyline requires a varying-width path adapter"))

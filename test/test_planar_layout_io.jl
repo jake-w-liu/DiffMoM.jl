@@ -163,6 +163,14 @@ layout_test_polygons(entities...;kw...)=layout_test_read(read_dxf,layout_test_dx
     @test length(layout_test_polygons(old("67\n0\n60\n0\n"),layout_test_polyline(square)))==2
 end
 
+@testset "DXF polyline fitted with a spline" begin
+    # The file holds the control points (flag 16) and the points of the curve (flag 8).
+    control=[0 10 10 0;0 0 10 10]; curve=[5 .+3 .*cospi.((0:7)./4)';5 .+3 .*sinpi.((0:7)./4)']
+    rows(points,flag)=join(layout_test_vertex(p...;fields="70\n$flag\n") for p in eachcol(points))
+    polygon=only(layout_test_polygons("0\nPOLYLINE\n8\nCu\n66\n1\n70\n5\n75\n5\n"*rows(control,16)*rows(curve,8)*"0\nSEQEND\n"))
+    @test polygon.vertices≈1e-3curve
+end
+
 @testset "GDSII/DXF physical layout import" begin
     mktempdir() do dir
         file=layout_test_gds(joinpath(dir,"line.gds"))
