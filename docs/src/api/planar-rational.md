@@ -24,6 +24,10 @@ The storage inequality follows the positive-real lemma in
 Potential crossing diagnostics follow the full Hamiltonian criterion in
 [Semlyen and Gustavsen (2009)](https://doi.org/10.1109/TPWRD.2008.923406).
 Numerical absence of a crossing alone cannot certify stored energy.
+A Cholesky factorization in Float64 with a rigorous bound of its rounding
+errors proves a clearly definite energy matrix, see
+[Rump (2006)](https://doi.org/10.1007/s10543-006-0056-1). Exact integer
+elimination decides the matrices that it leaves open.
 
 ```@docs
 PlanarRationalModel

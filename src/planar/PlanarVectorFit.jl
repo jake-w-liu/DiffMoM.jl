@@ -516,6 +516,11 @@ end
     ccall((:__gmpz_neg,_vf_gmp_library),Cvoid,(Ref{BigInt},Ref{BigInt}),out,a)
     out
 end
+# value=mantissa*2^power with 1/2<=|mantissa|<1, truncated to Float64.
+@inline function _vf_mpz_frexp(value,power::Ref{Clong})
+    mantissa=ccall((:__gmpz_get_d_2exp,_vf_gmp_library),Cdouble,(Ref{Clong},Ref{BigInt}),power,value)
+    mantissa,Int(power[])
+end
 @inline function _vf_mpz_tdiv_qr!(quotient,remainder,numerator,denominator)
     ccall((:__gmpz_tdiv_qr,_vf_gmp_library),Cvoid,
         (Ref{BigInt},Ref{BigInt},Ref{BigInt},Ref{BigInt}),quotient,remainder,numerator,denominator)
@@ -567,6 +572,7 @@ function _vf_psd_integer_payload(n,entrybits,scalars)
     roles=(:prior_pivot,:left_product,:right_product,:numerator,:remainder)
     bytes=_checked_payload_sum("exact positive-semidefinite workspace",
         _checked_array_payload_bytes(Ptr{Cvoid},n,n),
+        _checked_array_payload_bytes(Float64,n+1,n),
         _checked_array_payload_bytes(UInt8,entries+length(roles)+scalars,
             sizeof(BigInt)+Int(limbs)*_vf_gmp_limb_bytes))
     return bits,bytes
@@ -721,13 +727,48 @@ function _vf_storage_integer_workspace(model,P,a,f)
         :admittance_scale,:frequency_scale)
     bytes=_checked_payload_sum("exact positive-real storage workspace",
         _checked_array_payload_bytes(Ptr{Cvoid},n,n),
+        _checked_array_payload_bytes(Float64,n+1,n),
         _checked_array_payload_bytes(Ptr{Cvoid},states,states),
         _checked_array_payload_bytes(UInt8,entries+length(roles),
             sizeof(BigInt)+Int(limbs)*_vf_gmp_limb_bytes))
     return denbits,bits,bytes
 end
 
+# Proof of positive definiteness in Float64 (S. M. Rump, Verification of
+# positive definiteness, BIT 46, 2006). Powers of two scale the diagonal to
+# [1/4,1). If the Cholesky factorization of A-c*I runs to its end, its error
+# is at most (n+2)u*trace(A) to first order in the unit roundoff u; storing A
+# and A-c*I in Float64 adds at most 4u*norm(A). With twice the sum as c the
+# integer matrix is definite. A factorization that stops proves nothing.
+function _vf_definite_in_float(integers)
+    n=size(integers,1)
+    power=Ref{Clong}(0);scaling=Vector{Int}(undef,n);A=Matrix{Float64}(undef,n,n)
+    for i in 1:n
+        integers[i,i]>0 || return false
+        scaling[i]=cld(last(_vf_mpz_frexp(integers[i,i],power)),2)
+    end
+    trace=squares=0.0
+    for j in 1:n,i in 1:j
+        mantissa,exponent=_vf_mpz_frexp(integers[i,j],power)
+        A[i,j]=ldexp(mantissa,exponent-scaling[i]-scaling[j])
+        squares+=(i==j ? 1 : 2)*A[i,j]^2
+        i==j && (trace+=A[i,j])
+    end
+    u=eps(Float64)/2
+    c=2((n+2)*u*trace+4u*sqrt(squares))+n*floatmin(Float64)
+    isfinite(c) || return false
+    for i in 1:n
+        A[i,i]-=c
+    end
+    factor=LinearAlgebra.cholesky!(LinearAlgebra.Symmetric(A);check=false)
+    # A NaN passes the pivot test of some libraries and ends on the diagonal.
+    return issuccess(factor) && all(i->isfinite(A[i,i]),1:n)
+end
+
 function _vf_psd_integer!(integers,previous,left,right,numerator,remainder)
+    # The integers of the exact elimination grow with every step. It decides
+    # only what rounding errors leave open, such as singular matrices.
+    _vf_definite_in_float(integers) && return true
     n=size(integers,1)
     _vf_mpz_set_ui!(previous,1)
     for k in 1:n

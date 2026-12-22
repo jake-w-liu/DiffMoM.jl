@@ -120,6 +120,24 @@ function exercise(root,output)
         value=fill(2. + 1im,1,1)
         @test DiffMoM._vf_pole_pair_psd(-1. + 2im,value;max_bytes=payload)
         @test_throws ArgumentError DiffMoM._vf_pole_pair_psd(-1. + 2im,value;max_bytes=payload-1)
+        # The Float64 proof never accepts what the exact minors refuse. The
+        # smallest eigenvalue is moved a few rounding errors around zero.
+        proven=0
+        for n in 1:4,k in 0:59
+            B=[mod(big(7)^(11i+5j+k),big(2)^60)-big(2)^59 for i in 1:n,j in 1:max(1,n-1)]
+            A=B*transpose(B);change=sum(A[i,i] for i in 1:n)*(k-20)÷big(2)^52
+            integers=Matrix{BigInt}(undef,n,n)
+            for i in 1:n,j in i:n
+                integers[i,j]=integers[j,i]=big(2)^(3i+3j)*(A[i,j]+(i==j ? change : 0))
+            end
+            accepted=DiffMoM._vf_definite_in_float(integers);proven+=accepted
+            @test !accepted || psd_reference(integers)
+        end
+        @test proven>60
+        for integers in (fill(big(0),1,1),fill(big(1),2,2),BigInt[1 big(2)^3000;big(2)^3000 1],BigInt[4 0;0 -1])
+            @test !DiffMoM._vf_definite_in_float(integers)
+        end
+        @test DiffMoM._vf_definite_in_float(BigInt[big(2)^5000 0;0 1])
         # Caller MPFR state is irrelevant to directed Frobenius bounds
         # and exact-integer storage checks, including concurrent callers.
         for bits in (precision(Float64),2precision(Float64)),mode in (RoundNearest,RoundDown,RoundUp)
