@@ -3,8 +3,11 @@
 ## Why does my solve fail right after importing OBJ?
 
 Usually mesh quality issues (non-manifold edges, degenerates, orientation
-conflicts, parts that touch without common vertices). Run `mesh_quality_report`
-and then `repair_mesh_for_simulation`.
+conflicts). Run `mesh_quality_report` and then `repair_mesh_for_simulation`.
+
+Parts that touch without a common edge do not stop the solve. The package gives a
+warning, because no current crosses between them, and the repair does not connect
+them.
 
 ## Why is my run very slow?
 

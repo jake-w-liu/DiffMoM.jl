@@ -46,6 +46,7 @@ println(report.n_duplicate_triangles)
 println(report.n_boundary_edges)
 println(report.n_nonmanifold_edges)
 println(report.n_orientation_conflicts)
+println(report.n_unconnected_edges)
 ```
 
 The report counts structural problems; it does not find disconnected
@@ -67,9 +68,10 @@ Interpret the report fields as follows:
 | Invalid vertex index or repeated index within a face | Rejected |
 | Degenerate triangle | Rejected |
 | Duplicate face in any winding | Rejected |
-| Edge shared by more than two faces | Rejected |
+| Edge shared by more than two faces | Rejected, except with `allow_junctions=true` |
 | Neighboring faces traversing a shared edge in the same direction | Rejected |
 | Boundary edge | Allowed only when the selected boundary policy permits it |
+| Boundary edge that touches another triangle without a common edge (`n_unconnected_edges`) | Allowed with a warning; no current crosses there, and the repair does not connect the surfaces |
 
 ## 3. Repair in memory
 
