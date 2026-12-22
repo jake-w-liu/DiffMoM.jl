@@ -950,7 +950,10 @@ function _sonnet_math_axis(value,op)
     return value
 end
 
-function _sonnet_expr(ex,project,overrides,freq,active,depth::Int=0)
+# `known` keeps the value of every variable met in one evaluation, NaN while it
+# is being evaluated: a chain of variables that each use the one before twice
+# would otherwise double the work at every step.
+function _sonnet_expr(ex,project,overrides,freq,known,depth::Int=0)
     depth<=128 || throw(ArgumentError("native scalar evaluation depth budget exceeded"))
     ex isa Number && return _circuit_stored_real(ex,"native scalar literal")
     if ex isa Symbol
@@ -962,23 +965,25 @@ function _sonnet_expr(ex,project,overrides,freq,active,depth::Int=0)
             return _circuit_stored_real(overrides[name],"native scalar override $name")
         end
         haskey(project.variables,name) || throw(ArgumentError("unknown Sonnet variable $name"))
-        name in active && throw(ArgumentError("cyclic Sonnet variable $name"))
-        push!(active,name)
-        val=_sonnet_expr(_sonnet_parse_scalar(project.variables[name]),project,overrides,freq,active,depth+1)
-        delete!(active,name)
+        if haskey(known,name)
+            isnan(known[name]) && throw(ArgumentError("cyclic Sonnet variable $name"))
+            return known[name]
+        end
+        known[name]=NaN
+        val=_sonnet_expr(_sonnet_parse_scalar(project.variables[name]),project,overrides,freq,known,depth+1)
         # Native quantity variables store the real projection of their
         # finite defining expression. Actual SRES controls retain Inner=3
         # from cmplx(3,4), so abs(Inner)=3 while abs(cmplx(3,4))=5.
         # This also resets imaginary signed zero at a named variable boundary.
         isfinite(val) || throw(ArgumentError("non-finite Sonnet variable $name"))
-        return _circuit_stored_real(real(val),"native variable $name")
+        return known[name]=_circuit_stored_real(real(val),"native variable $name")
     end
     ex isa Expr && ex.head==:call || throw(ArgumentError("unsupported Sonnet expression"))
     if ex.args[1] in (:table1,:table2)
         kind=ex.args[1]
         length(ex.args)==(kind==:table1 ? 3 : 4) || throw(ArgumentError("native $kind has invalid argument count"))
         ex.args[2] isa String || throw(ArgumentError("native table filename must be a literal quoted string"))
-        keys=[_sonnet_expr(x,project,overrides,freq,active,depth+1) for x in ex.args[3:end]]
+        keys=[_sonnet_expr(x,project,overrides,freq,known,depth+1) for x in ex.args[3:end]]
         native_keys=kind===:table1 ? [_sonnet_math_projection(keys[1],"table1 key")] :
             [_sonnet_math_signed_magnitude(keys[1],"table2 row key"),
                 _sonnet_math_projection(keys[2],"table2 column key")]
@@ -991,29 +996,29 @@ function _sonnet_expr(ex,project,overrides,freq,active,depth::Int=0)
     op=ex.args[1];n=length(ex.args)-1
     if op in (:+,:*)
         n==0 && return op===:+ ? 0. : 1.
-        value=_sonnet_expr(ex.args[2],project,overrides,freq,active,depth+1)
+        value=_sonnet_expr(ex.args[2],project,overrides,freq,known,depth+1)
         for i in 3:length(ex.args)
-            argument=_sonnet_expr(ex.args[i],project,overrides,freq,active,depth+1)
+            argument=_sonnet_expr(ex.args[i],project,overrides,freq,known,depth+1)
             value=op===:+ ? value+argument : value*argument
         end
         return value
     elseif op===:-
         n in (1,2) || throw(ArgumentError("native subtraction requires one or two scalar arguments"))
-        a=_sonnet_expr(ex.args[2],project,overrides,freq,active,depth+1)
+        a=_sonnet_expr(ex.args[2],project,overrides,freq,known,depth+1)
         # Native complex phase retains the imaginary signed zero introduced
         # by a unary negative real operand: deg(-1)=-180, but
         # deg(cmplx(-1,0))=180.
         n==1 && return a isa Real ? -ComplexF64(a,0.) : -a
-        return a-_sonnet_expr(ex.args[3],project,overrides,freq,active,depth+1)
+        return a-_sonnet_expr(ex.args[3],project,overrides,freq,known,depth+1)
     elseif op in (:/,:^)
         n==2 || throw(ArgumentError("native $op requires exactly two scalar arguments"))
-        a=_sonnet_expr(ex.args[2],project,overrides,freq,active,depth+1)
-        b=_sonnet_expr(ex.args[3],project,overrides,freq,active,depth+1)
+        a=_sonnet_expr(ex.args[2],project,overrides,freq,known,depth+1)
+        b=_sonnet_expr(ex.args[3],project,overrides,freq,known,depth+1)
         return op===:/ ? a/b : (a isa Real && a<0 ? ComplexF64(a,0.)^b : a^b)
     elseif op in (:atan2,:hypot,:fmod,:max,:min,:cmplx)
         n==2 || throw(ArgumentError("native $op requires exactly two scalar arguments"))
-        a=_sonnet_expr(ex.args[2],project,overrides,freq,active,depth+1)
-        b=_sonnet_expr(ex.args[3],project,overrides,freq,active,depth+1)
+        a=_sonnet_expr(ex.args[2],project,overrides,freq,known,depth+1)
+        b=_sonnet_expr(ex.args[3],project,overrides,freq,known,depth+1)
         isfinite(a) && isfinite(b) || throw(ArgumentError("native $op requires finite arguments"))
         # The native atan2 control maps both signs of zero y to +pi at x<0.
         if op===:atan2
@@ -1044,7 +1049,7 @@ function _sonnet_expr(ex,project,overrides,freq,active,depth::Int=0)
             :asinh,:acosh,:atanh,:exp,:ln,:log10,:db10,:db20,:abs,:mag,
             :real,:imag,:conj,:deg,:rad,:int,:h2p,:p2h,:m2p,:p2m)
         n==1 || throw(ArgumentError("native $op requires exactly one scalar argument"))
-        a=_sonnet_expr(ex.args[2],project,overrides,freq,active,depth+1)
+        a=_sonnet_expr(ex.args[2],project,overrides,freq,known,depth+1)
         op===:sqrt && return sqrt(_sonnet_math_axis(a,op))
         op===:sin && return sin(_sonnet_math_axis(a,op))
         op===:cos && return cos(_sonnet_math_axis(a,op))
@@ -1105,7 +1110,7 @@ function sonnet_variable_value(project::SonnetProject,text::AbstractString;
             max_nodes=scalar_max_nodes,max_line_bytes=scalar_max_line_bytes,expressions=[String(text)])
         project=_sonnet_scalar_project(project,variables)
     end
-    val=_sonnet_expr(_sonnet_parse_scalar(text),project,variables,freq,Set{String}())
+    val=_sonnet_expr(_sonnet_parse_scalar(text),project,variables,freq,Dict{String,Float64}())
     isfinite(val) || throw(ArgumentError("non-finite Sonnet scalar: $text"))
     # Native numeric material fields accept inline complex expressions and
     # store their real part, just like named quantity variables. Actual NOR

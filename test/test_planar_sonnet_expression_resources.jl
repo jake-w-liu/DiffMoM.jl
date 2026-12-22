@@ -2,12 +2,12 @@ module NativeScalarExpressionResourcesTests
 using Test,DiffMoM
 const DM=DiffMoM
 
-prepared(p,ex,variables,active)=DM._sonnet_expr(ex,p,variables,1e9,active)
+prepared(p,ex,variables,known)=DM._sonnet_expr(ex,p,variables,1e9,known)
 function allocation(p,text)
     ex=DM._sonnet_parse_scalar(text)
-    variables=Dict{String,Float64}();active=Set{String}()
-    prepared(p,ex,variables,active)
-    @allocated prepared(p,ex,variables,active)
+    variables=Dict{String,Float64}();known=Dict{String,Float64}()
+    prepared(p,ex,variables,known)
+    @allocated prepared(p,ex,variables,known)
 end
 
 @testset "Native scalar arithmetic avoids per-node function dictionaries" begin
@@ -37,5 +37,13 @@ end
     end
     p.variables["Leaf"]="Branch"
     @test_throws ArgumentError sonnet_variable_value(p,"Branch")
+    # Each variable uses the one before twice. Without the value of the first
+    # use, 40 of them would need 2^40 evaluations.
+    p.variables["x1"]="0.1"
+    for k in 2:40;p.variables["x$k"]="(x$(k-1)+x$(k-1))/2";end
+    @test sonnet_variable_value(p,"x40")==.1
+    @test sonnet_variable_value(p,"x40+x39";variables=Dict("x30"=>4.))==8.
+    p.variables["x1"]="x40"
+    @test_throws ArgumentError sonnet_variable_value(p,"x40")
 end
 end
