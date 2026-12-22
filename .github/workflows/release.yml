@@ -1,0 +1,50 @@
+name: Release
+
+# Adds a GitHub release for every version tag that has none. The release notes are
+# the part of the tagged commit's message below the line "Release notes:".
+"on":
+  push:
+    branches: [main]
+    paths: ['.github/workflows/release.yml']
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+
+jobs:
+  release:
+    name: Add missing releases
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          filter: blob:none
+          sparse-checkout: .github
+      - name: Create a release for each tag without one
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          newest=$(git tag -l 'v*' --sort=v:refname | tail -n 1)
+          for tag in $(git tag -l 'v*' --sort=v:refname); do
+            if gh release view "$tag" --json tagName > /dev/null 2>&1; then
+              echo "$tag has a release."
+              continue
+            fi
+            git log -1 --format=%B "$tag" | tr -d '\r' |
+              sed '1,/^Release notes:$/d' | sed '/^Co-Authored-By:/Id' > notes.md
+            if ! grep -q '[^[:space:]]' notes.md; then
+              echo "::error::The commit of $tag has no release notes."
+              exit 1
+            fi
+            latest=false
+            if [ "$tag" = "$newest" ]; then latest=true; fi
+            gh release create "$tag" --verify-tag --title "DiffMoM $tag" \
+              --notes-file notes.md --latest="$latest"
+          done
