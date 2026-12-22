@@ -120,9 +120,9 @@ y-directed volume currents that occupy the full thickness of one stackup
 thickness. Build one with `vol_level(layer, nx, ny)`, mark `mask` and the
 `connect_*` wall flags exactly as for `sheet_level`, and pass `vols=[...]`
 to `build_planar_basis`, `build_planar_problem`, or `assemble_planar_z`.
-Ports still attach only to sheets; drive a thick conductor through a
-co-located sheet on a bounding interface, or place the volume level on a
-feed-free interior conductor.
+Ports `:volume_west`, `:volume_east`, `:volume_south` and `:volume_north`
+drive a thick conductor at a box wall (`level` counts `vols`); gap and
+terminal ports still need a sheet.
 
 Where a sheet rooftop samples the interface modal voltage `V(f,s)`, a
 volume rooftop sees the layer's full voltage profile. Its axial kernels are
