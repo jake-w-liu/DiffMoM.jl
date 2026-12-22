@@ -193,6 +193,25 @@ end
     end
 end
 
+# GMRES solves a scaled copy of a matrix with small entries, as for a geometry in
+# millimetres. The limit named in the error message has to include this copy.
+@testset "The announced memory of an iterative search suffices" begin
+    system = ComplexF64[30-60im -20im; -20im 40+50im]
+    unit = Matrix{ComplexF64}(I, 2, 2)
+    first_mode = ComplexF64[1 0; 0 0]
+    for scale in (1.0, 2.0^-30)
+        problem = (scale * system, [scale * unit], scale * ComplexF64[1, 2im])
+        options = (solver=:gmres, maxiter=1, verbose=false)
+        for search in (limit -> optimize_lbfgs(problem..., unit, [1.0]; max_workspace_bytes=limit, options...),
+                       limit -> optimize_directivity(problem..., first_mode, unit, [1.0]; max_workspace_bytes=limit, options...))
+            refusal = try search(1) catch err; sprint(showerror, err) end
+            announced = parse(Int, match(r"requires (\d+) raw bytes", refusal)[1])
+            @test_throws ArgumentError search(announced - 1)
+            @test length(last(search(announced))) == 2
+        end
+    end
+end
+
 # The trial that a line search accepts is the next iterate. Its solutions also
 # give the gradient there, so a design needs one solve for every angle.
 @testset "Every design of a search is solved once" begin

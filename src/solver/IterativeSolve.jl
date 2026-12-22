@@ -239,6 +239,12 @@ function _gmres_scaled_operator(A::_GMRESSparseTriangle, shift::Int, label::Abst
     return A isa Hermitian ? Hermitian(scaled, triangle) : LinearAlgebra.Symmetric(scaled, triangle)
 end
 
+# Krylov compares both the Arnoldi norm and the triangular pivot
+# against eps(Float64)^(3/4) in absolute units. Leave headroom for
+# vectors that nearly lie in the current Krylov subspace.
+_gmres_extreme_exponent(exponent::Int) =
+    exponent != typemin(Int) && (exponent < -16 || exponent > 128)
+
 function _gmres_scaled_problem(
         A::AbstractMatrix,
         rhs::Vector{ComplexF64},
@@ -262,12 +268,7 @@ function _gmres_scaled_problem(
                         typemin(Int) :
                         _gmres_max_component_exponent(operator_values)
     rhs_exponent = _gmres_max_component_exponent(rhs)
-    # Krylov compares both the Arnoldi norm and the triangular pivot
-    # against eps(Float64)^(3/4) in absolute units. Leave headroom for
-    # vectors that nearly lie in the current Krylov subspace.
-    operator_extreme = operator_exponent != typemin(Int) &&
-                       (operator_exponent < -16 ||
-                        operator_exponent > 128)
+    operator_extreme = _gmres_extreme_exponent(operator_exponent)
     rhs_extreme = any(
         value -> _ieee_dense_extreme_factor(value, Float64), rhs)
     copy_for_adjoint = promote_adjoint && operator_values !== nothing

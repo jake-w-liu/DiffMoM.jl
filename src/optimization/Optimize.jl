@@ -157,6 +157,17 @@ function _print_optimizer_gmres(preconditioner)
     println("  GMRES solver: NF preconditioned ($detail, nnz=$ratio%)")
 end
 
+# GMRES solves a scaled copy of a system whose matrix has only small entries, for
+# example from a geometry in millimetres. A mass preconditioner removes the unit.
+function _optimizer_gmres_workspace_bytes(
+        Z::Matrix{ComplexF64}, memory::Int, preconditioned::Bool)
+    system_size = size(Z, 1)
+    copied = !preconditioned &&
+             _gmres_extreme_exponent(_gmres_max_component_exponent(Z))
+    copy_bytes = copied ? sizeof(ComplexF64) * (length(Z) + system_size) : 0
+    return _gmres_workspace_bytes(system_size, memory) + copy_bytes
+end
+
 function _optimizer_gmres_forward(
         system::AbstractMatrix,
         rhs::AbstractVector,
@@ -1135,7 +1146,8 @@ function optimize_lbfgs(Z_efie::Matrix{ComplexF64},
         6, history_parameter_vectors, "L-BFGS workspace")
     gmres_workspace_payload =
         solver == :gmres && !iszero(evaluation_limit) ?
-        _gmres_workspace_bytes(N_sys, gmres_memory) : 0
+        _optimizer_gmres_workspace_bytes(
+            Z_efie, gmres_memory, preconditioned) : 0
     workspace_bytes = if iszero(evaluation_limit)
         _optimizer_raw_work_bytes(
             N_sys,
@@ -1578,7 +1590,8 @@ function optimize_directivity(Z_efie::Matrix{ComplexF64},
         7, history_parameter_vectors, "directivity workspace")
     gmres_workspace_payload =
         solver == :gmres && !iszero(evaluation_limit) ?
-        _gmres_workspace_bytes(N_sys, gmres_memory) : 0
+        _optimizer_gmres_workspace_bytes(
+            Z_efie, gmres_memory, preconditioned) : 0
     workspace_bytes = if iszero(evaluation_limit)
         _optimizer_raw_work_bytes(
             N_sys,
