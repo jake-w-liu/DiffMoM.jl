@@ -122,3 +122,26 @@ end
     while lo+1<hi; mid=(lo+hi)>>>1; fits(mid;mm=nb) ? hi=mid : lo=mid; end
     @test hi>fixed
 end
+
+@testset "planar FFT: accuracy does not depend on the unit of length" begin
+    # The same strip with a via, drawn with cells of 1 mm and, at 1000 times
+    # the frequency, of 1 um. Maxwell's equations give the same S matrix.
+    function strip(d)
+        grid = CellGrid(16d, 8d, 16, 8)
+        stack = PlanarStackup([PlanarLayer(4, 1, d), PlanarLayer(1, 1, 6d)],
+            TERM_GND, TERM_GND, grid.a, grid.b)
+        metal = sheet_level(1, 16, 8)
+        metal.mask[:, 4:5] .= true
+        metal.connect_west[4:5] .= true; metal.connect_east[4:5] .= true
+        via = via_level(1, 16, 8)
+        via.uni[8, 4:5] .= true; via.tap[8, 4:5] .= true
+        return build_planar_problem(stack, grid, [metal],
+            [PlanarPort(1, :west, 4:5, 50.), PlanarPort(1, :east, 4:5, 50.)]; vias=[via])
+    end
+    exact = solve_planar(strip(1e-3), 3e9; method=:dense).s
+    for (d, f) in ((1e-3, 3e9), (1e-6, 3e12))
+        fast = solve_planar(strip(d), f; method=:ufft, max_memory=1000)
+        @test maximum(abs, fast.s - exact) < 1e-9
+        @test maximum(fast.relative_residuals) <= 1e-9
+    end
+end
