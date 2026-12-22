@@ -254,7 +254,7 @@ unique section, cached, with user modal-grid overrides rescaled as a
 density on each standard's own feed length). As in the native program n is
 the declared length: that of the plane, or the calibration length of
 `NONE <len>`. Without one the standard has at least 8 cells and about
-0.3 rad, but is not longer than three cross-sections of the box, where the
+0.35 rad, but is not longer than three cross-sections of the box, where the
 fields of its two ends have decayed. `-d` removes
 every wall launch even without `DRP` records (Lite de-embeds `nodrp`
 identically). Ports that share a number, or carry it with a minus sign, are

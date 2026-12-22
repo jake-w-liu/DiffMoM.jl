@@ -287,7 +287,7 @@ The Frobenius norm $\|\mathbf{U}_k\mathbf{V}_k'\|_F$ is updated incrementally wi
 
 The column pivot selection (step 2) chooses the column where the current residual row has the largest magnitude. This greedy strategy tends to capture the most significant interactions first, so the approximation converges rapidly.
 
-The row pivot selection (step 6) exploits the observation that the column with the largest new contribution $|u_k[i]|$ is likely to reveal additional structure when used as the next pivot row.
+The row pivot selection (step 6) exploits the observation that the row with the largest new contribution $|u_k[i]|$ is likely to reveal additional structure when used as the next pivot row.
 
 Together, these heuristics make ACA converge in $O(k)$ steps for a rank-$k$ block, with each step requiring $O(m + n)$ entry evaluations. The total cost per block is therefore $O(k(m + n))$.
 

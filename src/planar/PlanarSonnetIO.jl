@@ -3412,7 +3412,7 @@ end
 
 # Cells of a feed's shorter standard: as long as the declared plane or
 # calibration length `len`, as in the native program. Without one, enough
-# cells for ~0.3 rad of electrical length at the highest stackup epsilon, but
+# cells for 0.35 rad of electrical length at the highest stackup epsilon, but
 # not more than for three cross-sections of the box: the fields of the two
 # ends have decayed there.
 function _sonnet_feed_cells(prob,port,freq,len=0.)
