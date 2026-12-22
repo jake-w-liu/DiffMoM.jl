@@ -679,7 +679,10 @@ polarizabilities.
 ### `planewave_em_dda_3d(grid, k_vec, E0, pol; eta0=376.730313668)`
 
 Evaluate the transverse plane-wave incident electric and magnetic fields at
-voxel centers, with `H = k_hat x E / eta0`.
+voxel centers, with `H = k_hat x E / eta0`. Keep the default `eta0` for solutions
+with `eps_r` and `mu_r` or with explicit polarizabilities, which always use it.
+Only the methods for a `BianisotropicMaterial3D` accept another value, and then both
+must agree.
 
 **Parameters:**
 

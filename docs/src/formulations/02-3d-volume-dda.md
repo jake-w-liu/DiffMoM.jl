@@ -345,7 +345,8 @@ with the $e^{-ikr}$ radial factor pulled out front. The bistatic radar cross
 section follows from the amplitude:
 
 ```math
-\sigma(\hat{\mathbf{r}}) = 4\pi\,\lvert\mathbf{F}(\hat{\mathbf{r}})\rvert^2.
+\sigma(\hat{\mathbf{r}}) = 4\pi\,\lvert\mathbf{F}(\hat{\mathbf{r}})\rvert^2
+   \quad\text{for } \lvert\mathbf{E}^{\text{inc}}\rvert = 1.
 ```
 
 ---

@@ -820,6 +820,10 @@ end
 
 Evaluate transverse plane-wave electric and magnetic incident fields at voxel
 centers. Returns `(E_inc, H_inc)` with `H = khat x E / eta0`.
+
+Keep the default `eta0` for solutions with `eps_r` and `mu_r` or with explicit
+polarizabilities, which always use it. Only the methods for a
+`BianisotropicMaterial3D` accept another value, and then both must agree.
 """
 function planewave_em_dda_3d(grid::VoxelGrid3D, k_vec::Vec3, E0, pol;
                              eta0::Real=_ETA0_DDA)
