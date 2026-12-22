@@ -219,3 +219,14 @@ end
     @test cross==[min(abs(i-21),abs(j-21))<=.15*41/4 && max(abs(i-21),abs(j-21))<=41/4 for i in 1:41,j in 1:41]
     @test_throws ArgumentError cells("%ADD10C,-1*%D10*X0Y0D03*")
 end
+
+@testset "Gerber file attribute for negative polarity" begin
+    # A plane layer: the drawn circle is a clearance of 1 mm.
+    grid=CellGrid(4e-3,4e-3,40,40);flash="%ADD10C,1*%D10*X2000000Y2000000D03*M02*"
+    metal(head)=artwork_cell_masks(_test_gerber_text(head*flash),grid)["metal"]
+    pad=[hypot(i-20.5,j-20.5)<=5 for i in 1:40,j in 1:40]
+    @test metal("%TF.FilePolarity,Negative*%")==.!pad
+    @test metal("%TF.FilePolarity,Positive*%")==pad
+    # IPNEG inverts the drawing and the attribute its meaning.
+    @test metal("%IPNEG*%%TF.FilePolarity,Negative*%")==pad
+end

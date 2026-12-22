@@ -29,7 +29,9 @@ forms are read too: `SRX1Y1` in the header or at the end of a repeat, a new
 `SR` inside an open one, and an open repeat at the end of the file.
 
 Negative images are complemented over the explicitly selected analysis
-window. Legacy MI/SF/OF/IR transforms execute in the required order,
+window. An image is negative after `IPNEG` or with the file attribute
+`.FilePolarity,Negative`, which marks plane layers drawn as clearances and
+most solder masks; both together give a positive image. Legacy MI/SF/OF/IR transforms execute in the required order,
 independent of their record order. MI and SF change coordinate paths while
 preserving aperture geometry and repeat spacing; IR rotates the complete
 image. Nonuniform SF retains analytic elliptical strokes and curved regions.

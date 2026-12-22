@@ -215,7 +215,8 @@ formats and MI/SF/OF/IR image transforms. Nonuniform SF scales coordinate
 paths into analytic ellipses while preserving aperture dimensions and
 step/repeat spacing; AS is retained as device metadata. Local aperture
 holes remain transparent. `layer` selects the output
-technology name. Image inversion is explicit over the later analysis grid.
+technology name. Image inversion is explicit over the later analysis grid;
+it follows from `IPNEG` or from the file attribute `.FilePolarity,Negative`.
 Unknown records reject the file; no conductive objects are silently omitted.
 `max_bytes` bounds input and a conservative owned geometry payload estimate."""
 function read_gerber(path::AbstractString;layer::AbstractString=splitext(basename(path))[1],
@@ -499,5 +500,7 @@ function read_gerber(path::AbstractString;layer::AbstractString=splitext(basenam
         end
     end
     finished || throw(ArgumentError("Gerber file lacks end-of-file command"))
+    # This attribute says that the image shows where the material is absent.
+    get(fileattrs,".FilePolarity",nothing)==["Negative"] && (negative=!negative)
     return PlanarArtwork(abspath(path),objects,fileattrs,negative ? Set([String(layer)]) : Set{String}(),unit)
 end
