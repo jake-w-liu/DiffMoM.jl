@@ -1,10 +1,11 @@
 export PlanarCurrentMap, planar_current_maps, write_planar_current_csv
 
-"""Cell-centre current samples for one sheet, volume or via level.
+"""Cell-centre current samples for one sheet, volume, via or brick level.
 `jx`, `jy`, `jz` are phasors in A/m for `kind=:sheet`, and A/m² for
-`kind=:volume` or `:via`. `z` is the sampled height, while `zmin:zmax`
+`kind=:volume`, `:via` or `:brick` (the polarization current of a dielectric
+brick). `z` is the sampled height, while `zmin:zmax`
 identifies the level's extent. `level` indexes the corresponding problem
-array; `mask` marks conductor cells. Each array is indexed `[i,j]`.
+array; `mask` marks conductor or brick cells. Each array is indexed `[i,j]`.
 """
 struct PlanarCurrentMap
     kind::Symbol
@@ -201,8 +202,8 @@ squared wave norms. Supplied phasors must remain finite and preserve nonzero
 real and imaginary components in stored ComplexF64 values.
 Via and volume samples lie at `z_fraction` of their layer
 height; tapered via currents vary linearly with this height. Sheet maps
-are surface current in A/m; volume and via maps are current density in
-A/m². No cell interpolation or smoothing is applied.
+are surface current in A/m; volume, via and brick maps are current density
+in A/m². No cell interpolation or smoothing is applied.
 """
 function planar_current_maps(result::Union{PlanarResult,PlanarUFFTResult};
         port::Integer=1, voltages=nothing, incident_waves=nothing,

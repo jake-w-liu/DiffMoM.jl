@@ -14,8 +14,8 @@
 #
 #   Huray "snowball" (N spherical nodules of radius r per flat area A):
 #     K = 1 + (3/2) * (N*4*pi*r^2/A) / (1 + delta/r + delta^2/(2 r^2))
-#   the magnetic-screening term vanishes for delta << r (large nodules
-#   behave flat) and saturates for delta >> r.
+#   for delta << r the nodules add 3/2 of their surface to that of the
+#   flat conductor; for delta >> r the field passes through them and K = 1.
 #
 # Both factors correct the dissipative power; applying them to the full
 # complex Zs (default) also scales the internal inductance, matching the

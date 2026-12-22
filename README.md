@@ -209,7 +209,7 @@ or resource investigations. Start it by hand, or push a commit to `main` whose
 message contains `[full]`.
 Full validation runs sequential groups in fresh Julia processes to release
 compiler state between groups; any failed group fails the full run.
-GitHub distributes those groups across six independent jobs. Every job must
+GitHub distributes those groups across twelve independent jobs. Every job must
 pass, while a local full run still executes all groups sequentially.
 The scientific-kernel, planar, and resource files named `test_focused_*` are
 small substitutes for broader full-mode checks and run only in focused mode.
