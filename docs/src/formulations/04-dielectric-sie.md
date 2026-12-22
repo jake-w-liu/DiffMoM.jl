@@ -162,7 +162,7 @@ Triangles that do not touch but lie closer than their own size are treated in th
 
 In a strongly lossy body the wave decays within a fraction of a triangle, and the kernel without its static part is no longer smooth there. If $-\operatorname{Im}(k)\sqrt{A}$ exceeds 0.3 for a triangle of area $A$, the $T$ blocks of touching and close triangles therefore integrate the whole wave $e^{-ikR}/R$ over the source triangle. In polar coordinates the radial integral is elementary, and smooth integrals along the three edges remain, whatever the decay is.
 
-The mesh has to resolve the currents on the surface, but not the skin depth. For a sphere with $k_0 a = 1$ and 120 edges, the far field and the absorbed power deviate from the Mie series as follows:
+The mesh has to resolve the currents on the surface, but not the skin depth. For a sphere with $k_0 a = 1$ and 120 edges, the far field and the absorbed power of PMCHWT deviate from the Mie series as follows. The Müller option needs a finer mesh (Section 6.3).
 
 | $\varepsilon_r$ | Edge length / skin depth | Far field | Absorbed power |
 |---|---:|---:|---:|
@@ -242,7 +242,7 @@ Both formulations discretize the same boundary-value problem, and their solution
 | 120 | 0.15 % | 54 | 35 | 1.9 % | 16 | 7 |
 | 480 | 0.03 % | 104 | 155 | 0.5 % | 17 | 7 |
 
-- **PMCHWT** is the default. On the same mesh it is roughly ten times more accurate, and the factor grows with the contrast. With $\varepsilon_r = 12$ and 120 edges the errors are 0.2 % and 6 %.
+- **PMCHWT** is the default. On the same mesh it is roughly ten times more accurate, and the factor grows with the contrast. With $\varepsilon_r = 12$ and 120 edges the errors are 0.2 % and 6 %. In a strongly lossy body the absorbed power suffers most. For $\varepsilon_r = 1 - 10^4 i$, Müller gives 9 % too little with 120 edges and 2.6 % with 480, PMCHWT 1.9 % and 0.4 %.
 - **Müller** suits iterative solutions on fine meshes, and bodies much smaller than the wavelength. For $k_0 a = 0.01$ and 120 edges its condition number is 2, that of PMCHWT is $4\cdot 10^5$. At $k_0 a = 10^{-6}$ PMCHWT loses the far field in rounding errors, and Müller still reaches 0.3 %. Plan a finer mesh than for PMCHWT, and compare two meshes.
 
 Near a body much smaller than the wavelength, only the far field and one of the two near fields keep their accuracy. The table shows the error of the scattered magnetic field of the sphere with $\varepsilon_r = 4$ and 120 edges, at a distance of $1.6a$ to $2a$ from its centre. For a magnetic body the same holds for the electric field.
