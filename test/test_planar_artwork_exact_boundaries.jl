@@ -246,7 +246,9 @@ end
         path=joinpath(directory,"features")
         write(path,"UNITS=MM\n\$0 custom\nP 0 0 0 P 0 0\n")
         artwork=read_odb_features(path;symbol_resolver=name->transformed,max_bytes=1_000_000)
-        @test only(values(artwork_cell_masks(artwork,grid;offset=(0.,-2y))))[1,1]
+        # The sampling point of the only cell is this point of the edge.
+        offset=(D._planar_sample(grid,1,1)-x,D._planar_sample(grid,2,1)-y)
+        @test only(values(artwork_cell_masks(artwork,grid;offset)))[1,1]
     end
     # Stored centerline radius and literal endpoints share the same bounds.
     for clockwise in (false,true),start in ((.125,0.),(.25,.375)),stop in ((0.,.125),start)

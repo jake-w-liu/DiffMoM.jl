@@ -43,7 +43,7 @@ _geometry_component(ground,type,pins)="SMD 0 \"X1\"\nID 7\nGNDREF $ground\nTYPE 
     # electrically short, which leaves the ideal junction of three 50 ohm
     # lines with Sii=-1/3 and Sij=2/3.
     response=(p,c,f)->(response=ComplexF64.(1e4*(3I-ones(3,3))),format=:y,z0=50)
-    solve(ground)=solve_sonnet_project(project(ground),1e6;raw=true,mx=24,my=16,
+    solve(ground)=solve_sonnet_project(project(ground),1e6;raw=true,mx=48,my=32,
         component_response=response)
     floating=solve("FLOAT")
     @test floating.s≈(2ones(3,3)-3I)/3 atol=1e-3

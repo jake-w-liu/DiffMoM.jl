@@ -16,11 +16,11 @@ include(joinpath(@__DIR__, "helpers", "native_raster_budget_error.jl"))
             path=joinpath(dir,"layers_$count.son");write(path,text)
             for limit in (0,-1,BigInt(typemax(Int))+1,typemax(UInt128),1.5)
                 message=_native_raster_budget_error(()->solve_sonnet_project(path,1e9;
-                    raw=true,max_bytes=limit,mx=8,my=8))
+                    raw=true,max_bytes=limit,mx=16,my=16))
                 @test occursin("max_bytes",message)
             end
             reject=()->_native_raster_budget_error(()->solve_sonnet_project(path,1e9;
-                raw=true,max_bytes=0,mx=8,my=8))
+                raw=true,max_bytes=0,mx=16,my=16))
             reject()
             bytes=minimum(@allocated(reject()) for _ in 1:3)
             @test bytes<25000
@@ -31,8 +31,8 @@ include(joinpath(@__DIR__, "helpers", "native_raster_budget_error.jl"))
             solve_sonnet_project(joinpath(dir,"missing.son"),1e9;max_bytes=0)))
         small=joinpath(dir,"layers_2.son")
         direct=solve_sonnet_project(read_sonnet_project(small),1e9;
-            raw=true,grid=(8,8),mx=8,my=8)
-        result=solve_sonnet_project(small,1e9;raw=true,grid=(8,8),mx=8,my=8)
+            raw=true,grid=(8,8),mx=16,my=16)
+        result=solve_sonnet_project(small,1e9;raw=true,grid=(8,8),mx=16,my=16)
         @test result.s==direct.s && result.y==direct.y
         @test result.raw.currents==direct.raw.currents
         circuit=joinpath(dir,"dc_resistor.son")

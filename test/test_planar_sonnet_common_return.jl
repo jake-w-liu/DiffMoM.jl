@@ -117,8 +117,8 @@ end
         @test binding.response≈actualchild.s rtol=1e-12
         @test length(files.circuits)==2 && length(files.sources)==3
         @test all(source->source.sha256==bytes2hex(sha256(source.bytes)),values(files.sources))
-        loaded=solve_sonnet_project(files;raw=true,mx=32,my=40)
-        direct=solve_sonnet_project(p,f;grid=(32,40),raw=true,mx=32,my=40,
+        loaded=solve_sonnet_project(files;raw=true,mx=64,my=80)
+        direct=solve_sonnet_project(p,f;grid=(32,40),raw=true,mx=64,my=80,
             component_response=(p,records,f)->(;response=actualchild.s,format=:s,z0=actualchild.z0))
         @test maximum(abs,loaded.s-direct.s)<1e-10
         waves=ComplexF64[.2+.3im,-.4im]
@@ -129,7 +129,7 @@ end
         before=copy(binding.response);bytes=copy(files.sources[realpath(primitive)].bytes)
         write(primitive,replace(read(primitive,String),"R=5"=>"R=9"))
         @test binding.response==before && files.sources[realpath(primitive)].bytes==bytes
-        @test solve_sonnet_project(files;raw=true,mx=32,my=40).s==loaded.s
+        @test solve_sonnet_project(files;raw=true,mx=64,my=80).s==loaded.s
         @test only(sonnet_component_files(p,f;grid=(32,40)).bindings).response!=before
         calls=Ref(0);reference=f->(calls[]+=1;50.)
         @test_throws ArgumentError sonnet_component_files(p,f;max_bytes=1000,requested_reference=reference)

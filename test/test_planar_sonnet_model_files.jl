@@ -565,7 +565,7 @@ END VARSWP
         plan=sonnet_component_files(p,300e6;grid=(32,40))
         @test length(plan.bindings)==1
         write(child,"CORRUPT")
-        result=solve_sonnet_project(plan;raw=true,mx=32,my=40)
+        result=solve_sonnet_project(plan;raw=true,mx=64,my=80)
         @test isfinite(result.s[2,1])
         @test result isa DiffMoM.SonnetFloatingResult
         @test result.model_files!==nothing &&
@@ -586,30 +586,24 @@ end
     @test DiffMoM._sonnet_component_floating(floatfile,only(floatfile.components))
     plan=sonnet_component_files(floatfile,300e6;grid=(32,40))
     @test length(plan.bindings)==1
-    result=solve_sonnet_project(plan;raw=true,mx=32,my=40)
+    result=solve_sonnet_project(plan;raw=true,mx=64,my=80)
     @test result isa DiffMoM.SonnetFloatingResult
     @test isfinite(result.s[2,1]) && isfinite(result.s[1,1])
     @test result.model_files!==nothing &&
         length(result.model_files.bindings)==1
-    # The coarse (1x) UFFT mode grid wraps the asymmetric geometry into a
-    # small non-reciprocity; the default 2x modes restore sub-1e-14
-    # symmetry. The gate below documents the coarse-spectral artifact.
-    @test abs(result.s[1,2]-result.s[2,1])<2e-3
-    @test opnorm(result.s)<=1+2e-3
-    full=solve_sonnet_project(plan;raw=true)
-    @test abs(full.s[1,2]-full.s[2,1])<1e-12
-    @test opnorm(full.s)<=1+1e-10
+    @test abs(result.s[1,2]-result.s[2,1])<1e-12
+    @test opnorm(result.s)<=1+1e-10
     # The auto-staged solve consumes an identical frozen snapshot.
-    direct=solve_sonnet_project(floatfile,300e6;raw=true,mx=32,my=40)
+    direct=solve_sonnet_project(floatfile,300e6;raw=true,mx=64,my=80)
     @test direct.s≈result.s rtol=1e-12
     # The callback path with the same network must agree with the staged
     # binding (the common is identical, only the provider differs).
     binding=only(plan.bindings)
-    callback=solve_sonnet_project(floatfile,300e6;raw=true,mx=32,my=40,
+    callback=solve_sonnet_project(floatfile,300e6;raw=true,mx=64,my=80,
         component_response=(p,c,f)->(response=binding.response,format=:s,z0=binding.z0))
     @test callback.s≈result.s rtol=1e-12
     # Staged guards mirror the ordinary path.
-    @test_throws ArgumentError solve_sonnet_project(plan,400e6;raw=true,mx=32,my=40)
+    @test_throws ArgumentError solve_sonnet_project(plan,400e6;raw=true,mx=64,my=80)
     @test_throws ArgumentError sonnet_floating_model(floatfile,300e6;grid=(16,16),
         _model_files=plan)
     @test_throws ArgumentError sonnet_floating_model(floatfile,300e6;grid=(32,40),
@@ -703,7 +697,7 @@ END VARSWP
         @test count(c->DiffMoM._sonnet_component_floating(p,c),p.components)==1
         plan=sonnet_component_files(p,300e6;grid=(32,40))
         @test length(plan.bindings)==2
-        result=solve_sonnet_project(plan;raw=true,mx=32,my=40)
+        result=solve_sonnet_project(plan;raw=true,mx=64,my=80)
         @test result isa DiffMoM.SonnetFloatingResult
         @test isfinite(result.s[2,1]) && isfinite(result.s[1,1])
         # The model circuit carries exactly the two attached file networks;
@@ -768,12 +762,12 @@ SMDP 0 137.5""";count=1),
         plan3=sonnet_component_files(p3,300e6;grid=(32,40))
         @test length(plan3.bindings)==2 &&
             any(b->b.geometry_labels==[5,6,7],plan3.bindings)
-        staged3=solve_sonnet_project(plan3;raw=true,mx=32,my=40)
+        staged3=solve_sonnet_project(plan3;raw=true,mx=64,my=80)
         @test staged3 isa DiffMoM.SonnetFloatingResult
         @test all(isfinite,staged3.s)
         s2=only(filter(b->length(b.geometry_labels)==2,plan3.bindings)).response
         z2=only(filter(b->length(b.geometry_labels)==2,plan3.bindings)).z0
-        callback3=solve_sonnet_project(p3,300e6;grid=(32,40),raw=true,mx=32,my=40,
+        callback3=solve_sonnet_project(p3,300e6;grid=(32,40),raw=true,mx=64,my=80,
             component_response=(pp,c,f)->count(r->first(r.tokens)=="SMDP",c)==3 ?
                 (response=s3,format=:s,z0=50.) : (response=s2,format=:s,z0=z2))
         @test callback3.s≈staged3.s rtol=1e-12

@@ -130,7 +130,7 @@ coarse=joinpath(@__DIR__,"fixtures","native_box_port_attachment","cases","attach
 @testset "contracted source: measured owned output and compact storage" begin
     # Both shapes retain their already qualified native assembly controls.
     for (name,fixture,frequency,grid,modes) in (("triangle",triangle,1e6,(20,20),(40,40)),
-            ("coarse_attachment",coarse,1e9,(8,8),(8,8))),method in (:dense,:dense_fft)
+            ("coarse_attachment",coarse,1e9,(8,8),(16,16))),method in (:dense,:dense_fft)
         model=sonnet_planar_problem(read_sonnet_project(fixture);freq=frequency,
             grid,_materials=true,_details=true)
         prob=model.problem;C=Matrix{Float64}(I,length(prob.ports),length(prob.ports))
