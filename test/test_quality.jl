@@ -23,9 +23,9 @@ Aqua.test_all(DiffMoM)
 # Reviewed non-public implementation boundaries; new names fail this gate.
 # EzXML 1.2.3 documents StreamReader/XMLError as public but does not export them.
 const _NONPUBLIC_QUALIFIED_ACCESS_ALLOWLIST = (
-    :AbstractSparseMatrixCSC, :IEEEFloat, :ILUFactorization, :RefValue,
-    :StreamReader, :UMFPACK, :XMLError, :checked_add, :checked_mul,
-    :decompose, :gecon!, :mightalias, :promote_op, :setindex,
+    :AbstractSparseMatrixCSC, :CHOLMOD, :IEEEFloat, :ILUFactorization,
+    :RefValue, :StreamReader, :UMFPACK, :XMLError, :checked_add, :checked_mul,
+    :decompose, :gecon!, :mightalias, :promote_op, :setindex, :symbolic,
 )
 
 @test check_no_implicit_imports(DiffMoM) === nothing

@@ -3,6 +3,27 @@ using LinearAlgebra
 using SparseArrays
 using DiffMoM
 
+@testset "Conditioning demands the memory of the sparse factor" begin
+    mesh = make_rect_plate(1.0, 1.0, 30, 30)
+    plate = assemble_rwg_gram(mesh, build_rwg(mesh))
+    full = [1 / (1 + abs(i - j)) for i in 1:200, j in 1:200]
+    for (mass, limit) in ((plate, 25_000_000), (full, 15_000_000))
+        m = size(mass, 1)
+        information = [cis(0.1i * j) for i in 1:3, j in 1:m]
+        observations = information * ones(m)
+        condition(limit) = condition_error_observations(
+            mass, information, observations; max_work_bytes=limit)
+        @test norm(information * condition(limit).mean_coefficients - observations) <
+            1e-10 * norm(observations)
+
+        _, _, factor_entries = DiffMoM._analyze_sparse_cholesky(sparse(mass))
+        reserved = Base.summarysize((mass, information, observations)) +
+            DiffMoM._conditioning_work_bytes(m, 3, nnz(sparse(mass)), factor_entries)
+        @test_throws ArgumentError condition(reserved - 1)
+        @test (@allocated condition(reserved)) <= reserved <= limit
+    end
+end
+
 @testset "Conditioning defers collection only within both workspace bounds" begin
     policy = DiffMoM._conditioning_can_defer_collection
     # Both the caller's ceiling and the OS estimate include the discarded
@@ -34,7 +55,8 @@ using DiffMoM
     released = Base.summarysize(fine_mass)
     retained = DiffMoM._error_system_storage_bytes(system)
     rows_bytes = DiffMoM._checked_array_payload_bytes(ComplexF64, 8, nc)
-    condition_work = DiffMoM._conditioning_work_bytes(m, 0)
+    _, _, factor_entries = DiffMoM._analyze_sparse_cholesky(mass)
+    condition_work = DiffMoM._conditioning_work_bytes(m, 0, nnz(mass), factor_entries)
     condition_inputs = Base.summarysize((mass, information, observations))
     outer_inputs = Base.summarysize((probes, information, observations))
     nt = ntriangles(pair.fine_mesh)
@@ -43,7 +65,8 @@ using DiffMoM
     merge_bytes = 10sizeof(Int) * profile.entry_count +
                   5sizeof(Float64) * profile.entry_count +
                   sizeof(Int) * (nf + 1) + sizeof(Float64) * nt
-    cap = retained + max(rows_bytes + condition_work,
+    # Before the mass exists, only its diagonal is certain.
+    cap = retained + max(rows_bytes + DiffMoM._conditioning_work_bytes(m, 0, m, m),
         rows_bytes + profile.work_bytes + merge_bytes,
         outer_inputs + condition_inputs + condition_work)
 

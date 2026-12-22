@@ -26,7 +26,7 @@ using DiffMoM, LinearAlgebra, Test
         # The ordinary factorization fits, but a wide residual recovery
         # must reserve its additional working storage before allocating it.
         ordinary_budget = Base.summarysize((mass, information, observations)) +
-                          DiffMoM._conditioning_work_bytes(2, 2)
+                          DiffMoM._conditioning_work_bytes(2, 2, 4, 4)
         @test_throws ArgumentError condition_error_observations(
             mass, information, observations; max_work_bytes=ordinary_budget)
     end

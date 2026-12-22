@@ -43,17 +43,40 @@ function _validate_conditioning(conditioning::ResidualConditioning)
     return nothing
 end
 
-function _conditioning_work_bytes(m::Int, q::Int)
-    # Reserve worst-case sparse Cholesky fill, native/extracted factors,
-    # sparse indices, SVD work and conversion copies before factorization.
+function _conditioning_work_bytes(
+        m::Int, q::Int, mass_entries::Int, factor_entries::Int)
+    # Reserve conversion copies and symbolic analysis of the mass, native and
+    # extracted Cholesky factors, sparse indices and SVD work.
     return _checked_payload_sum(
         "residual conditioning",
-        _checked_array_payload_bytes(ComplexF64, 8, m, m),
-        _checked_array_payload_bytes(Int, 4, m, m),
+        _checked_array_payload_bytes(ComplexF64, 6, mass_entries),
+        _checked_array_payload_bytes(Int, 6, mass_entries),
+        _checked_array_payload_bytes(ComplexF64, 4, factor_entries),
+        _checked_array_payload_bytes(Int, 4, factor_entries),
         _checked_array_payload_bytes(ComplexF64, 10, m, q),
         _checked_array_payload_bytes(ComplexF64, 4, q, q),
         _checked_array_payload_bytes(ComplexF64, 12, m),
-        _checked_array_payload_bytes(Int, 8, m))
+        _checked_array_payload_bytes(Int, 24, m))
+end
+
+# Entries that a sparse copy of the matrix can have.
+_sparse_copy_entries(matrix::AbstractMatrix) = length(matrix)
+_sparse_copy_entries(matrix::AbstractSparseMatrix) = nnz(matrix)
+_sparse_copy_entries(matrix::LocalMassMatrix) = length(matrix.vals)
+_sparse_copy_entries(matrix::Union{Hermitian,LinearAlgebra.Symmetric}) =
+    min(length(matrix), 2 * _sparse_copy_entries(parent(matrix)))
+
+# The symbolic analysis gives the number of entries of the Cholesky factor
+# before the factor is allocated.
+function _analyze_sparse_cholesky(matrix::SparseMatrixCSC)
+    source = SparseArrays.CHOLMOD.Sparse(Hermitian(matrix))
+    factor = SparseArrays.CHOLMOD.symbolic(source)
+    entries = GC.@preserve factor begin
+        native = unsafe_load(pointer(factor))
+        isone(native.is_super) ? Int(native.xsize) :
+            sum(unsafe_wrap(Array, Ptr{Int}(native.ColCount), size(matrix, 1)))
+    end
+    return source, factor, entries
 end
 
 @inline function _conditioning_can_defer_collection(
@@ -93,20 +116,19 @@ function _unwhiten_error_columns(lower, permutation, tau, columns)
     return _assert_finite_linear_array(output, "conditional coefficients")
 end
 
-function _preflight_conditioning_range_work(m, q, input_bytes, limit)
+function _preflight_conditioning_range_work(m, q, reserved_bytes, limit)
     scalar_bytes = cld(_LOCAL_MASS_FALLBACK_PRECISION, 8sizeof(UInt)) *
                    sizeof(UInt) + 8sizeof(UInt)
     wide = _checked_array_payload_bytes(UInt8, 2scalar_bytes,
         3BigInt(m) * q + 2BigInt(q)^2 + 8BigInt(m) + 12BigInt(q) + 64)
     _enforce_payload_limit(
-        _checked_payload_sum("wide residual conditioning", input_bytes,
-                             _conditioning_work_bytes(m, q), wide),
+        _checked_payload_sum("wide residual conditioning", reserved_bytes, wide),
         limit, "wide residual conditioning", "max_work_bytes")
 end
 
 function _conditioning_range_projection(
-        left, right, values, t, tolerance, m, q, input_bytes, limit)
-    _preflight_conditioning_range_work(m, q, input_bytes, limit)
+        left, right, values, t, tolerance, m, q, reserved_bytes, limit)
+    _preflight_conditioning_range_work(m, q, reserved_bytes, limit)
     return setprecision(BigFloat, _LOCAL_MASS_FALLBACK_PRECISION) do
         setrounding(BigFloat, RoundNearest) do
             basis = Complex{BigFloat}.(left)
@@ -124,8 +146,8 @@ function _conditioning_range_projection(
 end
 
 function _conditioning_range_residual(
-        v, mean, t, tolerance, m, q, input_bytes, limit)
-    _preflight_conditioning_range_work(m, q, input_bytes, limit)
+        v, mean, t, tolerance, m, q, reserved_bytes, limit)
+    _preflight_conditioning_range_work(m, q, reserved_bytes, limit)
     return setprecision(BigFloat, _LOCAL_MASS_FALLBACK_PRECISION) do
         setrounding(BigFloat, RoundNearest) do
             information = Complex{BigFloat}.(v)
@@ -150,7 +172,9 @@ Condition w ~ CN(0, tau^2 * inv(mass)) on V*w=t. Sparse Cholesky whitens
 the coefficient prior; a thin SVD identifies independent information.
 Numerically dependent but consistent rows do not add information.
 Inconsistent observations and non-positive-definite mass matrices fail.
-No diagonal covariance substitution is used.
+No diagonal covariance substitution is used. The memory that is compared with
+`max_work_bytes` contains the sparse Cholesky factor of this mass matrix, whose
+size is known from a symbolic analysis before the factor is allocated.
 """
 function condition_error_observations(
         mass::AbstractMatrix{<:Number}, information::AbstractMatrix{<:Number},
@@ -165,8 +189,14 @@ function condition_error_observations(
         throw(DimensionMismatch("residual information dimensions do not match"))
     q <= m || throw(ArgumentError("probe count must not exceed the unresolved dimension"))
     limit = _validated_resource_limit("max_work_bytes", max_work_bytes)
-    _enforce_payload_limit(
-        _conditioning_work_bytes(m, q), limit, "residual conditioning", "max_work_bytes")
+    input_bytes = Base.summarysize((mass, information, observations))
+    mass_entries = _sparse_copy_entries(mass)
+    reserve(factor_entries) = _enforce_payload_limit(
+        _checked_payload_sum(
+            "conditioning", input_bytes,
+            _conditioning_work_bytes(m, q, mass_entries, factor_entries)),
+        limit, "residual conditioning", "max_work_bytes")
+    reserve(0)
     _validate_known_matrix_entries(mass, "prior mass")
     LinearAlgebra.ishermitian(mass) ||
         throw(ArgumentError("prior mass must be Hermitian"))
@@ -178,17 +208,14 @@ function condition_error_observations(
         throw(ArgumentError("tau must be finite and positive"))
     all(tol -> isfinite(tol) && 0 < tol < 1, (rank_tol, consistency_tol)) ||
         throw(ArgumentError("conditioning tolerances must lie strictly between zero and one"))
-    input_bytes = Base.summarysize((mass, information, observations))
-    _enforce_payload_limit(
-        _checked_payload_sum("conditioning", input_bytes,
-                             _conditioning_work_bytes(m, q)),
-        limit, "residual conditioning", "max_work_bytes")
     stored_mass = SparseMatrixCSC{ComplexF64,Int}(sparse(mass))
     v, t = Matrix{ComplexF64}(information), Vector{ComplexF64}(observations)
     _validate_known_matrix_entries(stored_mass, "converted prior mass")
     _assert_finite_linear_array(v, "converted residual information")
     _assert_finite_linear_array(t, "converted observations")
-    factor = LinearAlgebra.cholesky(Hermitian(stored_mass))
+    source, factor, factor_entries = _analyze_sparse_cholesky(stored_mass)
+    reserved_bytes = reserve(factor_entries)
+    LinearAlgebra.cholesky!(factor, source)
     permutation = copy(factor.p)
     lower = LinearAlgebra.LowerTriangular(sparse(factor.L))
     whitened = _whiten_error_rows(lower, permutation, scale, v)
@@ -220,7 +247,7 @@ function condition_error_observations(
         # an intermediate norm, SVD coordinate, or latent coefficient.
         if !isfinite(support_error) || !isfinite(observation_norm) || !all(isfinite, latent)
             latent, support_error = _conditioning_range_projection(left, right,
-                view(values, 1:rank_value), t, consistency_tol, m, q, input_bytes, limit)
+                view(values, 1:rank_value), t, consistency_tol, m, q, reserved_bytes, limit)
         end
     end
     mean = vec(_unwhiten_error_columns(
@@ -232,7 +259,7 @@ function condition_error_observations(
             throw(ArgumentError("conditional mean fails the observation equations"))
     else
         residual = _conditioning_range_residual(
-            v, mean, t, consistency_tol, m, q, input_bytes, limit)
+            v, mean, t, consistency_tol, m, q, reserved_bytes, limit)
     end
     diagnostics = (
         supplied_rows=q, effective_rank=rank_value,
@@ -351,9 +378,10 @@ function condition_discretization_error(
         _checked_array_payload_bytes(ComplexF64, 6, nc, q),
         _checked_array_payload_bytes(ComplexF64, 8, nc),
         _checked_array_payload_bytes(ComplexF64, 4, m, q))
+    # Before the mass is assembled, only its diagonal is certain.
     _enforce_payload_limit(
         _checked_payload_sum("Schur conditioning", retained, rows_bytes,
-                             _conditioning_work_bytes(m, q)),
+                             _conditioning_work_bytes(m, q, m, m)),
         limit, "Schur conditioning", "max_work_bytes")
     solve_budget = q == 0 ? 0 : _error_coarse_solve_budget(system, q, limit, rows_bytes)
     r = Matrix{ComplexF64}(probes)
@@ -366,7 +394,8 @@ function condition_discretization_error(
     mass = sparse(adjoint(system.pair.Q) * fine_mass * system.pair.Q)
     released_mass_bytes = Base.summarysize(fine_mass)
     conditioning_budget = limit - retained - Base.summarysize((r, v, t))
-    condition_work = _conditioning_work_bytes(m, q)
+    _, _, factor_entries = _analyze_sparse_cholesky(mass)
+    condition_work = _conditioning_work_bytes(m, q, nnz(mass), factor_entries)
     condition_inputs = Base.summarysize((mass, v, t))
     defer_collection = _conditioning_can_defer_collection(
         released_mass_bytes, condition_work, condition_inputs,
