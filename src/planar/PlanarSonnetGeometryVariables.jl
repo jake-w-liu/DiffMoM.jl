@@ -918,6 +918,17 @@ function _sonnet_geometry_project(p::SonnetProject,freq::Real,variables=Dict{Str
         p.top,p.bottom,emitted,ports,p.variables,p.components,p.sweeps,p.records)
 end
 
+"""Resolve all dimensions before a caller reads pad edges or expands thick
+metal. The result declares no dimension any more, so that the raster stage
+cannot apply one a second time."""
+function _sonnet_resolved_geometry(p::SonnetProject,freq::Real,variables;kw...)
+    q=_sonnet_geometry_project(p,freq,variables;kw...)
+    q===p && return p
+    return SonnetProject(q.source,q.units,q.length_scale,q.frequency_scale,q.box,q.layers,q.metals,
+        q.top,q.bottom,q.polygons,q.ports,q.variables,q.components,q.sweeps,
+        filter(r->!_sonnet_ieq(r.tokens[1],"GEOVAR"),q.records))
+end
+
 """Native component pins (SMDP records) are file-static coordinates: they are
 never translated by a GEOVAR dimension, so a resolved project is only valid
 when every pin still lies on exactly one straight edge of a same-level sheet

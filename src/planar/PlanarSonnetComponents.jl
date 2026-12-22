@@ -428,9 +428,11 @@ function sonnet_component_model(p::SonnetProject,freq::Real;grid=nothing,
     _sonnet_has_floating(p) && return sonnet_floating_model(p,freq;
         grid,variables,component_response,ground_direction,max_bytes,_model_files)
     !isempty(p.components) || throw(ArgumentError("native project has no components"))
-    # Expand physical thick faces before separating geometry and loads,
-    # so SMD terminal levels follow the same remapped stack as polygons.
+    # Resolve the dimensions and expand physical thick faces before
+    # separating geometry and loads, so SMD terminals see the final pad
+    # edges and the same remapped stack as polygons.
     file_payload=_model_files===nothing ? 0 : _model_files.payload
+    p=_sonnet_resolved_geometry(p,freq,variables;max_bytes=max_bytes-file_payload-variable_payload)
     p=_sonnet_thick_geometry(p,freq,variables;max_bytes=max_bytes-file_payload-variable_payload)
     # Internal geometric lowering preserves every polygon/material/record;
     # component physics is supplied below, never by a public discard flag.

@@ -57,3 +57,39 @@ _geometry_component(ground,type,pins)="SMD 0 \"X1\"\nID 7\nGNDREF $ground\nTYPE 
             "0.5 1.0\n2.0 1.0\n2.0 3.0\n0.5 3.0\nEND\n")
     @test length(sonnet_floating_model(brick,1e9;component_response=response).problem.bricks)==1
 end
+
+@testset "component terminals follow geometry dimensions" begin
+    # The width of both strips is a dimension with the lower edges fixed.
+    # Component and thick metal must see the same pads as in the project
+    # that is drawn with the final width.
+    strips(w)=[[(0.,1.5),(2.5,1.5),(2.5,1.5+w),(0.,1.5+w)],[(3.5,1.5),(6.,1.5),(6.,1.5+w),(3.5,1.5+w)]]
+    ports(w)=[(1,3,0.,1.5+w/2),(2,1,6.,1.5+w/2)]
+    dimension="""
+VALVAR W LNG 0.5 "width"
+GEOVAR W ANC YDIR 1 NSCD
+POS 0 0
+NOM 0.5
+REF1 POLY 1 1
+1
+REF2 POLY 1 1
+2
+PS1 0
+END
+PS2 2
+POLY 1 1
+3
+POLY 2 2
+2
+3
+END
+END
+"""
+    for metal in ("","MET \"Cu\" 1 TMM 5.8e7 0 0.25 2\n"),ground in ("BOX AUTO","FLOAT")
+        component=_geometry_component(ground,"IDEAL RES 25",[(2.5,1.75,"L",3),(3.5,1.75,"R",4)])
+        solve(p;kw...)=solve_sonnet_project(p,2e9;raw=true,mx=32,my=24,kw...).s
+        resized=_component_geometry_project(strips(.5),ports(.5);component,metal,dimension)
+        drawn=_component_geometry_project(strips(1.),ports(1.);component,metal)
+        @test solve(resized;variables=Dict("W"=>1.))≈solve(drawn) rtol=1e-12
+        @test solve(resized)≈solve(_component_geometry_project(strips(.5),ports(.5);component,metal)) rtol=1e-12
+    end
+end
