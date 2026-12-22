@@ -114,7 +114,9 @@ end
     right(x)=[[x,.5],[3.,.5],[3.,1.5],[x,1.5]]
     function split_bar(x,metal;subdivisions=1)
         p=_physical_project("volume";subdivisions)
-        p.data["metals"]["foil"]=Dict("type"=>"sheet","conductivity"=>"1e4 S/m","thickness"=>"20 um")
+        for (name,type) in (("foil","sheet"),("plate","thick"))
+            p.data["metals"][name]=Dict("type"=>type,"conductivity"=>"1e4 S/m","thickness"=>"20 um")
+        end
         p.data["polygons"]=[Dict("name"=>"bar","level"=>1,"metal"=>"wire","vertices"=>left),
             Dict("name"=>"tail","level"=>1,"metal"=>metal,"vertices"=>right(x))]
         p.data["ports"][2]["polygon"]="tail"
@@ -126,9 +128,10 @@ end
         @test joined.s≈solve_planar_project(_physical_project("volume";subdivisions),1e6;mx=24,my=20).s rtol=1e-10
         @test length(joined.model.layout.source_problem.vols)==subdivisions
     end
-    # A sheet has no current across its contact line with a prism. It joins
-    # the prism through an overlap, where both films share the current.
+    # Sheets have no current across their contact line with a prism. One
+    # sheet joins the prism through an overlap, where both share the current.
     @test_throws ArgumentError planar_project_layout(split_bar(1.5,"foil"))
+    @test_throws ArgumentError planar_project_layout(split_bar(1.5,"plate"))
     overlap=solve_planar_project(split_bar(1.,"foil"),1e6;mx=24,my=20)
     @test 13.75<real(-inv(overlap.y[1,2]))<15
 end

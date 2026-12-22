@@ -144,8 +144,9 @@ function _project_physical_layout(project,stack,grid,shape,entries;
     end
     for vol in vols,sheet in sheets
         sheet.interface in (vol.layer-1,vol.layer) && _project_edge_contact(sheet.mask,vol.mask) &&
-            throw(ArgumentError("a sheet conductor touches a volume conductor only along an edge, " *
-                "where no current can pass; let the sheet overlap the volume by at least one cell"))
+            throw(ArgumentError("a sheet or thick conductor touches a volume conductor only along an " *
+                "edge, where no current can pass; let a sheet overlap the volume by at least one " *
+                "cell, or use one metal type for both conductors"))
     end
     vlevels=Dict{Int,ViaLevel}();sigmas=Dict{Int,Any}()
     function addvia!(layer,mask,kind,sigma)
