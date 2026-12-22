@@ -57,9 +57,21 @@ end
             x,y=randn(2).*2
             outside=kind=="rc_ths" ? abs(x)<=w/2&&abs(y)<=h/2 : capsule(x,y,w,h)
             inside=kind=="rc_ths" ? abs(x)<=w/2-.4&&abs(y)<=h/2-.4 : capsule(x,y,w-.8,h-.8)
-            @test contains(s,x,y)==(outside && !inside && !explicit_slots(x,y,45,n,.5))
+            # Diagonal slots of a rectangle lead from its longer middle line
+            # to the corners: a square with the shorter side at each end.
+            corner=kind=="rc_ths" && n in (1,2,4)
+            u=corner && w>h ? x-copysign((w-h)/2,x) : x;v=corner && h>w ? y-copysign((h-w)/2,y) : y
+            @test contains(s,x,y)==(outside && !inside && !explicit_slots(u,v,45,n,.5))
         end
     end
+    # Figure of the specification: the corners are open, the sides are closed.
+    s=shape("rc_ths60x40x45x4x10x10")
+    for sx in (-1,1),sy in (-1,1)
+        @test !contains(s,28sx,18sy) && !contains(s,26sx,16sy) && contains(s,16sx,15sy) && contains(s,25sx,5sy)
+    end
+    # Eight spokes: four in the corners and four through the center.
+    s=shape("rc_ths60x40x0x8x6x10")
+    @test !contains(s,28.,18.) && !contains(s,0.,15.) && !contains(s,25.,0.) && contains(s,15.,15.)
     @test_throws ArgumentError shape("rc_ths6x4x13x4x0.5x0.4")
     @test_throws ArgumentError shape("ths6x4x0x0x0.5")
     @test_throws ArgumentError shape("ths4x6x0x4x0.5")

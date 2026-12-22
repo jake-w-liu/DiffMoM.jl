@@ -237,6 +237,17 @@ function _odb_extra_standard_symbol(name::AbstractString,unit)
         m[1]=="rc_ths" && !iszero(rem(angle,45)) && throw(ArgumentError("ODB rectangular thermal angle must be a multiple of 45 degrees"))
         if m[1]=="rc_ths"
             out=_artwork_rectangle(w,h);inn=_artwork_rectangle(w-2t,h-2t)
+            # The figure on p205 shows slots at 45 degrees in the corners.
+            # Those of a rectangle do not meet in the center: each starts on
+            # the middle line of the longer side, on the diagonal of its corner.
+            if w!=h && count in (1,2,4,8) && (isodd(round(Int,angle/45)) || count==8)
+                slots=map(0:count-1) do k
+                    c,s=cosd(angle+360k/count),sind(angle+360k/count);d=abs(w-h)/2
+                    start=iszero(c) || iszero(s) ? (0.,0.) : w>h ? (copysign(d,c),0.) : (0.,copysign(d,s))
+                    (false,_artwork_butt_line(start,start.+hypot(w,h).*(c,s),gap))
+                end
+                return _ArtworkComposite(Tuple{Bool,_ArtworkShape}[(true,out);(false,inn);slots])
+            end
         else
             oval(w,h)=w>=h ? _ArtworkRoundLine((-(w-h)/2,0.),((w-h)/2,0.),h/2) :
                 _ArtworkRoundLine((0.,-(h-w)/2),(0.,(h-w)/2),w/2)
