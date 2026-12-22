@@ -215,11 +215,11 @@ The two diagonal $3\times3$ blocks are the relative permittivity (rows/cols 1-3)
 
 ### 5.1 Evaluate First, Then Solve
 
-The volume solver does **not** accept the material-model objects directly. `solve_dda_3d` / `assemble_dda_3d` accept `eps_r` as one of:
+The volume solver does **not** accept the material-model objects directly. `solve_dda_3d` / `assemble_dda_3d` accept `eps_r`, and `solve_em_dda_3d` also `mu_r`, as one of:
 
 - a `Number` (isotropic, same for every voxel),
 - a $3\times3$ `AbstractMatrix` (full tensor, same for every voxel),
-- a 3-tuple of `Number`s (diagonal tensor),
+- a 3-tuple or `SVector{3}` of `Number`s (diagonal tensor),
 - or a per-voxel collection of any of those.
 
 The workflow is therefore: **evaluate the model at your operating frequency, then pass the resulting array.** A scalar model evaluates to `ComplexF64`; a diagonal model to `SVector{3}`; a tensor model to `SMatrix{3,3}`. Each of those is exactly a shape `solve_dda_3d` understands.

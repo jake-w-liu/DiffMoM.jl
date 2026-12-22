@@ -257,9 +257,10 @@ alpha = clausius_mossotti_polarizability(2.5 + 0im, grid.volumes[1])
 
 Compute the normalized electric polarizability for every voxel in `grid`. The
 `eps_r` argument may be a single scalar/tensor (broadcast to all voxels), a
-`3x3` tensor, a diagonal tensor tuple, or a `Vector` of per-voxel
-scalars/tensors (see [material-models-3d.md](material-models-3d.md) for the
-accepted material specifications).
+`3x3` tensor, a diagonal tensor (a tuple or `SVector` of three numbers, as
+`material_epsr_3d` returns it), or a `Vector` of per-voxel scalars/tensors (see
+[material-models-3d.md](material-models-3d.md) for the accepted material
+specifications).
 
 Cubic voxels get the Clausius-Mossotti polarizability. For voxels with unequal
 edges the function uses `V * (eps_r - 1) / (1 + N_i * (eps_r - 1))` along axis `i`,

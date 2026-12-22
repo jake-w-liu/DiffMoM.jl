@@ -259,6 +259,7 @@ const FULL_REFERENCE_AFTER_CORE = [
     "test_density_penalty_cancellation.jl",
     "test_symmetric_products.jl",
     "test_voxel_fields.jl",
+    "test_volume_solvers.jl",
     "test_planar_adjoint_objective_range.jl",
     "test_planar_network_constitutive_workspace.jl",
     "test_planar_spectre_expression_dialect.jl",

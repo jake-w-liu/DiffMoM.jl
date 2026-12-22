@@ -325,7 +325,10 @@ function _diag_tensor_from_tuple(t, label::AbstractString)
                       0, 0, vals[3]))
 end
 
-_is_diag_tensor_tuple(x) = x isa Tuple && length(x) == 3 && all(v -> v isa Number, x)
+# `material_epsr_3d` returns the diagonal of a tensor as a static vector, which is
+# therefore never read as the values of three voxels.
+_is_diag_tensor_tuple(x) =
+    x isa Union{Tuple,SVector} && length(x) == 3 && all(v -> v isa Number, x)
 
 function _coerce_epsr_material_3d(eps_r, n::Int)
     if eps_r isa Number
