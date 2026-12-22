@@ -1,0 +1,50 @@
+name: Restart lost jobs
+
+# GitHub sometimes finds no free machine for a job, most often for macOS, and then marks the whole run as failed although
+# no test has failed. This workflow starts such jobs again, at most three times. A run with a real failure stays as it is.
+"on":
+  workflow_run:
+    workflows: [CI, Full validation]
+    types: [completed]
+
+permissions:
+  actions: write
+  contents: read
+
+jobs:
+  restart:
+    name: Restart jobs that never got a machine
+    if: github.event.workflow_run.conclusion == 'failure' && github.event.workflow_run.run_attempt < 4
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+      RUN_ID: ${{ github.event.workflow_run.id }}
+      BRANCH: ${{ github.event.workflow_run.head_branch }}
+      SHA: ${{ github.event.workflow_run.head_sha }}
+    steps:
+      - name: Look for lost jobs and restart them
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Restarting an old commit would cancel the run of the newer one, because both share a concurrency group.
+          head=$(gh api "repos/$REPO/git/ref/heads/$BRANCH" --jq .object.sha || true)
+          if [ "$head" != "$SHA" ]; then
+            echo "$SHA is no longer the head of the branch. Nothing to do."
+            exit 0
+          fi
+          gh api "repos/$REPO/actions/runs/$RUN_ID/jobs?per_page=100" > jobs.json
+          # A lost job has no machine and no steps.
+          jq -r '.jobs[] | select(.conclusion != "success" and .conclusion != "skipped")
+                 | [.id, (if (.runner_name // "") == "" and (.steps | length) == 0 then "lost" else "failed" end), .name]
+                 | @tsv' jobs.json | tee bad.tsv
+          lost=$(awk -F '\t' '$2 == "lost"' bad.tsv | wc -l)
+          failed=$(awk -F '\t' '$2 == "failed"' bad.tsv | wc -l)
+          if [ "$lost" -eq 0 ] || [ "$failed" -gt 0 ]; then
+            echo "$failed real failure(s), $lost lost job(s). Nothing is restarted."
+          elif [ "$lost" -eq 1 ]; then
+            gh api --method POST "repos/$REPO/actions/jobs/$(cut -f 1 bad.tsv)/rerun"
+          else
+            gh api --method POST "repos/$REPO/actions/runs/$RUN_ID/rerun"
+          fi
