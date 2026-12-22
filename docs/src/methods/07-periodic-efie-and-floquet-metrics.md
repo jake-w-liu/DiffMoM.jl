@@ -343,13 +343,14 @@ azimuth is the azimuth of the Bloch vector.
 Then:
 
 1. builds `spec_dir`,
-2. creates `mask = direction_mask(grid, spec_dir; half_angle=...)`,
+2. creates `mask = direction_mask(grid, spec_dir; half_angle=...)` and keeps
+   the directions of this cone,
 3. builds `G_mat = radiation_vectors(...)`,
 4. chooses the field component with `pol_copolar(grid, spec_dir, vector)`: the
    vector is $\hat{\mathbf x}$ or $\hat{\mathbf y}$ for `:x` and `:y`,
    $\hat{\boldsymbol\theta}$ of the specular direction for `:theta` and `:tm`, and
    $\hat{\boldsymbol\phi}$ for `:phi` and `:te`,
-5. returns `Q = build_Q(G_mat, grid, pol; mask=mask)`.
+5. returns `Q = build_Q(G_mat, cone_grid, pol[:, mask])`.
 
 ---
 

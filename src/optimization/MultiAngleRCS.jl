@@ -650,8 +650,7 @@ function _backscatter_grid(
             "above $backscatter_cone degrees"))
         active .|= mask
     end
-    return SphGrid(grid.rhat[:, active], grid.theta[active],
-                   grid.phi[active], grid.w[active])
+    return _grid_directions(grid, active)
 end
 
 """

@@ -1858,7 +1858,8 @@ At normal incidence `:theta` and `:tm` equal `:x`, and `:phi` and `:te` equal `:
 You may also pass a custom polarization matrix of size `(3, NΩ)`.
 
 Returns Q ∈ C^{N×N} such that J = Re(I† Q I) measures cone-integrated
-specular scattered power in the chosen polarization.
+specular scattered power in the chosen polarization. A cone that holds no
+direction of the grid is an error.
 """
 function specular_rcs_objective(mesh::TriMesh, rwg::RWGData,
                                 grid::SphGrid, k::Real,
@@ -1883,9 +1884,11 @@ function specular_rcs_objective(mesh::TriMesh, rwg::RWGData,
     mask = direction_mask(grid, spec_dir; half_angle=half_angle)
 
     pol = _specular_objective_polarization(grid, polarization, spec_dir)
-    # Build radiation vectors and Q matrix
-    G_mat = radiation_vectors(mesh, rwg, grid, kw; quad_order=quad_order)
-    Q = build_Q(G_mat, grid, pol; mask=mask)
-
-    return Q
+    any(mask) || throw(ArgumentError(
+        "the cone of $half_angle rad around the specular direction holds no " *
+        "direction of the grid; use a finer grid or a larger half_angle"))
+    # The directions outside the cone have no part in the objective.
+    cone_grid = _grid_directions(grid, mask)
+    G_mat = radiation_vectors(mesh, rwg, cone_grid, kw; quad_order=quad_order)
+    return build_Q(G_mat, cone_grid, pol[:, mask])
 end

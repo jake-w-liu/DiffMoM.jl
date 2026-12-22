@@ -1370,3 +1370,7 @@ function direction_mask(grid::SphGrid, direction::Vec3; half_angle::Real=π/18)
     end
     return mask
 end
+
+# The grid of the directions that a mask selects.
+_grid_directions(grid::SphGrid, mask::BitVector) = SphGrid(
+    grid.rhat[:, mask], grid.theta[mask], grid.phi[mask], grid.w[mask])

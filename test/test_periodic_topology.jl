@@ -2530,7 +2530,7 @@ println("\n── Test 42: PeriodicMetrics ──")
     @testset "B: Specular objective kwargs/defaults" begin
         mesh_q = make_rect_plate(dx_pm, dy_pm, 2, 2)
         rwg_q = build_rwg(mesh_q; precheck=false)
-        grid_q = make_sph_grid(6, 12)
+        grid_q = make_sph_grid(36, 12)
 
         Q_default = specular_rcs_objective(mesh_q, rwg_q, grid_q, k_pm, lat_pm)
         Q_explicit = specular_rcs_objective(mesh_q, rwg_q, grid_q, k_pm, lat_pm;
@@ -2541,6 +2541,17 @@ println("\n── Test 42: PeriodicMetrics ──")
         Q_narrow = specular_rcs_objective(mesh_q, rwg_q, grid_q, k_pm, lat_pm;
                                           half_angle=5π/180, polarization=:x)
         @test size(Q_narrow) == size(Q_default)
+        @test 0 < real(tr(Q_narrow)) < real(tr(Q_default))
+        # Only the directions of the cone are computed, with the result of the whole grid.
+        cone = direction_mask(grid_q, Vec3(0, 0, 1); half_angle=π/18)
+        Q_whole = build_Q(radiation_vectors(mesh_q, rwg_q, grid_q, k_pm), grid_q,
+                          pol_copolar(grid_q, Vec3(0, 0, 1), Vec3(1, 0, 0)); mask=cone)
+        @test Q_default ≈ Q_whole rtol=1e-13
+        @test @allocated(specular_rcs_objective(mesh_q, rwg_q, grid_q, k_pm, lat_pm)) <
+              3 * length(grid_q.w) * rwg_q.nedges * sizeof(ComplexF64)
+        # The first ring of this grid lies 15 degrees from the axis.
+        @test_throws "holds no direction" specular_rcs_objective(
+            mesh_q, rwg_q, make_sph_grid(6, 12), k_pm, lat_pm)
 
         pol_x = pol_linear_x(grid_q)
         pol_y = pol_linear_y(grid_q)
@@ -2579,8 +2590,8 @@ println("\n── Test 42: PeriodicMetrics ──")
         @test Q_tm ≈ Q_default rtol=1e-13 atol=1e-13
         @test Q_custom ≈ Q_y rtol=1e-13 atol=1e-13
 
-        @test_throws ArgumentError specular_rcs_objective(mesh_q, rwg_q, grid_q, k_pm, lat_pm;
-                                                          polarization=:circular)
+        @test_throws "Unsupported polarization" specular_rcs_objective(
+            mesh_q, rwg_q, grid_q, k_pm, lat_pm; polarization=:circular)
         @test_throws DimensionMismatch specular_rcs_objective(mesh_q, rwg_q, grid_q, k_pm, lat_pm;
                                                               polarization=zeros(ComplexF64, 2, length(grid_q.w)))
         nonfinite_pol = copy(pol_y)

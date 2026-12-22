@@ -324,8 +324,8 @@ Build a quadratic objective matrix `Q` that integrates scattered power inside a 
 
 Implementation details:
 - Specular direction is derived from Bloch wavevector in `lattice`.
-- Uses `direction_mask` to define the cone.
-- Uses `radiation_vectors` + `build_Q`.
+- Uses `direction_mask` to define the cone. A cone that holds no direction of `grid` is an error; use a finer grid or a larger `half_angle`.
+- Uses `radiation_vectors` + `build_Q` for the directions of the cone.
 - The symbols name the field component at the specular direction. `pol_copolar` carries it to the rest of the cone:
   - `:x`, `:y`: the part of this axis across the specular direction
   - `:theta`, `:tm`: `theta_hat`, in the plane of incidence
