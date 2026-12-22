@@ -602,7 +602,7 @@ struct _CircuitSpiceCoupledLine <: _PlanarCircuitElement
     spec::_SpiceCoupledSpec
 end
 # At zero frequency only a shunt conductance leads current to the return.
-_circuit_uniform_null(e::_CircuitSpiceCoupledLine,f)=iszero(f) && all(iszero,e.spec.g)
+_circuit_uniform_null(e::Union{_CircuitSpiceLine,_CircuitSpiceCoupledLine},f)=iszero(f) && all(iszero,e.spec.g)
 _circuit_workspace_payload(e::_CircuitSpiceCoupledLine)=_checked_array_payload_bytes(ComplexF64,16,e.spec.n,e.spec.n)
 _circuit_stamp_extra!(matrix,row,e::_CircuitSpiceCoupledLine,f,branch_rows)=
     _spice_coupled_line_stamp!(matrix,row,e.terminals,e.spec,f)

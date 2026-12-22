@@ -538,6 +538,8 @@ function solve_planar_circuit(circuit::PlanarCircuit,f::Real;
             z=_circuit_line_value(_circuit_value(e.zc,f),"line characteristic impedance";nonzero=true)
             g=_circuit_line_value(_circuit_value(e.gl,f),"line electrical length")
             _circuit_line_stamp!(M,first(ids),e.terminals,z,g)
+            # A section of zero length leads no current to its return.
+            floating_gauge===:auto && (uniform_y_null[element_index]=iszero(g))
         elseif element isa _CircuitTransformer
             e = element::_CircuitTransformer
             p,q = ids
