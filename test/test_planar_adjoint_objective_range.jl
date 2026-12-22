@@ -33,3 +33,48 @@ using Test, DiffMoM
     @test value == 1.25
     @test gradient == [0.]
 end
+
+# A line of three cells width from wall to wall over a grounded substrate.
+function _adjoint_line(substrate, nx; gap=1:0, brick=nothing)
+    stack = PlanarStackup([substrate, PlanarLayer(1., 1., 3e-3)],
+        TERM_GND, TERM_GND, 5e-3, 4e-3)
+    grid = CellGrid(stack.a, stack.b, nx, 16)
+    strip = sheet_level(1, nx, 16)
+    strip.mask[setdiff(1:nx, gap), 7:9] .= true
+    strip.connect_west[7:9] .= true
+    strip.connect_east[7:9] .= true
+    bricks = BrickLevel[]
+    if brick !== nothing
+        push!(bricks, brick_level(1, nx, 16, brick))
+        bricks[1].mask[4:7, 6:10] .= true
+    end
+    build_planar_problem(stack, grid, [strip],
+        [PlanarPort(1, :west, 7:9, 50.), PlanarPort(1, :east, 7:9, 50.)];
+        bricks)
+end
+
+@testset "planar gradient of an isotropic layer moves its axial constant" begin
+    f, er, h = 10e9, 9.8 - .0098im, 1e-3
+    objective(Y) = imag(planar_y_to_s(Y, [50., 50.])[2, 1])
+    difference(J, x) = (J(x + h) - J(x - h)) / 2h
+    for (mu, brick) in ((1.3, nothing), (1., 20.))
+        # Finite difference of the problem built again with other constants
+        rebuilt(e, m) = objective(solve_planar(_adjoint_line(
+            PlanarLayer(e, m, .635e-3), 10; brick), f).y)
+        problem = _adjoint_line(PlanarLayer(er, mu, .635e-3), 10; brick)
+        params = planar_default_params(problem.stack)
+        _, gradient = planar_objective_gradient(problem, f, objective; params)
+        entry(field) = gradient[findfirst(==(PlanarParam(1, field, :re)), params)]
+        @test entry(:epsr) ≈ difference(e -> rebuilt(e, mu), er) rtol=1e-5
+        @test entry(:mur) ≈ difference(m -> rebuilt(er, m), mu) rtol=1e-5
+
+        # An axial constant in the list keeps a derivative of its own.
+        axial(e, ez) = objective(solve_planar(_adjoint_line(
+            PlanarLayer(e, mu, .635e-3; epsr_z=ez), 10; brick), f).y)
+        _, separate = planar_objective_gradient(problem, f, objective;
+            params=[PlanarParam(1, :epsr, :re), PlanarParam(1, :epsr_z, :re)])
+        @test separate[1] ≈ difference(e -> axial(e, er), er) rtol=1e-5
+        @test separate[2] ≈ difference(e -> axial(er, e), er) rtol=1e-5
+        @test sum(separate) ≈ entry(:epsr) rtol=1e-10
+    end
+end
