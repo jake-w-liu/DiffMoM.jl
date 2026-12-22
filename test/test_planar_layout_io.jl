@@ -100,6 +100,24 @@ end
     @test_throws ArgumentError layout_test_cells(layout_test_path([50000 100000 100000;100000 100000 230000],6000))
 end
 
+@testset "GDSII padding, center lines and repeated points" begin
+    square=layout_test_boundary([0 1000 1000 0;0 0 1000 1000])
+    library(elements...)=layout_test_library(layout_test_cell("TOP",elements...))
+    # Null words fill the last block of 2048 bytes; anything else is an error.
+    padded=vcat(library(square),zeros(UInt8,2048-length(library(square))))
+    @test length(layout_test_read(read_gdsii,padded).polygons)==1
+    @test_throws ArgumentError layout_test_read(read_gdsii,vcat(library(square),UInt8[0,0,1,0]))
+    # A path of width zero marks a line and has no area.
+    document=layout_test_read(read_gdsii,library(square,layout_test_path([0 5000 5000;0 0 3000],0)))
+    @test length(document.polygons)==1
+    @test only(document.annotations).kind==:path && only(document.annotations).positions≈[0 5e-6 5e-6;0 0 3e-6]
+    # Repeated points change nothing.
+    points=[0 5000 5000;0 0 3000]
+    once,twice=(layout_test_read(read_gdsii,library(layout_test_path(p,200))).polygons for p in (points,points[:,[1,1,2,2,2,3]]))
+    @test [p.vertices for p in twice]==[p.vertices for p in once]
+    @test_throws ArgumentError layout_test_read(read_gdsii,library(layout_test_path(points[:,[1,1]],200)))
+end
+
 @testset "GDSII/DXF physical layout import" begin
     mktempdir() do dir
         file=layout_test_gds(joinpath(dir,"line.gds"))

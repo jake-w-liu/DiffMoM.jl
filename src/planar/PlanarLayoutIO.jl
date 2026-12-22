@@ -84,13 +84,15 @@ function _layout_stroke!(out,key,points,width,pathtype,tolerance,max_elements;
         begin_extension=0.,end_extension=0.,closed=false,
         max_bytes::Integer=_default_max_dense_payload_bytes())
     width>0 || throw(ArgumentError("zero-width paths cannot form planar metal"))
+    # Repeated points add nothing to a path.
+    distinct=[i==1 ? !closed || points[:,1]!=points[:,end] : points[:,i]!=points[:,i-1] for i in axes(points,2)]
+    points=points[:,distinct]
     size(points,2)>=2 || throw(ArgumentError("path needs two points"))
     pathtype in (0,1,2,4) || throw(ArgumentError("unsupported GDSII path type $pathtype"))
     h=width/2; n=size(points,2); element=length(out)+1
     for i in 1:(closed ? n : n-1)
         next=i==n ? 1 : i+1
         a=copy(points[:,i]); b=copy(points[:,next]); d=b-a; length=norm(d)
-        length>0 || throw(ArgumentError("path has coincident successive points"))
         tangent=d/length; normal=[-tangent[2],tangent[1]]
         !closed && i==1 && (a-=(pathtype==2 ? h : pathtype==4 ? begin_extension : 0.)*tangent)
         !closed && i==n-1 && (b+=(pathtype==2 ? h : pathtype==4 ? end_extension : 0.)*tangent)
@@ -118,11 +120,12 @@ end
 """Read GDSII boundaries, boxes, paths, SREF/AREF hierarchy and annotations.
 `topcell` is required for libraries with multiple unreferenced roots. Reflection,
 rotation and magnification are propagated through hierarchy. Absolute transform
-flags reject explicitly. Curved caps use an SI sagitta tolerance; the default is half the declared
-database lattice spacing. `max_bytes` defaults to OS-reported available memory
-and limits the input file and each generated curve's raw coordinate payload.
-It does not reserve memory or bound parser objects and total retained geometry.
-`max_elements` defaults to the addressable integer range; callers can impose
+flags reject explicitly. Paths of width zero have no area and are kept as
+annotations of the kind `:path`. Curved caps use an SI sagitta tolerance;
+the default is half the declared database lattice spacing. `max_bytes`
+defaults to OS-reported available memory and limits the input file and each
+generated curve's raw coordinate payload. It does not reserve memory or bound
+parser objects and total retained geometry. `max_elements` defaults to the addressable integer range; callers can impose
 a smaller polygon count."""
 function read_gdsii(path::AbstractString;topcell=nothing,curve_tolerance=nothing,
         max_elements::Integer=typemax(Int),max_bytes::Integer=_default_max_dense_payload_bytes())
@@ -195,7 +198,8 @@ function read_gdsii(path::AbstractString;topcell=nothing,curve_tolerance=nothing
         end
         i+=n
     end
-    header && ended && isfinite(unit) && i>length(bytes) || throw(ArgumentError("incomplete/trailing GDSII stream"))
+    # Many writers fill the last tape block with null words.
+    header && ended && isfinite(unit) && all(iszero,@view bytes[i:end]) || throw(ArgumentError("incomplete/trailing GDSII stream"))
     # GDSII stores integer coordinates on its declared database lattice.
     # Half one lattice spacing bounds the default curved-cap deviation.
     curve_tolerance===nothing && (curve_tolerance=unit/2)
@@ -232,7 +236,7 @@ function read_gdsii(path::AbstractString;topcell=nothing,curve_tolerance=nothing
             elseif kind in (8,45)
                 size(xy,2)>=4 && xy[:,1]==xy[:,end] || throw(ArgumentError("GDSII boundary is not closed"))
                 _layout_polygon!(polygons,key,(A*xy.+offset).*unit,max_elements)
-            elseif kind==9
+            elseif kind==9 && !iszero(e[:width])
                 points=(A*xy.+offset).*unit
                 width=abs(e[:width])*unit*(e[:width]<0 ? 1. : sqrt(abs(det(A))))
                 _layout_stroke!(polygons,key,points,width,e[:pathtype],curve_tolerance,max_elements;
@@ -241,7 +245,7 @@ function read_gdsii(path::AbstractString;topcell=nothing,curve_tolerance=nothing
                     end_extension=e[:end_extension]*unit*sqrt(abs(det(A))))
             else
                 length(annotations)<max_elements || throw(ArgumentError("too many layout annotations"))
-                push!(annotations,(;kind=kind==12 ? :text : :node,layer=key,
+                push!(annotations,(;kind=kind==9 ? :path : kind==12 ? :text : :node,layer=key,
                     positions=(A*xy.+offset).*unit,text=get(e,:text,"")))
             end
         end
