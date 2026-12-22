@@ -596,6 +596,24 @@ The reported raw-array limits exclude opaque FFTW plan storage and Julia
 container overhead. Dense solving can omit the additional unfactored
 matrix with `retain_matrix=false`.
 
+The preconditioner of this iteration splits each reaction into one between
+the charges of two currents and a remainder, the reaction of the vector
+potential with the losses. Both parts are inverted approximately from the
+neighbouring cells on all levels. With the exact charges of each current this
+gives a sparse nodal matrix, whose factors are kept. Loop currents have no
+charge and keep their small reaction, which a cut-off of the whole matrix
+would destroy. Plates, meanders and spirals of 100 to 25000 unknowns on one to
+five levels need 8 to 25 iterations from low frequencies up to a size of about
+one wavelength. Larger circuits need more, a spiral across three wavelengths
+111, and so do cells longer than a tenth of a wavelength. If the factors do not
+fit `max_bytes`, the diagonal is used, which needs hundreds of iterations for
+such circuits.
+
+`method=:dense_fft` is as fast for up to about 500 unknowns, shares one
+factorization between all ports, and uses extended precision where small cells
+at low frequencies need it. There `method=:ufft` accepts a voltage residual of
+up to 1e-6, or stops with an error that recommends `:dense_fft`.
+
 `assemble_planar_z_ufft(prob,f)` and
 `solve_planar(prob,f;method=:dense_fft)` accelerate retained dense assembly.
 By default `solve_planar` and `solve_planar_contracted` choose this assembly

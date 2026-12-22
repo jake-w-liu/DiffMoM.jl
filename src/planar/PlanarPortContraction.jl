@@ -263,7 +263,9 @@ has the values of [`solve_planar`](@ref).
 
 Both solver paths equilibrate differing sheet-width and via-area measures.
 Dense uniform trace measures use unit scaling: global rescaling cannot
-improve conditioning and introduces avoidable rounding. Iterative FFT `rtol` gates
+improve conditioning and introduces avoidable rounding. The iteration has the
+preconditioner and the `memory` and `max_memory` of [`solve_planar_ufft`](@ref).
+Iterative FFT `rtol` gates
 the independently recomputed voltage-normalized
 full-operator residual; the unscaled Galerkin residual is also retained.
 The latter mixes different sheet and via row units. Dense `retain_matrix`
@@ -276,8 +278,9 @@ preserves original physical port metadata. `max_bytes` preflights owned
 numeric payloads across assembly, factor/operator, Krylov work and results."""
 function solve_planar_contracted(prob::PlanarProblem,freq::Number,C::AbstractMatrix{<:Real};
         z0=50.,problem::Union{Nothing,PlanarProblem}=nothing,method::Symbol=:auto,
-        retain_matrix::Bool=true,rtol::Real=1e-9,maxiter::Integer=0,
+        retain_matrix::Bool=true,rtol::Union{Nothing,Real}=nothing,maxiter::Integer=0,
         memory::Integer=50,restart::Bool=true,precondition::Bool=true,
+        max_memory::Union{Nothing,Integer}=nothing,
         max_bytes::Integer=_default_max_dense_payload_bytes(),kw...)
     method in (:auto,:dense,:dense_fft,:ufft) || throw(ArgumentError("method must be :auto, :dense, :dense_fft or :ufft"))
     omega=2pi*ComplexF64(freq)
@@ -287,10 +290,12 @@ function solve_planar_contracted(prob::PlanarProblem,freq::Number,C::AbstractMat
         throw(ArgumentError("port contraction must be finite and match raw ports"))
     problem===nothing || length(problem.ports)==n || throw(ArgumentError(
         "original problem port metadata must match contraction columns"))
-    isfinite(rtol) && rtol>0 && 0<=maxiter<=typemax(Int) && 1<=memory<=typemax(Int) ||
+    declared=something(max_memory,0)
+    tolerance=Float64(something(rtol,_PLANAR_UFFT_RTOL))
+    isfinite(tolerance) && tolerance>0 && 0<=maxiter<=typemax(Int) && 1<=memory<=typemax(Int) && declared>=0 ||
         throw(ArgumentError("invalid Krylov tolerance or iteration limits"))
     _planar_check_mode_counts(prob.grid;kw...)
-    mem=restart ? min(BigInt(memory),BigInt(nb)) :
+    mem=restart ? min(BigInt(max(declared,memory)),BigInt(nb)) :
         max(BigInt(memory),iszero(maxiter) ? 2BigInt(nb) : BigInt(maxiter))
     common=_checked_payload_sum("contracted source solve",
         _checked_array_payload_bytes(Float64,4,nr,n), # contract validation/workspace
@@ -303,9 +308,7 @@ function solve_planar_contracted(prob::PlanarProblem,freq::Number,C::AbstractMat
         _checked_array_payload_bytes(Int,n))
     work=method!==:ufft ? _checked_dense_lu_work_bytes(ComplexF64,nb,
         2,common;label="contracted dense source solve") :
-        _checked_payload_sum("contracted FFT source solve",common,
-            _checked_array_payload_bytes(ComplexF64,nb,mem+10),
-            _checked_array_payload_bytes(ComplexF64,mem+1,mem))
+        _checked_payload_sum("contracted FFT source solve",common,_planar_krylov_bytes(nb,mem))
     _enforce_payload_limit(work,max_bytes,"contracted source solve","max_bytes")
     stored=Matrix{Float64}(C)
     all(isfinite,stored) && LinearAlgebra.rank(stored)==n ||
@@ -348,7 +351,7 @@ function solve_planar_contracted(prob::PlanarProblem,freq::Number,C::AbstractMat
         X .*= scale
         initial_factor=F
         X,voltage_residuals,F=_planar_dense_checked_currents(X,original,F,prob,work,max_bytes;
-            contracts=stored,basis_scale=scale,rtol)
+            contracts=stored,basis_scale=scale,rtol=tolerance)
         # A wide recovery factors the original physical matrix, without the
         # two-sided scaling used by the initial Float64 factorization.
         F===initial_factor || fill!(scale,1.)
@@ -381,28 +384,27 @@ function solve_planar_contracted(prob::PlanarProblem,freq::Number,C::AbstractMat
             end
         end
     else
-        A=planar_ufft_operator(prob,freq;max_bytes=max_bytes-common-
-            _checked_payload_sum("contracted Krylov reservation",
-                _checked_array_payload_bytes(ComplexF64,nb,mem+10),
-                _checked_array_payload_bytes(ComplexF64,mem+1,mem)),kw...)
-        D=precondition ? Diagonal(scale) : I
+        A=planar_ufft_operator(prob,freq;max_bytes=max_bytes-work,kw...)
+        spare=max_bytes-work-_planar_fft_layout(prob,false;kw...).payload
+        M,(N,kept)=precondition ? (Diagonal(scale),
+            _planar_ufft_preconditioner(prob,A,omega,weights,spare)) : (I,(I,0))
+        ceiling=max_memory===nothing && restart ? _planar_krylov_ceiling(nb,Int(mem),spare-kept) : mem
         for q in 1:n
             _planar_contracted_rhs!(rhs,prob,stored,q)
             source_scale=maximum(abs,rhs)
             isfinite(source_scale) && source_scale>0 || throw(ArgumentError(
                 "physical port $q must have finite nonzero source excitation"))
             # Krylov also stops at an absolute machine-precision floor.
-            # Normalize in the existing residual buffer so small voltage
-            # contracts retain the same relative solve accuracy.
-            residual.=rhs./source_scale
-            x,stats=Krylov.gmres(A,residual;rtol=Float64(rtol)/10,atol=0.,
-                itmax=Int(maxiter),memory=min(Int(memory),nb),restart,
-                reorthogonalization=true,M=D,N=D)
+            # Normalize so that small voltage contracts retain the same
+            # relative solve accuracy.
+            rhs ./= source_scale
+            x,_,_,count=_planar_ufft_gmres_adaptive(A,rhs,tolerance,Int(maxiter),
+                memory,ceiling,restart,M,N,residual,weights)
             x .*= source_scale
+            _planar_contracted_rhs!(rhs,prob,stored,q)
             vr,gr=_planar_source_residuals!(residual,rhs,weights,A,x)
-            isfinite(vr) && vr<=rtol || throw(ErrorException(
-                "contracted FFT port $q failed voltage residual gate: $vr > $rtol after $(stats.niter) iterations"))
-            X[:,q].=x;iterations[q]=stats.niter
+            _planar_ufft_gate(A,x,weights,norm(rhs./weights),vr,rtol,"contracted FFT port $q",count)
+            X[:,q].=x;iterations[q]=count
             push!(voltage_residuals,vr);push!(galerkin_residuals,gr)
         end
     end

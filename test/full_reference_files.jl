@@ -20,6 +20,7 @@ const FULL_REFERENCE_BEFORE_CORE = [
     "test_planar_sonnet_component_geometry.jl",
     "test_planar_floating_bridge.jl",
     "test_planar_core.jl",
+    "test_planar_nodal_preconditioner.jl",
     "test_planar_raster_widths.jl",
     "test_planar_open_cover.jl",
     "test_planar_magnetic_walls.jl",

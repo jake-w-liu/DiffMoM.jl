@@ -611,33 +611,69 @@ PlanarUFFTResult(prob::PlanarProblem,freq,omega,A,X,Y,S,iterations,residuals)=
     PlanarUFFTResult(prob,freq,omega,A,X,Y,S,iterations,residuals,
         _planar_reference_values([p.z0 for p in prob.ports],length(prob.ports);freq=real(freq)))
 
-# Adaptive GMRES restart for one port. With `max_memory=0` the declared
-# `memory` is fixed (historical behavior). Otherwise a failed residual gate
-# doubles the restart subspace up to `min(max_memory, n)`; each attempt is
-# followed by an independently recomputed full residual. `restart=false`
-# disables escalation because the Krylov subspace is unused without
+_planar_krylov_bytes(n::Integer, memory::Integer) = _checked_payload_sum("planar Krylov space",
+    _checked_array_payload_bytes(ComplexF64, n, BigInt(memory) + 10),
+    _checked_array_payload_bytes(ComplexF64, BigInt(memory) + 1, memory))
+
+# Longest Krylov space up to the number of unknowns that needs at most `spare`
+# bytes more than one of length `memory`.
+function _planar_krylov_ceiling(n::Int, memory::Int, spare::Integer)
+    entries = (BigInt(_planar_krylov_bytes(n, memory)) + max(spare, 0)) ÷ 16
+    # The largest m with n*(m + 10) + (m + 1)*m <= entries
+    m = (isqrt((BigInt(n) + 1)^2 + 4(entries - 10BigInt(n))) - n - 1) ÷ 2
+    return Int(clamp(m, memory, n))
+end
+
+# GMRES for one port. Each solve starts from the recomputed residual of the
+# last one, until it meets `rtol` or no longer halves. This removes the rounding
+# errors of large loop currents that cancel within one solve. A solve that does
+# not converge doubles the restart subspace from `memory` up to
+# `min(max_memory, n)`, without a restart as long as it can grow.
+# `restart=false` disables this because the subspace is unused without
 # restarts. `M` divides each equation by its trace measure in `weights`, so
 # that iteration and gate both measure voltages. Returns
 # (x, stats, relative_residual, total_iterations).
 function _planar_ufft_gmres_adaptive(A, rhs, rtol, itmax, memory, max_memory,
         restart, M, N, residual, weights)
     mem = min(BigInt(memory), BigInt(A.n))
-    ceiling = restart && max_memory > 0 ? min(BigInt(max_memory), BigInt(A.n)) : mem
-    tot = 0
+    ceiling = restart ? clamp(BigInt(max_memory), mem, BigInt(A.n)) : mem
+    limit = iszero(itmax) ? 2BigInt(A.n) : BigInt(itmax)
     residual .= rhs ./ weights
     source_norm = norm(residual)
+    x, rr, tot = zeros(ComplexF64, A.n), 1.0, 0
+    residual .= rhs
     while true
-        xq, stats = Krylov.gmres(A, rhs; rtol=rtol/10, atol=0.0,
-            itmax=itmax, memory=min(Int(mem), typemax(Int)),
+        step, stats = Krylov.gmres(A, residual; rtol=min(rtol/10rr, 0.1), atol=0.0,
+            itmax=Int(mem < ceiling ? min(limit, mem) : limit), memory=Int(mem),
             restart, reorthogonalization=true, M, N)
         tot += stats.niter
-        mul!(residual, A, xq)
-        residual .-= rhs
+        x .+= step
+        previous = rr
+        mul!(residual, A, x)
+        residual .= rhs .- residual
         rr = _planar_projection_voltage_residual(residual, weights, source_norm)
-        done = (isfinite(rr) && rr <= rtol) || mem >= ceiling
-        done && return xq, stats, rr, tot
-        mem = min(2mem, ceiling)
+        isfinite(rr) && rr <= rtol && return x, stats, rr, tot
+        isfinite(rr) && (stats.solved ? rr < previous / 2 : mem < ceiling) ||
+            return x, stats, rr, tot
+        stats.solved || (mem = min(2mem, ceiling))
     end
+end
+
+const _PLANAR_UFFT_RTOL = 1e-9
+
+# Residual gate of one port. Currents stored in Float64 leave at least the
+# voltage error eps times current times self reaction. At low frequencies the
+# charges of single cells make this large although it hardly changes the port
+# currents. The default tolerance `rtol=nothing` accepts it up to 1 uV per volt.
+function _planar_ufft_gate(A, x, weights, source_norm, rr, rtol, label, iterations)
+    tolerance = something(rtol, _PLANAR_UFFT_RTOL)
+    isfinite(rr) && rr <= tolerance && return nothing
+    rounding = eps() * norm(_planar_ufft_diagonal(A) .* x ./ weights) / source_norm
+    at_limit = rr <= 4rounding
+    rtol === nothing && at_limit && rr <= 1e-6 && return nothing
+    throw(ErrorException("$label failed residual gate: $rr > $tolerance after $iterations iterations; " *
+        (at_limit ? "Float64 currents cannot reach it at this frequency, use method=:dense_fft" :
+            "use method=:dense_fft, or larger memory, max_memory, maxiter or max_bytes")))
 end
 
 """Solve the planar port problem by GMRES with the exact FFT operator.
@@ -645,32 +681,44 @@ The complex-symmetric Galerkin matrix is generally indefinite, so the
 iteration uses GMRES rather than positive-definite CG.  `rtol` gates the
 independently recomputed full residual for every port, in volts per volt of
 excitation: the equations of sheets and vias are divided by their widths
-and areas. `max_memory=0`
-keeps the declared Krylov subspace fixed; a larger `max_memory` lets a
-failing port double its restart subspace up to `min(max_memory, nb)`
-inside the reserved workspace."""
+and areas. The default is 1e-9, or up to 1e-6 where the rounding of Float64
+currents permits no less, as in loops of cells much smaller than 1e-4
+wavelengths; `method=:dense_fft` has extended precision for these.
+
+The preconditioner treats the reactions of charges and the small reactions of
+loop currents apart and solves a sparse nodal matrix. A few tens of iterations
+then suffice for any number of cells and at low frequencies; more are needed
+for circuits of several wavelengths or with less than about ten cells per
+wavelength. The diagonal takes its place if its factors do not fit
+`max_bytes`. `precondition=false` leaves out both.
+
+GMRES restarts after `memory` iterations. A port that misses `rtol` doubles
+this length, by default up to the number of unknowns as far as `max_bytes`
+allows. A given `max_memory` is the largest length instead, and its workspace
+is reserved in advance; `max_memory=0` keeps `memory`."""
 function solve_planar_ufft(prob::PlanarProblem, freq::Number;
-        rtol::Real=1e-9, maxiter::Integer=0, memory::Integer=50,
-        restart::Bool=true, precondition::Bool=true, max_memory::Integer=0,
+        rtol::Union{Nothing,Real}=nothing, maxiter::Integer=0, memory::Integer=50,
+        restart::Bool=true, precondition::Bool=true,
+        max_memory::Union{Nothing,Integer}=nothing,
         max_bytes::Integer=_default_max_dense_payload_bytes(), kw...)
     omega=2pi*ComplexF64(freq)
     isfinite(omega) && real(omega)>0 || throw(ArgumentError("FFT solve frequency must be finite with positive real part"))
-    isfinite(rtol) && rtol > 0 || throw(ArgumentError("rtol must be finite and positive"))
+    tolerance = Float64(something(rtol, _PLANAR_UFFT_RTOL))
+    isfinite(tolerance) && tolerance > 0 || throw(ArgumentError("rtol must be finite and positive"))
     maxiter >= 0 && memory >= 1 || throw(ArgumentError("invalid Krylov iteration limits"))
-    max_memory >= 0 || throw(ArgumentError("invalid Krylov memory ceiling"))
+    declared = something(max_memory, 0)
+    declared >= 0 || throw(ArgumentError("invalid Krylov memory ceiling"))
     _planar_check_mode_counts(prob.grid; kw...)
     nb, np = planar_basis_count(prob.basis), length(prob.ports)
     memory <= typemax(Int) && maxiter <= typemax(Int) ||
         throw(ArgumentError("Krylov iteration limit overflows Int"))
-    # `max_memory=0` keeps the declared memory fixed; otherwise it is the
-    # adaptive restart ceiling, reserved up front so per-port escalation is
+    # A declared ceiling is reserved up front so that per-port escalation is
     # already paid for.
-    mem = restart ? min(BigInt(max_memory>0 ? max(max_memory,memory) : memory), BigInt(nb)) :
+    mem = restart ? min(BigInt(max(declared, memory)), BigInt(nb)) :
         max(BigInt(memory), iszero(maxiter) ? 2BigInt(nb) : BigInt(maxiter))
     workbytes = _checked_payload_sum("planar FFT solve",
         _checked_array_payload_bytes(ComplexF64, nb, np),
-        _checked_array_payload_bytes(ComplexF64, nb, mem + 10),
-        _checked_array_payload_bytes(ComplexF64, mem + 1, mem),
+        _planar_krylov_bytes(nb, mem),
         _checked_array_payload_bytes(ComplexF64, 4, np, np),
         _checked_array_payload_bytes(Float64, 2, np),
         _checked_array_payload_bytes(Float64, 2, nb),
@@ -681,18 +729,11 @@ function solve_planar_ufft(prob::PlanarProblem, freq::Number;
     # Reserve the Krylov/results payload while constructing the operator.
     remaining = Int(BigInt(max_bytes) - workbytes)
     A = planar_ufft_operator(prob, freq; max_bytes=remaining, kw...)
+    remaining -= _planar_fft_layout(prob, false; kw...).payload
     weights = [_planar_port_weight(prob.basis, b) for b in 1:nb]
     M = Diagonal(inv.(weights))
-    inverse_diagonal = precondition ? _planar_ufft_diagonal(A) : ComplexF64[]
-    if precondition
-        for p in eachindex(inverse_diagonal)
-            v = inverse_diagonal[p]
-            isfinite(v) && !iszero(v) || throw(ArgumentError("FFT preconditioner has invalid diagonal at $p"))
-            inverse_diagonal[p] = weights[p] / v
-        end
-    end
-    N = precondition ? Diagonal(inverse_diagonal) : I
-    np = length(prob.ports)
+    N, kept = precondition ? _planar_ufft_preconditioner(prob, A, omega, weights, remaining) : (I, 0)
+    ceiling = max_memory === nothing && restart ? _planar_krylov_ceiling(nb, Int(mem), remaining - kept) : mem
     X = Matrix{ComplexF64}(undef, A.n, np)
     Y = zeros(ComplexF64, np, np)
     its, residuals = zeros(Int, np), zeros(Float64, np)
@@ -705,10 +746,9 @@ function solve_planar_ufft(prob::PlanarProblem, freq::Number;
             rhs[b] = -sgn[q] * weights[b]
         end
         norm(rhs) > 0 || throw(ArgumentError("port $q has no excitation"))
-        xq, stats, rr, nits = _planar_ufft_gmres_adaptive(A, rhs, Float64(rtol),
-            Int(maxiter), memory, max_memory, restart, M, N, residual, weights)
-        isfinite(rr) && rr <= rtol || throw(ErrorException(
-            "FFT solve port $q failed residual gate: $rr > $rtol after $nits iterations"))
+        xq, stats, rr, nits = _planar_ufft_gmres_adaptive(A, rhs, tolerance,
+            Int(maxiter), memory, ceiling, restart, M, N, residual, weights)
+        _planar_ufft_gate(A, xq, weights, norm(rhs ./ weights), rr, rtol, "FFT solve port $q", nits)
         X[:, q] .= xq
         its[q], residuals[q] = nits, rr
         for p in 1:np

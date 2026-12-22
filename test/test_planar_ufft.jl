@@ -95,14 +95,18 @@ end
     prob = build_planar_problem(stack, grid, [sheet],
         [PlanarPort(1,:west,first(rows):last(rows),50.),
          PlanarPort(1,:east,first(rows):last(rows),75.)])
-    kw = (; mx=20, my=18, surface_zs=.1+.1im)
+    # The restarts are those of a solve without preconditioner, which needs many.
+    kw = (; mx=20, my=18, surface_zs=.1+.1im, precondition=false)
     nb = planar_basis_count(prob.basis)
-    # Fixed tiny subspace fails the residual gate; escalation to nb converges.
+    # Fixed tiny subspace fails the residual gate; escalation to nb converges,
+    # by default as well.
     @test_throws ErrorException G.solve_planar_ufft(prob, 5e9;
-        rtol=1e-10, memory=1, maxiter=40, kw...)
+        rtol=1e-10, memory=1, max_memory=0, maxiter=40, kw...)
+    @test maximum(G.solve_planar_ufft(prob, 5e9;
+        rtol=1e-10, memory=1, kw...).relative_residuals) < 1e-10
     fast = G.solve_planar_ufft(prob, 5e9;
-        rtol=1e-10, memory=1, max_memory=nb, maxiter=40, kw...)
-    dense = solve_planar(prob, 5e9; method=:dense, kw...)
+        rtol=1e-10, memory=1, max_memory=nb, kw...)
+    dense = solve_planar(prob, 5e9; method=:dense, mx=20, my=18, surface_zs=.1+.1im)
     @test fast.y ≈ dense.y rtol=1e-9
     @test fast.s ≈ dense.s rtol=1e-9
     @test maximum(fast.relative_residuals) < 1e-10
@@ -140,7 +144,7 @@ end
     end
     exact = solve_planar(strip(1e-3), 3e9; method=:dense).s
     for (d, f) in ((1e-3, 3e9), (1e-6, 3e12))
-        fast = solve_planar(strip(d), f; method=:ufft, max_memory=1000)
+        fast = solve_planar(strip(d), f; method=:ufft)
         @test maximum(abs, fast.s - exact) < 1e-9
         @test maximum(fast.relative_residuals) <= 1e-9
     end
