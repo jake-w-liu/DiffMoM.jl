@@ -337,8 +337,8 @@ end
 # crossed by the ray to the right, and the point cannot lie on them.
 const _ArtworkSurface=_ArtworkComposite{Vector{Tuple{Bool,_ArtworkRegion}}}
 _artwork_many_segments(::_ArtworkShape)=false
-_artwork_many_segments(s::_ArtworkRegion)=length(s.segments)>8
-_artwork_many_segments(s::_ArtworkSurface)=sum(p->length(p[2].segments),s.parts;init=0)>8
+_artwork_many_segments(s::_ArtworkRegion)=length(s.segments)>4
+_artwork_many_segments(s::_ArtworkSurface)=sum(p->length(p[2].segments),s.parts;init=0)>4
 _artwork_segment_range(segment)=(b=_artwork_bounds(segment);(b[3],b[4]))
 _artwork_segment_ranges(s::_ArtworkRegion)=map(_artwork_segment_range,s.segments)
 _artwork_segment_ranges(s::_ArtworkSurface)=[_artwork_segment_ranges(region) for (_,region) in s.parts]

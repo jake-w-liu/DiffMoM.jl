@@ -327,10 +327,11 @@ drawn part by part on a mask of their own, so that a part is tested only at
 the cells in its box. The same is done for all composites with more than
 eight parts.
 
-Contours with more than eight segments, such as copper pours, are tested in
-each row of cells only with the segments that reach this row. The row lists
-need less memory than the contour itself. A contour of 1000 segments on a
-200×200 grid takes 0.03 s instead of 0.3 s.
+Contours with more than four segments, from rounded pads to copper pours, are
+tested in each row of cells only with the segments that reach this row. The
+list of these segments is used again for the next row, so its memory does not
+grow with the grid. A contour of 1000 segments on a 200×200 grid takes 0.03 s
+instead of 0.3 s.
 
 ## Exact transformed bounds
 
