@@ -143,3 +143,49 @@ end
     point=DiffMoM._planar_conformal_cross_point((-.3,-.1),(.6,.2),(-1.,0.),(1.,0.))
     @test point!==nothing && point[2]===0.
 end
+
+# Triangles that are connected through common edges form one conductor.
+function conductor_count(mesh)
+    parent=collect(axes(mesh.triangles,2));edges=Dict{NTuple{2,Int},Int}()
+    root(t)=parent[t]==t ? t : (parent[t]=root(parent[t]))
+    for t in axes(mesh.triangles,2),j in 1:3
+        edge=minmax(mesh.triangles[j,t],mesh.triangles[mod1(j+1,3),t])
+        parent[root(get!(edges,edge,t))]=root(t)
+    end
+    count(t->root(t)==t,eachindex(parent))
+end
+
+@testset "coordinates that differ by rounding are equal" begin
+    stack=PlanarStackup([PlanarLayer(4.,1.,.5e-3),PlanarLayer(1.,1.,2e-3)],TERM_GND,TERM_GND,4e-3,4e-3)
+    opts=(edge_size=.8e-3,interior_size=.8e-3);w=.3e-3
+    for angle in range(.1,6.;length=20)
+        u,n=(cos(angle),sin(angle)),(-sin(angle),cos(angle))
+        point(s,q)=(2e-3+s*u[1]+q*n[1],2e-3+s*u[2]+q*n[2])
+        # The ends of the port lie on the long edges of a rotated strip. A sliver from
+        # rounding has less than 1e-9 of the area of a genuine triangle.
+        strip=genuine_layout_polygon("strip",[point(-1.2e-3,-w/2),point(1.2e-3,-w/2),point(1.2e-3,w/2),point(-1.2e-3,w/2)])
+        port=PlanarConformalPort(1,:internal,(point(.2e-3,-w/2),point(.2e-3,w/2)))
+        problem=build_planar_conformal_layout(stack,[strip],[port];opts...).problem
+        @test minimum(problem.mesh.areas)>1e-6*w^2
+        @test sum(problem.mesh.areas)≈2.4e-3*w rtol=1e-13
+        @test sum(problem.basis.width[problem.basis.port.==1])≈w rtol=1e-13
+        # A stub shares a part of the edge of the strip.
+        stub=genuine_layout_polygon("stub",[point(-w/2,w/2),point(w/2,w/2),point(w/2,1.2e-3),point(-w/2,1.2e-3)])
+        mesh=planar_conformal_mesh([strip,stub];opts...)
+        @test minimum(mesh.areas)>1e-6*w^2
+        @test conductor_count(mesh)==1
+    end
+    # The two halves of a circle have the same x coordinates up to rounding.
+    for count in (8,16,30,64),(x,y,r) in ((1e-3,2e-3,.35e-3),(1.7e-3,.9e-3,.6e-3))
+        disc=genuine_layout_polygon("disc",[(x+r*cos(2pi*k/count),y+r*sin(2pi*k/count)) for k in 0:count-1])
+        mesh=planar_conformal_mesh([disc];opts...)
+        @test sum(mesh.areas)≈count/2*r^2*sin(2pi/count) rtol=1e-12
+        @test minimum(mesh.areas)>1e-6*r^2
+    end
+    # A strip that ends one rounding short of the wall touches the wall.
+    b=4e-3;strip=genuine_layout_polygon("strip",[(-0.,1e-3),(prevfloat(b),1e-3),(prevfloat(b),2e-3),(0.,2e-3)])
+    mesh=planar_conformal_mesh([strip];clip_box=(b,b),opts...)
+    @test extrema(mesh.vertices[1,:])==(0.,b)
+    @test sum(mesh.areas)≈b*1e-3 rtol=1e-14
+    @test_throws ArgumentError planar_conformal_mesh([strip];constraints=[(1,((0.,NaN),(b,1e-3)))],opts...)
+end

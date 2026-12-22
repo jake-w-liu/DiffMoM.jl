@@ -385,7 +385,9 @@ frequency.
 `planar_objective_gradient(prob, freq, f)` differentiates a real port-space
 objective `f(Y)` with respect to `PlanarParam` descriptors covering every
 layer `epsr`/`mur`/`thickness`/`epsr_z`/`mur_z` component and surface/open
-terminator parameters. The port-space adjoint uses the already-factored LU
+terminator parameters. The `:epsr` of an isotropic layer is its material
+constant and moves `epsr_z` as well, unless the parameter list contains the
+layer's `:epsr_z` too; the same holds for `:mur`. The port-space adjoint uses the already-factored LU
 (`dY = -transpose(Λ) dZ X` with `Λ = Z^{-T} E`), and the Wirtinger
 contraction is evaluated per mode so that no parameter-dependent dense
 `dZ` is ever materialized. Modal-voltage derivatives come from a minimal

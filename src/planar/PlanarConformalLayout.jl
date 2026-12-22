@@ -77,13 +77,81 @@ function _planar_conformal_contact_coordinate(value,level,dim,polygons,holes,cs,
     chosen
 end
 
+# Points that are meant to be equal can differ by rounding, for example in the two halves
+# of a circle, where two rotated strips abut, or in a port given in another unit. The
+# exact arrangement would turn such a difference into a real gap or a real sliver of
+# metal, which opens or shorts a circuit. Give coordinates within the precision of the
+# layout one common value, and make every vertex that lies on an edge a vertex of it.
+function _planar_conformal_snap(polygons,holes,constraints,box)
+    shapes=PlanarPolygon[polygons;holes]
+    segments=[(Int(level),Float64.(Tuple(a)),Float64.(Tuple(b))) for (level,(a,b)) in constraints]
+    points=[(Float64(v[1]),Float64(v[2])) for p in shapes for v in p.vertices]
+    for (_,a,b) in segments
+        push!(points,a,b)
+    end
+    tolerance=64eps(Float64)*maximum(p->max(abs(p[1]),abs(p[2])),points)
+    common=map((1,2)) do axis
+        walls=box===nothing ? Float64[] : [0.,box[axis]]
+        # Adding zero turns -0.0, which a dictionary tells apart, into 0.0.
+        coordinates=sort!(unique!([walls;[p[axis]+0. for p in points]]))
+        table=Dict{Float64,Float64}();start=1
+        for i in eachindex(coordinates)
+            i<lastindex(coordinates) && coordinates[i+1]-coordinates[i]<=tolerance && continue
+            group=view(coordinates,start:i);wall=findfirst(in(walls),group)
+            for x in group
+                table[x]=group[something(wall,1)]
+            end
+            start=i+1
+        end
+        table
+    end
+    unify(p)=(common[1][p[1]+0.],common[2][p[2]+0.])
+    on_level=Dict{Int,Vector{NTuple{2,Float64}}}()
+    for p in shapes
+        append!(get!(()->NTuple{2,Float64}[],on_level,p.level),(unify(v) for v in p.vertices))
+    end
+    for (level,a,b) in segments
+        push!(get!(()->NTuple{2,Float64}[],on_level,level),unify(a),unify(b))
+    end
+    foreach(list->sort!(unique!(list)),values(on_level))
+    # The vertices on the open segment from a to b, in this order.
+    function between(level,a,b)
+        dx,dy=b[1]-a[1],b[2]-a[2];length2=dx^2+dy^2;list=on_level[level]
+        found=Tuple{Float64,NTuple{2,Float64}}[]
+        for i in searchsortedfirst(list,(min(a[1],b[1])-tolerance,-Inf)):lastindex(list)
+            c=list[i];c[1]<=max(a[1],b[1])+tolerance || break
+            along=(c[1]-a[1])*dx+(c[2]-a[2])*dy
+            0<along<length2 && c!=a && c!=b || continue
+            abs((c[1]-a[1])*dy-(c[2]-a[2])*dx)<=tolerance*sqrt(length2) && push!(found,(along,c))
+        end
+        last.(sort!(found))
+    end
+    snapped=map(shapes) do p
+        vertices=_P2[]
+        for i in eachindex(p.vertices)
+            a,b=unify(p.vertices[i]),unify(p.vertices[mod1(i+1,length(p.vertices))])
+            a==b && continue
+            push!(vertices,_P2(a...));append!(vertices,(_P2(c...) for c in between(p.level,a,b)))
+        end
+        PlanarPolygon(p.name,p.level,p.metal,p.net,vertices,p.bbox)
+    end
+    pieces=Tuple{Int,NTuple{2,NTuple{2,Float64}}}[]
+    for (level,a,b) in segments
+        chain=[unify(a);between(level,unify(a),unify(b));unify(b)]
+        append!(pieces,((level,(chain[i],chain[i+1])) for i in 1:length(chain)-1))
+    end
+    snapped[1:length(polygons)],snapped[length(polygons)+1:end],pieces
+end
+
 """Triangulate the exact union of physical sheet polygons, preserving
 overlap boundaries and material seams. `holes` subtracts explicitly named
 void polygons. `constraints` is a vector of `(interface,((ax,ay),(bx,by)))`
 segments, such as diagonal source cuts or galvanic contact boundaries.
 Vertical slab decomposition uses actual vertex and segment-intersection
 coordinates; its trapezoids become conforming genuine triangles. There is
-no rasterization or staircase geometry. Independent edge/interior sizing
+no rasterization or staircase geometry. Coordinates that agree within the
+precision of the layout, `64eps` of its largest coordinate, count as equal,
+and a vertex this close to an edge lies on it. Independent edge/interior sizing
 then refines the shared mesh. Different materials overlapping on one
 interface reject. Constraints ending inside metal are retained as mesh
 vertices; source ports still require a complete shared-edge path.
@@ -105,8 +173,14 @@ function planar_conformal_mesh(polygons::AbstractVector{PlanarPolygon};
     box=clip_box===nothing ? nothing : (Float64(clip_box[1]),Float64(clip_box[2]))
     box===nothing || all(x->isfinite(x) && x>0,box) ||
         throw(ArgumentError("conformal clip box must fit positive finite Float64 extents"))
-    ne=sum(length(p.vertices) for p in polygons)+sum((length(p.vertices) for p in holes);init=0)+length(constraints)+
+    all(isfinite,(x for (_,(a,b)) in constraints for x in (a...,b...))) ||
+        throw(ArgumentError("conformal constraint must be finite, nonzero and on a sheet interface"))
+    edge_count()=sum(length(p.vertices) for p in polygons)+sum((length(p.vertices) for p in holes);init=0)+length(constraints)+
         (box===nothing ? 0 : 4length(levels))
+    ne=edge_count()
+    _planar_conformal_arrangement_budget(ne,2ne,0,0,0,max_bytes)
+    polygons,holes,constraints=_planar_conformal_snap(polygons,holes,constraints,box)
+    ne=edge_count()
     _planar_conformal_arrangement_budget(ne,2ne,0,0,0,max_bytes)
     edges=Tuple{Int,NTuple{2,Float64},NTuple{2,Float64}}[]
     for p in Iterators.flatten((polygons,holes)),i in eachindex(p.vertices)

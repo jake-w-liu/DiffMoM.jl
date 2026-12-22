@@ -111,6 +111,10 @@ end
 function _planar_brick_gradient!(g, params, G, lambda, X, prob, omega)
     isempty(prob.bricks) && return g
     any(_is_brick_kind, prob.basis.kind) || return g
+    axial_follows = [param.field === :epsr &&
+        1 <= param.index <= length(prob.stack.layers) &&
+        _planar_axial_follows(prob.stack, params, param.index, :epsr)
+        for param in params]
     _planar_brick_constitutive_entries(prob.basis, prob.grid, prob.stack,
             prob.bricks, omega) do p, q, value, power, axial
         brick = prob.bricks[prob.basis.level[p]]
@@ -129,10 +133,8 @@ function _planar_brick_gradient!(g, params, G, lambda, X, prob, omega)
                 dh = param.part === :re ? 1.0 : 1im
                 g[j] -= real(contraction * (power * value /
                     layer.thickness) * dh)
-            elseif param.field === :epsr && !axial
-                de = param.part === :re ? 1.0 : 1im
-                g[j] -= real(contraction * (value * _EPS0 / deps) * de)
-            elseif param.field === :epsr_z && axial
+            elseif param.field === (axial ? :epsr_z : :epsr) ||
+                   (axial && axial_follows[j])
                 de = param.part === :re ? 1.0 : 1im
                 g[j] -= real(contraction * (value * _EPS0 / deps) * de)
             end

@@ -405,7 +405,9 @@ end
 
 # Native `DRP1 <edge> <type>` records declare automatic de-embedding reference
 # planes for the box-wall ports on one wall (`LEFT/RIGHT/TOP/BOTTOM` map to
-# west/east/north/south). Lite 18.53 intake semantics, verified by probe
+# west/east/south/north: the y axis of a native file points down from the top
+# wall, and the engine calls the wall at y=0 "top"). Lite 18.53 intake
+# semantics, verified by probe
 # matrix: keywords are case-insensitive; `FIX <len>` and `NONE <callen>` take
 # one finite numeric field (`NONE` also accepts the bare 3-token form); `LINK`
 # takes no inline field and must continue with a `POLY <id> 1` record followed
@@ -422,7 +424,7 @@ function _sonnet_drp_record(geo,i,source,ni)
     length(t)>=3 || _sonnet_error(source,r.line,"invalid DRP1 reference plane record")
     edge_key=uppercase(t[2])
     edge=edge_key=="LEFT" ? :west : edge_key=="RIGHT" ? :east :
-        edge_key=="TOP" ? :north : edge_key=="BOTTOM" ? :south : nothing
+        edge_key=="TOP" ? :south : edge_key=="BOTTOM" ? :north : nothing
     edge===nothing && _sonnet_error(source,r.line,"invalid DRP1 box wall $(t[2])")
     mode=uppercase(t[3])
     if mode=="FIX" || mode=="NONE"
@@ -3105,17 +3107,18 @@ function sonnet_planar_problem(p::SonnetProject;freq::Real=1e9,grid=nothing,
                 span=rp.arg*ls
                 perp=(wall in (:west,:east) ? a/native_nx : b/native_ny)/2
                 name=wall==:west ? "left" : wall==:east ? "right" :
-                    wall==:south ? "bottom" : "top"
+                    wall==:south ? "top" : "bottom"
                 drp_length=0.0
                 if rp.mode===:fix && span>0
                     span<=5*perp+1e-9*perp && throw(ArgumentError(
                         "Reference plane for port $(abs(ps.number)) on $name box wall is too short."))
                     drp_length=span
                 elseif rp.mode===:link
-                    # LINK's POLY continuation names the polygon's NUM
-                    # ordinal, not its POLY id.
+                    # The editor writes the polygon id after LINK. A number
+                    # that is no id counts the polygons in file order.
                     drp_length=_sonnet_drp_link_length(rp,
-                        Dict(i=>q for (i,q) in enumerate(p.polygons)),wall,a,b,p.source)
+                        merge(Dict(i=>q for (i,q) in enumerate(p.polygons)),
+                            Dict(q.id=>q for q in p.polygons)),wall,a,b,p.source)
                 end
                 drp_spec=rp.mode===:fix && span<=0 ? nothing :
                     rp.mode===:none && span<=0 ? nothing :
@@ -3126,7 +3129,7 @@ function sonnet_planar_problem(p::SonnetProject;freq::Real=1e9,grid=nothing,
                 if span>0
                     perp=(wall in (:west,:east) ? a/native_nx : b/native_ny)/2
                     name=wall==:west ? "left" : wall==:east ? "right" :
-                        wall==:south ? "bottom" : "top"
+                        wall==:south ? "top" : "bottom"
                     span<=5*perp+1e-9*perp && throw(ArgumentError(
                         "Reference plane for port $(abs(ps.number)) on $name box wall is too short."))
                 end

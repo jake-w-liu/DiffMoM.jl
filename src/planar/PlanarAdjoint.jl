@@ -252,7 +252,11 @@ end
 """One scalar degree of freedom of a `PlanarStackup`: `index` selects a
 layer (`1..L`) or a box terminator (`0` = bottom, `L+1` = top); `field` is
 `:epsr`, `:mur`, `:thickness`, `:epsr_z` or `:mur_z` for layers and `:zs`,
-`:epsr`, `:mur` for terminators; `part` is `:re` or `:im`."""
+`:epsr`, `:mur` for terminators; `part` is `:re` or `:im`.
+
+An isotropic layer stays isotropic: its `:epsr` also moves `epsr_z`, and its
+`:mur` also moves `mur_z`. To vary the transverse and the axial constant of such
+a layer separately, list both, for example `:epsr` and `:epsr_z`."""
 struct PlanarParam
     index::Int
     field::Symbol
@@ -290,6 +294,15 @@ function _planar_param_check(stack::PlanarStackup, p::PlanarParam)
     return nothing
 end
 
+# Whether `field` (`:epsr` or `:mur`) of layer `l` also moves the axial constant.
+function _planar_axial_follows(stack::PlanarStackup, params, l::Int,
+        field::Symbol)
+    layer = stack.layers[l]
+    axial = field === :epsr ? :epsr_z : :mur_z
+    return getfield(layer, axial) == getfield(layer, field) &&
+        !any(p -> p.index == l && p.field === axial, params)
+end
+
 """Current Float64 value of `p` in `stack` (real or imaginary part)."""
 function planar_param_values(stack::PlanarStackup,
         params::AbstractVector{PlanarParam})
@@ -311,8 +324,10 @@ function planar_param_values(stack::PlanarStackup,
 end
 
 """Default differentiable parameters: every layer's epsr (re, im),
-mur (re, im), and thickness; surface-terminator `zs` and open-terminator
-exterior `epsr`/`mur` (re, im) when the stackup uses those kinds."""
+mur (re, im), and thickness, and the axial constants of a uniaxial layer;
+surface-terminator `zs` and open-terminator exterior `epsr`/`mur` (re, im)
+when the stackup uses those kinds. The `:epsr` and `:mur` of an isotropic layer
+are its material constants, see [`PlanarParam`](@ref)."""
 function planar_default_params(stack::PlanarStackup)
     params = PlanarParam[]
     for l in eachindex(stack.layers)
@@ -322,7 +337,7 @@ function planar_default_params(stack::PlanarStackup)
             push!(params, PlanarParam(l, f, :im))
         end
         push!(params, PlanarParam(l, :thickness, :re))
-        # axial constants only matter when the layer is uniaxial
+        # the axial constants of an isotropic layer follow :epsr and :mur
         if lay.epsr_z != lay.epsr
             push!(params, PlanarParam(l, :epsr_z, :re))
             push!(params, PlanarParam(l, :epsr_z, :im))
@@ -388,6 +403,8 @@ function planar_with_params(stack::PlanarStackup,
                 d = _set_part(d, Val(part), x)
             end
         end
+        _planar_axial_follows(stack, params, l, :epsr) && (ez = e)
+        _planar_axial_follows(stack, params, l, :mur) && (mz = m)
         return PlanarLayer(e, m, d, ez, mz)
     end
     function term_for(idx, term)
@@ -410,8 +427,10 @@ function planar_with_params(stack::PlanarStackup,
 end
 
 # stackup with every scalar as _PlanarDual{ComplexF64}; the field named by
-# `p` carries unit seed so cascade outputs hold (value, d/dtheta_p)
-function _planar_dual_stackup(stack::PlanarStackup, p::PlanarParam)
+# `p` carries unit seed so cascade outputs hold (value, d/dtheta_p). `params`
+# is the whole list, which decides whether an axial constant follows.
+function _planar_dual_stackup(stack::PlanarStackup, p::PlanarParam,
+        params=(p,))
     _planar_param_check(stack, p)
     D(v) = _PlanarDual{ComplexF64}(ComplexF64(v), zero(ComplexF64))
     L = length(stack.layers)
@@ -423,9 +442,11 @@ function _planar_dual_stackup(stack::PlanarStackup, p::PlanarParam)
             if p.field === :epsr
                 e = _PlanarDual{ComplexF64}(ComplexF64(lay.epsr),
                     _seed(p.part))
+                _planar_axial_follows(stack, params, l, :epsr) && (ez = e)
             elseif p.field === :mur
                 m = _PlanarDual{ComplexF64}(ComplexF64(lay.mur),
                     _seed(p.part))
+                _planar_axial_follows(stack, params, l, :mur) && (mz = m)
             elseif p.field === :epsr_z
                 ez = _PlanarDual{ComplexF64}(ComplexF64(lay.epsr_z),
                     _seed(p.part))
@@ -671,7 +692,7 @@ function planar_objective_gradient(prob::PlanarProblem, freq::Number,
          Vector{_VolLayerState{D}}(undef, L))
     g = wide ? [BigFloat(0.;precision=bits) for _ in params] : zeros(R,length(params))
     wide_scratch=wide ? ntuple(_->BigFloat(0.;precision=bits),8) : nothing
-    dual_stacks = [_planar_dual_stackup(prob.stack, p) for p in params]
+    dual_stacks = [_planar_dual_stackup(prob.stack, p, params) for p in params]
 
     c = 0
     for n in 1:mg.my, m in 1:mg.mx

@@ -253,7 +253,8 @@ density on each standard's own feed length). `-d` removes
 every wall launch even without `DRP` records (Lite de-embeds `nodrp`
 identically); `FIX` unrolls the declared length and keeps the native
 too-short diagnostic below five half-cells; `LINK` resolves the plane
-through the referenced polygon's NUM-ordinal zero-based vertex
+through a zero-based vertex of the referenced polygon (its id, or its
+position in the file when no polygon has that id)
 projected on the feed normal — the vertex may belong to another
 polygon entirely (Lite vertex-index probe: inner-edge vertices fully
 de-embed, wall-edge vertices degrade to the `NONE` behavior); `NONE`
