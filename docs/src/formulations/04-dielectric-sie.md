@@ -238,12 +238,12 @@ Both formulations discretize the same boundary-value problem, and their solution
 
 | Edges | PMCHWT error | Iterations | Condition | Müller error | Iterations | Condition |
 |---:|---:|---:|---:|---:|---:|---:|
-| 30 | 1.1 % | 24 | 9 | 8.3 % | 14 | 7 |
-| 120 | 0.15 % | 56 | 35 | 1.9 % | 16 | 7 |
-| 480 | 0.03 % | 103 | 155 | 0.5 % | 17 | 7 |
+| 30 | 1.1 % | 20 | 9 | 8.3 % | 13 | 7 |
+| 120 | 0.15 % | 54 | 35 | 1.9 % | 16 | 7 |
+| 480 | 0.03 % | 104 | 155 | 0.5 % | 17 | 7 |
 
 - **PMCHWT** is the default. On the same mesh it is roughly ten times more accurate, and the factor grows with the contrast. With $\varepsilon_r = 12$ and 120 edges the errors are 0.2 % and 6 %.
-- **Müller** suits iterative solutions on fine meshes, and bodies much smaller than the wavelength. For $k_0 a = 0.01$ and 120 edges its condition number is 2, that of PMCHWT is $4\cdot 10^5$. Plan a finer mesh than for PMCHWT, and compare two meshes.
+- **Müller** suits iterative solutions on fine meshes, and bodies much smaller than the wavelength. For $k_0 a = 0.01$ and 120 edges its condition number is 2, that of PMCHWT is $4\cdot 10^5$. At $k_0 a = 10^{-6}$ PMCHWT loses the far field in rounding errors, and Müller still reaches 0.3 %. Plan a finer mesh than for PMCHWT, and compare two meshes.
 
 Near a body much smaller than the wavelength, only the far field and one of the two near fields keep their accuracy. The table shows the error of the scattered magnetic field of the sphere with $\varepsilon_r = 4$ and 120 edges, at a distance of $1.6a$ to $2a$ from its centre. For a magnetic body the same holds for the electric field.
 
@@ -410,14 +410,14 @@ One run produced the output below; rerun the script for the current result:
 mesh: 4 triangles, RWG edges N = 6  (system size 2N = 12)
 exterior k = 0.7 + 0.0im, eta = 376.73 + 0.0im
 interior k = 1.1838 - 0.0172im, eta = 289.6 - 0.25im
-PMCHWT: formulation=pmchwt, |J|=0.00371, |M|=1.09051
-Muller: formulation=muller, |J|=0.00399, |M|=1.29915
+PMCHWT: formulation=pmchwt, |J|=0.00371, |M|=1.09052
+Muller: formulation=muller, |J|=0.00399, |M|=1.29926
 matrix difference ||A_pm - A_mu|| / ||A_pm|| = 1.0137 (distinct formulations)
-PMCHWT relative residual = 3.02e-16
-Muller relative residual = 1.71e-16
-PMCHWT vs Muller current agreement: relJ = 0.151, relM = 0.2639
+PMCHWT relative residual = 4.04e-16
+Muller relative residual = 1.78e-16
+PMCHWT vs Muller current agreement: relJ = 0.151, relM = 0.2641
 Check current agreement over a mesh-refinement sequence.
-GMRES vs direct (PMCHWT) relative difference = 7.65e-13  (A_LU===nothing: true)
+GMRES vs direct (PMCHWT) relative difference = 8.03e-13  (A_LU===nothing: true)
 DONE
 ```
 
@@ -491,7 +491,7 @@ $\varepsilon_r = 4$. The bodies have a side or diameter $a$ with $k_0 a = 1.5$
 
 | Body | Edges | PMCHWT | Iterations | Müller | Iterations |
 |------|------:|-------:|-------:|-------:|-------:|
-| Sphere | 480 | 0.01 % | 103 | 0.5 % | 17 |
+| Sphere | 480 | 0.01 % | 104 | 0.5 % | 17 |
 | Cube | 288 | 0.01 % | 142 | 2.8 % | 23 |
 | Plate, thickness $0.1a$ | 288 | 0.03 % | 178 | 3.3 % | 24 |
 | Plate, thickness $0.03a$ | 288 | 0.03 % | 375 | 7.0 % | 43 |
