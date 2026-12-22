@@ -367,6 +367,22 @@ end
     end
 end
 
+@testset "both orders of integration agree on the narrow walls of a thin body" begin
+    # The walls have triangles of 0.4 by 0.002 or 0.5 by 0.002. One order puts the
+    # graded rule on the wall and the other one on the face, along whose edge the
+    # field of the wall varies on the scale of its height.
+    for (height, tolerance) in ((0.5, 1e-3), (0.004, 0.03))
+        body = box_mesh(1.0, 0.8, height, 2)
+        cache = DiffMoM._build_mfie_cache(body, build_rwg(body; precheck=false), 2.0)
+        block(t, r) = DiffMoM._mfie_pair_block(cache, t, r, DiffMoM._DirectTest())
+        for t in 1:ntriangles(body), r in 1:t-1
+            isempty(intersect(body.tri[:, t], body.tri[:, r])) && continue
+            forward, backward = block(t, r), transpose(block(r, t))
+            @test norm(forward - backward) <= tolerance * norm(forward)
+        end
+    end
+end
+
 @testset "a turned and shifted body has the same matrix" begin
     # The faces of the turned bodies do not lie in coordinate planes. Triangles on
     # one face have no interaction, and the two sheets of the flat body couple

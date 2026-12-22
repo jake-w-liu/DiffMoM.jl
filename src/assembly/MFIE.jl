@@ -38,9 +38,10 @@
 #     integral uses a tensor Gauss-Legendre rule graded toward it
 #     (`_mfie_graded_rules`). The rest of G uses the `near_quad_order` rule on
 #     both triangles.
-#   * folded neighbors with overlapping projections, or disjoint
-#     panels with overlapping centroid spheres: use the same
-#     inner extraction and split the outer rule at projected source edges.
+#   * folded neighbors with overlapping projections, neighbors with a small
+#     angle between them at their only common vertex, or disjoint panels with
+#     overlapping centroid spheres: use the same inner extraction and split the
+#     outer rule at projected source edges.
 #   * remaining pairs: product quadrature with the `quad_order` rule.
 
 export assemble_Z_mfie, assemble_Z_cfie, assemble_Z_pec
@@ -497,6 +498,25 @@ end
                max(ra, rb) * norm(na - nb)) <= tolerance
 end
 
+# Sine of the angle between the unit vector `a` and the wedge between `c` and `d`
+@inline function _wedge_distance(a::Vec3, c::Vec3, d::Vec3)
+    normal = LinearAlgebra.normalize(cross(c, d))
+    dot(normal, cross(c, a)) > 0 && dot(normal, cross(a, d)) > 0 &&
+        return abs(dot(a, normal))
+    return sqrt(max(0.0, 1 - max(0.0, dot(a, c), dot(a, d))^2))
+end
+
+# True when less than 17 degrees separate the triangles `x` and `y` at their only
+# common vertex x[i] = y[j]. On the narrow wall of a thin body they stay close along
+# a whole edge, and the rule graded toward the vertex is too coarse there.
+@inline function _narrow_vertex_gap(x, y, i::Int, j::Int)
+    direction(z, l, m) = LinearAlgebra.normalize(z[mod1(l + m, 3)] - z[l])
+    a, b = direction(x, i, 1), direction(x, i, 2)
+    c, d = direction(y, j, 1), direction(y, j, 2)
+    return min(_wedge_distance(a, c, d), _wedge_distance(b, c, d),
+               _wedge_distance(c, a, b), _wedge_distance(d, a, b)) < 0.3
+end
+
 function _mfie_close_block(cache, tm, tn, test)
     a, b = cache.vertices[tm], cache.vertices[tn]
     init = zero(SMatrix{3,3,ComplexF64,9})
@@ -518,10 +538,11 @@ Local 3×3 block of `<f_m, n̂ × ∫_{t_n} ∇G × f_n dS'>` restricted to the 
 triangle `tm` for the three RWG half-functions on `tm` (rows) and on `tn`
 (columns), `tm != tn`. Pairs sharing a vertex or an edge use the analytical
 inner integral of the terms of `∇G` that are not smooth, and the graded outer
-rules. Folded neighbors with overlapping projections and disjoint pairs with
-overlapping centroid spheres use a graded polygon rule. Remaining pairs use
-the product rule. With `test=_DirectTest()` the block is
-`<f_m, ∫_{t_n} ∇G × f_n dS'>`, the coupling of the dielectric equations.
+rules. Folded neighbors with overlapping projections, vertex neighbors with a
+small angle between them and disjoint pairs with overlapping centroid spheres
+use a graded polygon rule. Remaining pairs use the product rule. With
+`test=_DirectTest()` the block is `<f_m, ∫_{t_n} ∇G × f_n dS'>`, the coupling of
+the dielectric equations.
 """
 function _mfie_pair_block(cache::MFIEApplyCache, tm::Int, tn::Int,
                           test=_RotatedTest())
@@ -529,10 +550,12 @@ function _mfie_pair_block(cache::MFIEApplyCache, tm::Int, tn::Int,
     shared = 0
     first_shared = 0
     second_shared = 0
+    source_shared = 0
     @inbounds for i in 1:3, j in 1:3
         if tri[i, tm] == tri[j, tn]
             shared += 1
             shared == 1 ? (first_shared = i) : (second_shared = i)
+            source_shared = j
         end
     end
     shared <= 2 ||
@@ -553,7 +576,9 @@ function _mfie_pair_block(cache::MFIEApplyCache, tm::Int, tn::Int,
                                 _mfie_smooth_gradient(cache, tn, r), test)
     end
     vertices = cache.vertices[tm]
-    if shared == 0 || _folded_panels(cache.mesh, tm, tn)
+    if shared == 0 || _folded_panels(cache.mesh, tm, tn) ||
+       (shared == 1 && _narrow_vertex_gap(
+           vertices, cache.vertices[tn], first_shared, source_shared))
         return SMatrix(block) + _mfie_close_block(cache, tm, tn, test)
     elseif shared == 1
         V = vertices[first_shared]
@@ -769,8 +794,9 @@ source triangle in closed form, and the logarithmically singular outer integrand
 with a tensor Gauss-Legendre rule of `singular_quad_points` points per direction
 graded toward the shared edge or vertex. The rest of the kernel is smooth and uses
 the `near_quad_order` rule on both triangles. Folded neighbors with overlapping
-projections and disjoint triangles with overlapping centroid spheres use the same
-inner extraction and a graded outer rule split at projected source edges.
+projections, vertex neighbors with a small angle between them and disjoint
+triangles with overlapping centroid spheres use the same inner extraction and a
+graded outer rule split at projected source edges.
 Remaining pairs use the `quad_order` product rule. The mesh must
 be a closed, orientable surface (every triangle edge shared by two
 triangles); each connected component is treated as the boundary of a solid
