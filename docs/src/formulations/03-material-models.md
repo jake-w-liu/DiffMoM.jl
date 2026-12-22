@@ -446,7 +446,7 @@ julia --project=. test/test_material_models3d.jl
 
 1. **Sign convention.** Under $e^{-i\omega t}$, what sign does $\operatorname{Im}\varepsilon_r$ take for a passive lossy dielectric? Explain why constructing `IsotropicMaterial3D(2.0 + 0.1im)` throws under the package's $e^{+i\omega t}$ convention but the conjugate value `2.0 - 0.1im` succeeds.
 
-2. **Tensor passivity.** Show by hand that the tensor $\begin{psmallmatrix} 2.5 & 0.12 & 0 \\ 0.04 & 1.8 & 0 \\ 0 & 0 & 1 \end{psmallmatrix}$ has a nonzero anti-Hermitian part even though every entry is real, and argue why the largest eigenvalue of $(\boldsymbol{\varepsilon}-\boldsymbol{\varepsilon}^\dagger)/(2i)$ is positive. What is the smallest symmetric perturbation that would make it pass the default check?
+2. **Tensor passivity.** Show by hand that the tensor $\left(\begin{smallmatrix} 2.5 & 0.12 & 0 \\ 0.04 & 1.8 & 0 \\ 0 & 0 & 1 \end{smallmatrix}\right)$ has a nonzero anti-Hermitian part even though every entry is real, and argue why the largest eigenvalue of $(\boldsymbol{\varepsilon}-\boldsymbol{\varepsilon}^\dagger)/(2i)$ is positive. What is the smallest symmetric perturbation that would make it pass the default check?
 
 3. **Units.** A student passes a plasma frequency in rad/s instead of Hz to `DrudePermittivity3D`. By what factor is the resulting plasma frequency wrong, and in which direction does the $\operatorname{Re}\varepsilon_r = 0$ crossover shift?
 

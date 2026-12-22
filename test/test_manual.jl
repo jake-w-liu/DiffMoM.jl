@@ -12,9 +12,14 @@ manual_text = Dict(page => replace(read(page, String), "\r\n" => "\n")
 
 # Documenter takes displayed formulas from ```math blocks only. MathJax shows a
 # reference as "(???)" unless the same page has the label at a tagged equation.
+# The manual loads the packages base and ams, which have these environments.
 @testset "Formulas of the manual" begin
+    environments = split("align aligned alignat alignedat array bmatrix Bmatrix " *
+                         "cases equation flalign gather gathered matrix multline " *
+                         "pmatrix smallmatrix split subarray vmatrix Vmatrix")
     raw_formulas = String[]
     lost_references = String[]
+    unknown_environments = String[]
     for (page, text) in manual_text
         prose = replace(text, r"^ *```.*?^ *```"ms => "")
         occursin(r"^ *\\[\[\]]"m, prose) && push!(raw_formulas, page)
@@ -23,10 +28,15 @@ manual_text = Dict(page => replace(read(page, String), "\r\n" => "\n")
         for match in eachmatch(r"\\(?:eq)?ref\{([^}]*)\}", text)
             match[1] in labels || push!(lost_references, "$page: $(match[1])")
         end
+        for match in eachmatch(r"\\begin\{([^}]*)\}", text)
+            chopsuffix(match[1], "*") in environments ||
+                push!(unknown_environments, "$page: $(match[1])")
+        end
     end
     @test !isempty(manual_text)
     @test isempty(raw_formulas)
     @test isempty(lost_references)
+    @test isempty(unknown_environments)
 end
 
 @testset "Struct definitions of the manual" begin
