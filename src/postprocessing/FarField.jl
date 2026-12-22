@@ -713,6 +713,10 @@ function incident_farfield(excitation::AbstractExcitation, ::Vec3, ::Real)
     error("incident_farfield is not defined for excitation type $(typeof(excitation)).")
 end
 
+# Rounding puts a direction along the ground plane on either side of it. It belongs to
+# the upper half-space, with the same tolerance as in the near field.
+const _HORIZON_COSINE_TOLERANCE = 1e-12
+
 @inline function _monopole_farfield_requires_exact(
         mono::MonopoleExcitation, k::Float64)
     return _source_scaling_extreme_value(mono.amplitude) ||
@@ -791,7 +795,8 @@ end
             -one(BigFloat),
             one(BigFloat),
         )
-        mono.include_image && cosine < 0 && return zero(CVec3)
+        mono.include_image && cosine < -_HORIZON_COSINE_TOLERANCE &&
+            return zero(CVec3)
         angular_factor, _ = _monopole_farfield_angular_factor(
             mono, BigFloat(k), cosine)
         theta_numerator = cross(direction, cross(direction, axis)) /
@@ -810,8 +815,8 @@ end
 end
 
 function incident_farfield(mono::MonopoleExcitation, r_hat::Vec3, k::Real)
-    # Returns zero below the ground plane when image theory is in effect (cosθ < 0),
-    # and at the axial null (sinθ = 0).
+    # Returns zero below the ground plane when image theory is in effect, and at the
+    # axial null (sinθ = 0).
     rh, kf = _validated_incident_farfield_args(r_hat, k)
     _validate_incident_farfield_source(mono, kf)
     ax = Vec3(mono.axis)
@@ -824,7 +829,7 @@ function incident_farfield(mono::MonopoleExcitation, r_hat::Vec3, k::Real)
         (sqrt(supplied_direction_norm_squared) * axis_direction_norm),
         -1.0, 1.0)
 
-    mono.include_image && cosθ < 0 &&
+    mono.include_image && cosθ < -_HORIZON_COSINE_TOLERANCE &&
         return CVec3(0.0 + 0im, 0.0 + 0im, 0.0 + 0im)
 
     theta_numerator = _dipole_cross(

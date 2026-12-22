@@ -113,6 +113,15 @@ end
         integral = (cis(K * h * cos(θ)) - cos(K * h) - im * cos(θ) * sin(K * h)) / sin(θ)
         @test F[2] ≈ integral / 2 rtol=1e-12
     end
+    # Rounding puts one of these two directions along the ground plane just below it.
+    wire = make_monopole(Vec3(0, 0, 0), Vec3(1, 0, 0), 0.25, 1.0, FREQUENCY)
+    horizon = [Vec3(cos(φ), sin(φ), 0) for φ in (π / 2, 3π / 2)]
+    @test horizon[1][1] > 0 > horizon[2][1]
+    for direction in horizon
+        @test abs(incident_farfield(wire, direction, K)[1]) ≈ 1 rtol=1e-12
+        @test abs(DiffMoM._monopole_farfield_exact(wire, direction, K)[1]) ≈ 1 rtol=1e-12
+    end
+    @test iszero(incident_farfield(wire, Vec3(-1e-6, sqrt(1 - 1e-12), 0), K))
 end
 
 @testset "Pattern of a dipole for another phase center" begin
