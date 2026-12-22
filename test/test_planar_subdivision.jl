@@ -95,3 +95,47 @@ end
     @test all(p -> length(p.ports)==4,divided.parts)
     @test all(isfinite,solve_planar_subdivision(divided,2e9;mx=24,my=48).s)
 end
+
+@testset "planar subdivision: volume ports and bricks on one side" begin
+    # A sheet line from wall to wall, a thick bar with its own port at both
+    # walls and a brick near the first one. `columns` selects a piece of the
+    # 16 columns, `turned` exchanges x and y.
+    function piece(columns, ports; turned=false)
+        nx, ny = turned ? (12, length(columns)) : (length(columns), 12)
+        grid = CellGrid(nx * .25e-3, ny * .25e-3, nx, ny)
+        stack = PlanarStackup([PlanarLayer(1, 1, .5e-3) for _ in 1:3],
+            TERM_GND, TERM_GND, grid.a, grid.b)
+        function fill_cells!(level, xs, ys)
+            mask = [x in xs && y in ys for x in columns, y in 1:12]
+            level.mask .= turned ? permutedims(mask) : mask
+            return level
+        end
+        line = fill_cells!(sheet_level(1, nx, ny), 1:16, 3:4)
+        bars = fill_cells!(vol_level(2, nx, ny), [1:5; 12:16], 8:9)
+        brick = fill_cells!(brick_level(3, nx, ny, 6.0), 2:4, 3:6)
+        for level in (line, bars), (wall, contacts) in ((:low, turned ? level.connect_south : level.connect_west),
+                (:high, turned ? level.connect_north : level.connect_east))
+            contacts[level === line ? (3:4) : (8:9)] .= true
+        end
+        names = turned ? (low=:south, high=:north) : (low=:west, high=:east)
+        list = [bar ? PlanarPort(1, Symbol(:volume_, names[side]), 8:9, 50.) :
+            PlanarPort(1, names[side], 3:4, 50.) for (bar, side) in ports]
+        return build_planar_problem(stack, grid, [line], list; vols=[bars],
+            bricks=any(brick.mask) ? [brick] : BrickLevel[])
+    end
+    f = 5e9; kw = (; volume_sigma=1e7)
+    admittances = map((false, true)) do turned
+        whole = piece(1:16, [(false, :low), (true, :low), (false, :high), (true, :high)]; turned)
+        plan = planar_subdivide(whole, turned ? :y : :x, 7)
+        @test plan.terminals == [[(1, 0), (2, 0), (5, 0)], [(3, 0), (4, 0), (5, 0)]]
+        # Both parts equal the same pieces drawn by hand; the cut is the last port.
+        drawn = [piece(1:7, [(false, :low), (true, :low), (false, :high)]; turned),
+            piece(8:16, [(false, :high), (true, :high), (false, :low)]; turned)]
+        map(plan.parts, drawn) do part, reference
+            y = solve_planar(part, f; kw...).y
+            @test y ≈ solve_planar(reference, f; kw...).y rtol=1e-10
+            y
+        end
+    end
+    @test all(isapprox.(admittances...; rtol=1e-9))
+end

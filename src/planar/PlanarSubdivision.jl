@@ -194,11 +194,12 @@ end
 
 function _subdivision_port(p::PlanarPort,grid::CellGrid,axis::Symbol,edge::Int)
     if p.wall===:via
-        throw(ArgumentError("automatic cuts require sheet ports; provide explicit maps for via ports"))
+        throw(ArgumentError("automatic cuts require sheet or volume ports; provide explicit maps for via ports"))
     end
     along_walls = axis===:x ? (:west,:east) : (:south,:north)
-    if p.wall in along_walls
-        return (p.wall===along_walls[1] ? 1 : 2),p
+    wall = _is_planar_volume_port(p.wall) ? _planar_volume_wall(p.wall) : p.wall
+    if wall in along_walls
+        return (wall===along_walls[1] ? 1 : 2),p
     end
     along_internal = axis===:x ? :internal_x : :internal_y
     if p.wall===along_internal || (axis===:x ? _is_planar_x_terminal(p.wall) :
@@ -218,8 +219,8 @@ end
 
 """Automatically cut a raster problem between cells `edge` and
 `edge+1` along `axis=:x/:y`. Every contiguous sheet crossing creates a
-pair of connected circuit ports; original ports remain external. Vias
-and volumes are sliced, but cuts through volume conductors and existing
+pair of connected circuit ports; original ports remain external. Vias,
+volumes and bricks are sliced, but cuts through volume conductors and existing
 via ports require explicit subdivision parts. Port spans may not cross
 the cut. Grid spacing, stackup, remaining conductor geometry and external
 reference-plane contracts are preserved. New cut ports use `z0`.
@@ -285,7 +286,8 @@ function planar_subdivide(prob::PlanarProblem,axis::Symbol,edge::Integer;z0=50.0
         end
         vias = [ViaLevel(v.layer,slice(v.uni),slice(v.tap)) for v in prob.vias]
         vols = VolLevel[sliced_level(v,true) for v in prob.vols]
-        bricks = [BrickLevel(v.layer,slice(v.mask),v.epsr) for v in prob.bricks]
+        # a brick must mark at least one cell
+        bricks = BrickLevel[BrickLevel(v.layer,slice(v.mask),v.epsr) for v in prob.bricks if any(slice(v.mask))]
         push!(parts,build_planar_problem(stack,grid,sheets,ports[side];vias,vols,bricks))
     end
     circuit = PlanarCircuit(length(prob.ports)+length(spans),collect(eachindex(prob.ports));
