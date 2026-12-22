@@ -139,10 +139,12 @@ dZ/drho_bar[t] = p * rho_bar[t]^(p-1) * Z_max * M_t
 Build the sparse conic filter weights:
 
 ```
-W[t,s] = max(0, r_min - ||c_t - c_s||)
+W[t,s] = A_s * max(0, r_min - ||c_t - c_s||)
 ```
 
-where `c_t` are triangle centroids.
+where `c_t` are triangle centroids and `A_s` triangle areas. A common factor of
+all weights cancels in the filter: the areas are relative to the largest one, and
+weights above 1 are scaled down.
 
 **Parameters:**
 

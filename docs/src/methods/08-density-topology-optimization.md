@@ -102,10 +102,10 @@ Implementation details:
 `build_filter_weights(mesh, r_min; max_triplet_bytes=536_870_912)` builds:
 
 ```math
-W_{ts} = \max(0, r_{\min} - \|\mathbf{c}_t - \mathbf{c}_s\|),
+W_{ts} = A_s \max(0, r_{\min} - \|\mathbf{c}_t - \mathbf{c}_s\|),
 ```
 
-with centroids `c_t`, and row sums:
+with centroids `c_t` and triangle areas `A_s`, and row sums:
 
 ```math
 w_{\text{sum},t} = \sum_s W_{ts}.
@@ -116,6 +116,11 @@ Filtered density:
 ```math
 \rho_{\tilde{t}} = \frac{\sum_s W_{ts}\rho_s}{w_{\text{sum},t}}.
 ```
+
+The areas make this an average over the surface. Without them, a finely meshed
+part would count more than a coarse one, and the filtered density would depend on
+the mesh. A common factor of all weights cancels, so the code takes the areas
+relative to the largest one and scales weights above 1 down.
 
 Code path:
 - forward map: `apply_filter(W, w_sum, rho)`,

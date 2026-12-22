@@ -46,3 +46,36 @@ end
         end
     end
 end
+
+# A sharp edge at x = 0 between cells of width 0.0125 on the left and 0.05 on the
+# right. Without the triangle areas, the filter counted triangles and leaned
+# towards the fine side.
+@testset "The filtered density is an average over the surface" begin
+    xs = [range(-0.5, 0.0; length=41); range(0.05, 0.5; length=10)]
+    ys = range(-0.5, 0.5; length=21)
+    vertex(i, j) = i + (j - 1) * length(xs)
+    coordinates = reduce(hcat, [[x, y, 0.0] for y in ys for x in xs])
+    triangles = reduce(hcat, [
+        [vertex(i, j) vertex(i + 1, j + 1); vertex(i + 1, j) vertex(i, j + 1); vertex(i + 1, j + 1) vertex(i, j)]
+        for j in 1:length(ys)-1 for i in 1:length(xs)-1])
+    mesh = TriMesh(coordinates, triangles)
+    centers = [triangle_center(mesh, t) for t in 1:ntriangles(mesh)]
+    density = [Float64(center[1] < 0) for center in centers]
+    radius = 0.25
+    # Share of a cone of this radius beyond a line at the given distance.
+    function share(distance)
+        cosine = distance / radius
+        tangent = sqrt(1 / cosine^2 - 1)
+        cap = acos(cosine) / 3 - cosine^2 * tangent +
+              cosine^3 / 3 * (tangent / cosine + log(1 / cosine + tangent))
+        return 3 * cap / pi
+    end
+    W, w_sum = build_filter_weights(mesh, radius)
+    filtered = apply_filter(W, w_sum, density)
+    inside = [t for (t, center) in enumerate(centers) if maximum(abs, center) < 0.25]
+    expected = [x < 0 ? 1 - share(-x) : share(x) for (x, _, _) in centers[inside]]
+    @test maximum(abs, filtered[inside] - expected) < 0.02
+    @test apply_filter(W, w_sum, ones(length(centers))) ≈ ones(length(centers))
+    gradient = sin.(1:length(centers))
+    @test dot(gradient, filtered) ≈ dot(apply_filter_transpose(W, w_sum, gradient), density)
+end

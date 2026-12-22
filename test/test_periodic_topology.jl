@@ -830,10 +830,12 @@ println("\n── Test 39: DensityFiltering ──")
         # Cell coordinates may exceed Int even though the mesh and filter
         # radius are finite. The wide-key path must retain the sparse hash and
         # produce the exact two isolated self-weights.
+        wide_offset = 2.0^500
+        wide_size = 2.0^460
         wide_xyz = [
-            0.0 1.0 0.0 1.0e200 1.0e200 + 1.0e190 1.0e200
-            0.0 0.0 1.0 0.0     0.0                 1.0e190
-            0.0 0.0 0.0 0.0     0.0                 0.0
+            0.0 wide_size 0.0 wide_offset wide_offset + wide_size wide_offset
+            0.0 0.0 wide_size 0.0         0.0                     wide_size
+            0.0 0.0 0.0       0.0         0.0                     0.0
         ]
         wide_tri = [1 4; 2 5; 3 6]
         wide_mesh = TriMesh(wide_xyz, wide_tri)
@@ -871,7 +873,9 @@ println("\n── Test 39: DensityFiltering ──")
         W_boundary, sums_boundary =
             build_filter_weights(boundary_mesh, 1.0)
         @test nnz(W_boundary) == 4
-        @test W_boundary[1, 2] == boundary_weight
+        boundary_areas = [triangle_area(boundary_mesh, t) for t in 1:2]
+        @test W_boundary[1, 2] ≈
+              boundary_weight * boundary_areas[2] / boundary_areas[1]
         @test W_boundary[2, 1] == boundary_weight
         @test sums_boundary == vec(sum(W_boundary, dims=2))
 

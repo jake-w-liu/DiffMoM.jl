@@ -4,7 +4,7 @@
 #
 # Stage 1: Conic density filter (ensures minimum feature size)
 #   ρ̃_t = Σ_s w_ts ρ_s / Σ_s w_ts
-#   where w_ts = max(0, r_min - d_ts)
+#   where w_ts = A_s max(0, r_min - d_ts) with the triangle areas A_s
 #
 # Stage 2: Heaviside projection (drives toward 0/1 binary design)
 #   ρ̄_t = [tanh(β η) + tanh(β (ρ̃_t - η))] / [tanh(β η) + tanh(β (1 - η))]
@@ -220,7 +220,12 @@ end
 Build the sparse conic filter weight matrix W and normalization vector w_sum.
 
 For each triangle pair (t, s):
-  w_ts = max(0, r_min - dist(centroid_t, centroid_s))
+  w_ts = A_s * max(0, r_min - dist(centroid_t, centroid_s))
+
+The area A_s makes the filtered density an average over the surface that does not
+depend on how finely each part of it is meshed. A common factor of all weights
+cancels in the filter: areas count relative to the largest one, and the weights
+are scaled down if one of them exceeds 1.
 
 Returns (W::SparseMatrix, w_sum::Vector) where w_sum[t] = Σ_s W[t,s].
 `r_min` must be finite and positive.
@@ -232,10 +237,9 @@ A filter edge exists only when `dist < r_min`. Rather than testing all
 `O(Nt^2)` centroid pairs, centroids are bucketed into a uniform spatial grid
 with cell size `r_min`; any pair within `r_min` must then lie in the same or an
 adjacent cell, so only the 3×3×3 neighbour stencil of each cell is searched
-(~`O(Nt)` average for quasi-uniform meshes). The conic weight is symmetric
-(`w_ts = w_st`), so each unordered pair is computed once and stored on both
-sides, producing the identical sparsity pattern and values as the brute-force
-double loop.
+(~`O(Nt)` average for quasi-uniform meshes). The distance is symmetric, so each
+unordered pair is computed once and stored on both sides, producing the
+identical sparsity pattern and values as the brute-force double loop.
 """
 function build_filter_weights(
         mesh::TriMesh,
@@ -283,6 +287,12 @@ function build_filter_weights(
     else
         _filter_weight_triplets_bigint(
             centroids, origin, r_min, byte_limit)
+    end
+
+    areas = [triangle_area(mesh, t) for t in 1:Nt]
+    largest_area = maximum(areas)
+    @inbounds for index in eachindex(vals)
+        vals[index] *= areas[cols[index]] / largest_area
     end
 
     # Global scaling leaves W*rho ./ row_sums(W) and its adjoint unchanged,
