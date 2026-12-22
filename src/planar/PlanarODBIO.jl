@@ -240,6 +240,11 @@ end
     return Char(value),i+4
 end
 
+# Coordinates are rounded to the decimals that the file writes. The start and
+# end radius of an arc can differ by as much, whatever the unit of the file.
+_odb_decimals(number)=(point=findfirst('.',number);point===nothing ? 0 : ncodeunits(number)-point)
+_odb_arc_resolution(numbers,unit)=clamp(10.0^(-maximum(_odb_decimals,numbers)),1e-9,1e-3)*unit
+
 function _odb_contour_segment_count(source,start,max_objects)
     count=0;i=start+1;n=length(source)
     while i<=n
@@ -442,7 +447,7 @@ function read_odb_features(path::AbstractString;layer::AbstractString=basename(d
                         _ArtworkRoundLine(position,stop,0.)
                     else
                         center=point(p[4],p[5]);p[6] in ("Y","N") || throw(ArgumentError("invalid ODB arc direction"))
-                        _gerber_arc(position,stop,center[1]-position[1],center[2]-position[2],p[6]=="Y",false,1e-9*unit)
+                        _gerber_arc(position,stop,center[1]-position[1],center[2]-position[2],p[6]=="Y",false,_odb_arc_resolution(p[2:5],unit))
                     end
                     segment_used+=1;segments[segment_used]=segment;position=stop
                 elseif kind=="OE"
@@ -515,7 +520,7 @@ function read_odb_features(path::AbstractString;layer::AbstractString=basename(d
                         if kind=="L";_ArtworkRoundLine(shifted_a,shifted_b,shape.radius)
                         else
                             center=point(p[6],p[7]);p[11] in ("Y","N") || throw(ArgumentError("invalid ODB arc direction"))
-                            arc=_gerber_arc(a,b,center[1]-a[1],center[2]-a[2],p[11]=="Y",false,1e-9*unit)
+                            arc=_gerber_arc(a,b,center[1]-a[1],center[2]-a[2],p[11]=="Y",false,_odb_arc_resolution(p[2:7],unit))
                             shifted_center=(arc.center[1]+shape.center[1],arc.center[2]+shape.center[2])
                             all(isfinite,shifted_center) || throw(ArgumentError("nonfinite ODB arc stroke center"))
                             _ArtworkRoundArc(shifted_a,shifted_b,shifted_center,arc.clockwise,shape.radius)
@@ -531,7 +536,7 @@ function read_odb_features(path::AbstractString;layer::AbstractString=basename(d
                             _ArtworkPolygon(shape.matrix*shape.shape.vertices .+ shape.origin) : nothing
                         polygon===nothing && throw(ArgumentError("ODB arcs require a round or solid polygon symbol"))
                         center=point(p[6],p[7]);p[11] in ("Y","N") || throw(ArgumentError("invalid ODB arc direction"))
-                        arc=_gerber_arc(a,b,center[1]-a[1],center[2]-a[2],p[11]=="Y",false,1e-9*unit)
+                        arc=_gerber_arc(a,b,center[1]-a[1],center[2]-a[2],p[11]=="Y",false,_odb_arc_resolution(p[2:7],unit))
                         stroke=_ArtworkPolygonArc(polygon,arc)
                     end
                     emit(stroke,positive(p[index+1]),attributes);records+=1

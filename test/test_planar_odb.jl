@@ -1,4 +1,4 @@
-using DiffMoM,Test,LinearAlgebra
+using DiffMoM,Test,LinearAlgebra,Random
 isdefined(DiffMoM,:read_odb) || Base.include(DiffMoM,joinpath(@__DIR__,"..","src","planar","PlanarODBIO.jl"))
 function _test_odb_features(text;kw...)
     mktempdir() do directory
@@ -72,6 +72,30 @@ SE
     @test_throws ArgumentError _test_odb_features("UNITS=MM\nS P 0\nOB 0 0 I\nOS 1 0\nOE\nSE")
     @test_throws ArgumentError _test_odb_features("UNITS=MM\nT 0 0 standard P 0 1 1 1 'text' 1")
     @test_throws ArgumentError _test_odb_features("UNITS=MM\n\$0 strange\nP 0 0 0 P 0 0")
+end
+
+@testset "ODB arcs with rounded coordinates" begin
+    # Example record of the specification (8.1 Update 3, p181): its two radii
+    # differ by 2.1e-9 inch.
+    doc=_test_odb_features("UNITS=INCH\n\$0 r10\nA 1.49401033 2.53683297 0.8389936 2.48563819 1.17858858 2.35659203 0 P 0 Y\n")
+    @test length(doc.objects)==1
+    Random.seed!(41);ringed=0;filled=0
+    for units in ("INCH","MM"),digits in (4,5,6,8,10),_ in 1:20
+        c=20 .*(rand(2).-.5);r=.2+3rand();a,b=2pi*rand(),.2+(2pi-.4)*rand()
+        text(p)=join(round.(p;digits)," ");point(angle)=c.+r.*(cos(angle),sin(angle));scale=units=="MM" ? 1. : 25.4
+        from,to,center=text(point(a)),text(point(a+b)),text(c)
+        head="UNITS=$units\n\$0 r10 $(units=="MM" ? "M" : "I")\n"
+        stroke=_test_odb_features(head*"A $from $to $center 0 P 0 N\n")
+        sector=_test_odb_features(head*"S P 0\nOB $center I\nOS $from\nOC $to $center N\nOS $center\nOE\nSE\n")
+        # On the arc, on its missing part, and inside and outside of the sector.
+        inside,outside=point(a+b/2),point(a+b/2+pi);member(d,p)=_odb_member(d,(p.*scale)...)
+        ringed+=member(stroke,inside) && !member(stroke,outside)
+        filled+=member(sector,c.+.98 .*(inside.-c)) && !member(sector,c.+1.02 .*(inside.-c)) && !member(sector,c.+.98 .*(outside.-c))
+    end
+    @test ringed==200
+    @test filled==200
+    @test_throws ArgumentError _test_odb_features("UNITS=INCH\n\$0 r10\nA 1 0 0 1.1 0 0 0 P 0 N\n")
+    @test_throws ArgumentError _test_odb_features("UNITS=MM\n\$0 r10\nA 1.0000 0 0 1.0004 0 0 0 P 0 N\n")
 end
 
 @testset "ODB contour arc with a short chord" begin
