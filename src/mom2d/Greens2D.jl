@@ -81,6 +81,41 @@ end
     end
 end
 
+# Asymptotic series of H_0^(2) for k*R > 128.  The rounding error of a phase kept
+# in one Float64 value grows with the distance, so the phase is a sum of two.
+@inline function _large_greens_2d(
+        r::Vec2, rp::Vec2, k::Float64, distance::Float64)
+    dx, dx_low = _two_sum_2d(r[1], -rp[1])
+    dy, dy_low = _two_sum_2d(r[2], -rp[2])
+    x_square, y_square = dx * dx, dy * dy
+    square, square_low = _two_sum_2d(x_square, y_square)
+    distance_square = distance * distance
+    distance_low = (
+        (square - distance_square) + square_low +
+        fma(dx, dx, -x_square) + fma(dy, dy, -y_square) -
+        fma(distance, distance, -distance_square) +
+        2 * (dx * dx_low + dy * dy_low)) / (2 * distance)
+    phase = k * distance
+    phase_low = fma(k, distance, -phase) + k * distance_low
+
+    eighth = inv(8 * phase)
+    term = one(ComplexF64)
+    series = term
+    for order in 1:24
+        term *= complex(0.0, (2order - 1)^2 * eighth / order)
+        series += term
+        abs2(term) <= eps(Float64)^2 / 4 && break
+    end
+    return complex(0.25, -0.25) / sqrt(π * phase) *
+           cis(-phase) * cis(-phase_low) * series
+end
+
+@inline function _two_sum_2d(first::Float64, second::Float64)
+    total = first + second
+    shifted = total - first
+    return total, (first - (total - shifted)) + (second - shifted)
+end
+
 function _small_greens_2d(k::Float64, distance::Float64, phase::Float64)
     phase2_over_4 = (phase / 2)^2
     term = 1.0
@@ -230,8 +265,12 @@ end
         return zero(ComplexF64)
     end
     kR = k * R
-    (!isfinite(kR) || kR > _GREENS_EXACT_PHASE_THRESHOLD_2D) &&
-        return _greens_2d_exact(r, rp, k)
+    if kR > _GREENS_EXACT_PHASE_THRESHOLD_2D
+        # The two-value phase needs squares and error terms inside the Float64
+        # range and enough digits left after the whole periods.
+        return kR < 0x1p40 && 1e-140 < R < 1e140 ?
+            _large_greens_2d(r, rp, k, R) : _greens_2d_exact(r, rp, k)
+    end
     if kR <= _GREENS_SERIES_CUTOFF_2D
         return _small_greens_2d(k, R, kR)
     end

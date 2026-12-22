@@ -194,9 +194,11 @@ G_2D(r, rp) = (-i/4) H0(2)(k |r - rp|)
 
 with the `exp(+i omega t)` convention and outgoing Hankel function `H0(2)`. As a
 guard against the singularity at coincident points, the function returns `0` only
-for exactly coincident stored points. Distinct finite separations use the small-
-argument or exceptional-precision path. The self-cell contribution is supplied
-separately by `self_cell_integral_2d`.
+for exactly coincident stored points. Distinct finite separations keep full
+accuracy at any distance: beyond `k |r - rp| = 128` the phase is carried with
+twice the digits of a `Float64`, and arguments near the ends of the number range
+use extended precision. The self-cell contribution is supplied separately by
+`self_cell_integral_2d`.
 
 **Parameters:**
 

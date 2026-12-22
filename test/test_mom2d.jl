@@ -170,6 +170,24 @@ end
             Vec2(1.0e200, 0.0), r1, 1.0e200) ==
               overflow_green_reference
 
+        # Many wavelengths away the value keeps all digits, for sources far from
+        # the origin as well, and needs no extended precision.
+        for k_far in (2π, 40.0), distance in (21.0, 137.5, 2.0e4, 3.0e9),
+            angle in (0.0, 0.7, 2.5), source in (Vec2(0.0, 0.0), Vec2(-812.3, 57.1))
+
+            point = source + distance * Vec2(cos(angle), sin(angle))
+            reference = setprecision(BigFloat, 256) do
+                z = BigFloat(k_far) * hypot(
+                    BigFloat(point[1]) - BigFloat(source[1]),
+                    BigFloat(point[2]) - BigFloat(source[2]))
+                ComplexF64(complex(-bessely(0, z), -besselj(0, z)) / 4)
+            end
+            @test greens_2d(point, source, k_far) ≈ reference rtol=2e-15
+        end
+        far_point = Vec2(300.0, 400.0)
+        greens_2d(far_point, r1, k)
+        @test @allocated(greens_2d(far_point, r1, k)) == 0
+
         # Decay with distance
         G_near = abs(greens_2d(r1, Vec2(0.5, 0.0), k))
         G_far = abs(greens_2d(r1, Vec2(5.0, 0.0), k))
