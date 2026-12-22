@@ -52,8 +52,8 @@ Construct DensityConfig with default parameters.
 If `reactive=true`, Z_max is purely imaginary (jX penalty), preserving power conservation.
 If `reactive=false` (default), Z_max is real (resistive penalty, introduces artificial absorption).
 """
-function DensityConfig(; p::Float64=3.0, Z_max_factor::Float64=1000.0,
-                       eta0::Float64=376.730313668, vf_target::Float64=0.5,
+function DensityConfig(; p::Real=3.0, Z_max_factor::Real=1000.0,
+                       eta0::Real=376.730313668, vf_target::Real=0.5,
                        reactive::Bool=false)
     isfinite(Z_max_factor) && Z_max_factor > 0 ||
         throw(ArgumentError(
@@ -61,8 +61,8 @@ function DensityConfig(; p::Float64=3.0, Z_max_factor::Float64=1000.0,
     isfinite(eta0) && eta0 > 0 ||
         throw(ArgumentError(
             "eta0 must be finite and positive, got $eta0"))
-    Z_max = reactive ? im * Z_max_factor * eta0 : ComplexF64(Z_max_factor * eta0)
-    return DensityConfig(p, Z_max, vf_target)
+    Z_max = Float64(Z_max_factor) * Float64(eta0)
+    return DensityConfig(p, reactive ? im * Z_max : Z_max, vf_target)
 end
 
 function _validate_density_values(values::AbstractVector{<:Real},

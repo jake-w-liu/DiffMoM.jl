@@ -619,6 +619,10 @@ println("\n── Test 38: DensityInterpolation ──")
         @test abs(config.Z_max) ≈ 1000.0 * eta0 rtol=1e-12
         @test config.p ≈ 3.0
         @test config.vf_target ≈ 0.5
+        for reactive in (false, true)
+            @test DensityConfig(; p=3, Z_max_factor=1000, eta0=377, vf_target=1//2, reactive) ==
+                  DensityConfig(3.0, reactive ? 377000.0im : 377000.0, 0.5)
+        end
         @test_throws ArgumentError DensityConfig(; p=0.0)
         @test_throws ArgumentError DensityConfig(; p=0.5)
         @test_throws ArgumentError DensityConfig(; Z_max_factor=0.0)
