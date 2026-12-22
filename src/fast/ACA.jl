@@ -132,17 +132,25 @@ end
            _aca_extreme_component(imag(value))
 end
 
+# Products need extended precision if a stored number is very large or if the largest
+# entry of the matrix is very small. Small numbers beside larger ones do no harm. In a
+# medium with losses most blocks contain some.
 function _aca_blocks_have_extreme_factor(
         dense_blocks::Vector{DenseBlock},
         lowrank_blocks::Vector{LowRankBlock})
-    @inbounds for block in dense_blocks
-        any(_aca_extreme_factor, block.data) && return true
+    largest_number = largest_entry = 0.0
+    for block in dense_blocks
+        all(isfinite, block.data) || return true
+        largest_entry = _larger(largest_entry, _largest_component(block.data))
     end
-    @inbounds for block in lowrank_blocks
-        any(_aca_extreme_factor, block.U) && return true
-        any(_aca_extreme_factor, block.V) && return true
+    for block in lowrank_blocks
+        all(isfinite, block.U) && all(isfinite, block.V) || return true
+        left, right = _largest_component(block.U), _largest_component(block.V)
+        largest_number = _larger(largest_number, _larger(left, right))
+        largest_entry = _larger(largest_entry, left * right)
     end
-    return false
+    return largest_number >= ldexp(1.0, _ACA_SAFE_FACTOR_EXPONENT) ||
+           _outside_safe_scale(largest_entry, _ACA_SAFE_FACTOR_EXPONENT)
 end
 
 """
@@ -248,9 +256,6 @@ function _aca_lowrank_entry(
     @inbounds for rank in axes(block.U, 2)
         left = block.U[local_row, rank]
         right = conj(block.V[local_column, rank])
-        !iszero(left) && !iszero(right) &&
-            (_aca_extreme_factor(left) || _aca_extreme_factor(right)) &&
-            return _aca_lowrank_entry_bigfloat(block, local_row, local_column)
         value += left * right
     end
     return value
@@ -270,11 +275,11 @@ function Base.getindex(A::ACAOperator, i::Int, j::Int)
     end
     @inbounds for block in A.lowrank_blocks
         if tree_row in block.row_range && tree_column in block.col_range
-            return _aca_lowrank_entry(
-                block,
-                tree_row - first(block.row_range) + 1,
-                tree_column - first(block.col_range) + 1,
-            )
+            local_row = tree_row - first(block.row_range) + 1
+            local_column = tree_column - first(block.col_range) + 1
+            return A.extreme_operator_factor ?
+                _aca_lowrank_entry_bigfloat(block, local_row, local_column) :
+                _aca_lowrank_entry(block, local_row, local_column)
         end
     end
     error("ACA block partition does not cover entry ($i, $j)")
@@ -565,9 +570,12 @@ function _aca_lowrank(cache::_PECKernelCache,
             end
         end
 
-        # Form rank-1 update: u = col / pivot_val, v = row (conjugated for V')
-        u_k = col_vec / pivot_val
-        v_k = conj.(row_vec)  # store conjugate so block = U * V'
+        # Rank-1 update column * row / pivot. The largest value of u is 1, because the
+        # column may grow by many orders from the pivot in a medium with losses. V
+        # stores the conjugate, so that the block is U * V'.
+        largest = maximum(abs, col_vec)
+        u_k = col_vec / largest
+        v_k = conj.(row_vec ./ pivot_val .* largest)
 
         # A partial factorization is not a valid approximation after a
         # non-finite pivot/update.  Signal the block builder so it can fall back
@@ -1205,15 +1213,15 @@ function LinearAlgebra.mul!(y::AbstractVector{ComplexF64}, A::ACAOperator,
         x_perm = ws.x_perm
         y_perm = ws.y_perm
 
-        # Permute x to tree order. Extended precision is needed only if a factor
-        # could overflow a Float64 product or lose digits to underflow.
-        needs_exact = A.extreme_operator_factor
+        # Permute x to tree order. Extended precision is needed only if a product
+        # could overflow Float64 or lose digits to underflow.
         @inbounds for k in 1:N
             x_perm[k] = x[A.tree.perm[k]]
-            needs_exact |= _extreme_input(x_perm[k])
         end
-        needs_exact && return _aca_product_bigfloat!(
-            y, A, x_perm, alpha_scale, beta_scale, Val(false))
+        if A.extreme_operator_factor || _extreme_input(x_perm)
+            return _aca_product_bigfloat!(
+                y, A, x_perm, alpha_scale, beta_scale, Val(false))
+        end
         fill!(y_perm, zero(ComplexF64))
 
         # Dense blocks — BLAS gemv
@@ -1303,15 +1311,15 @@ function LinearAlgebra.mul!(y::AbstractVector{ComplexF64}, A::ACAAdjointOperator
         x_perm = ws.x_perm
         y_perm = ws.y_perm
 
-        # Permute x to tree order. Extended precision is needed only if a factor
-        # could overflow a Float64 product or lose digits to underflow.
-        needs_exact = A.op.extreme_operator_factor
+        # Permute x to tree order. Extended precision is needed only if a product
+        # could overflow Float64 or lose digits to underflow.
         @inbounds for k in 1:N
             x_perm[k] = x[tree.perm[k]]
-            needs_exact |= _extreme_input(x_perm[k])
         end
-        needs_exact && return _aca_product_bigfloat!(
-            y, A.op, x_perm, alpha_scale, beta_scale, Val(true))
+        if A.op.extreme_operator_factor || _extreme_input(x_perm)
+            return _aca_product_bigfloat!(
+                y, A.op, x_perm, alpha_scale, beta_scale, Val(true))
+        end
         fill!(y_perm, zero(ComplexF64))
 
         # Dense blocks: adjoint means transpose-conjugate

@@ -267,8 +267,9 @@ For $k = 1, 2, \dots, \texttt{max\_rank}$:
 
 4. **Form rank-1 update**:
 ```math
-\mathbf{u}_k = \frac{\tilde{\mathbf{c}}_k}{\tilde{r}_k[j_k]}, \qquad \mathbf{v}_k = \overline{\tilde{\mathbf{r}}_k}
+\mathbf{u}_k = \frac{\tilde{\mathbf{c}}_k}{\gamma_k}, \qquad \mathbf{v}_k = \overline{\frac{\gamma_k}{\tilde{r}_k[j_k]}\,\tilde{\mathbf{r}}_k}, \qquad \gamma_k = \max_i |\tilde{c}_k[i]|
 ```
+The largest value of $\mathbf{u}_k$ is one, so $\mathbf{v}_k$ has the size of the block. Without the factor $\gamma_k$, $\mathbf{u}_k$ could span many orders of magnitude in a medium with losses.
 
 5. **Check convergence**:
 ```math
@@ -446,8 +447,10 @@ The matrix-vector product $\mathbf{y} = \mathbf{A}\mathbf{x}$ is implemented in 
 
 All steps use `Float64`. A row whose contributions cancel, for example by
 symmetry, therefore holds rounding noise, as in a product with the dense matrix.
-Only if a stored factor or an input could overflow or underflow, the same blocks
-are multiplied in extended precision, in bounded output chunks.
+The same holds for contributions that vanish in a medium with losses. Only if the
+largest numbers of the matrix or of the input are so large or so small that products
+could overflow or lose digits, the same blocks are multiplied in extended precision,
+in bounded output chunks.
 
 **Step 1: Permute input to tree order**
 

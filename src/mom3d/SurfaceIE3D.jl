@@ -823,19 +823,6 @@ Base.getindex(A::MatrixFreeMagneticFieldOperator3D, i::Int, j::Int) =
     end
 end
 
-# Add `factor * input` to row `m` and keep the largest product of the row.
-@inline function _add_magnetic_term_3d!(
-        y::AbstractVector{ComplexF64}, sizes::Vector{Float64},
-        m::Int, factor::ComplexF64, input::ComplexF64)
-    (iszero(factor) || iszero(input)) && return nothing
-    @inbounds begin
-        y[m] += factor * input
-        sizes[m] = _larger(sizes[m], _largest_component(factor) *
-                                     _largest_component(input))
-    end
-    return nothing
-end
-
 function LinearAlgebra.mul!(y::AbstractVector{ComplexF64},
                             A::MatrixFreeMagneticFieldOperator3D,
                             x::AbstractVector)
@@ -867,18 +854,14 @@ function _magnetic_product_3d!(
             for lm in 1:3
                 m = cache.tri_bases[lm, tm]
                 factor = block[lm, ln]
-                _add_magnetic_term_3d!(y, sizes, m, factor, ComplexF64(xread[n]))
-                _add_magnetic_term_3d!(y, sizes, n, factor, ComplexF64(xread[m]))
+                _add_product_term!(y, sizes, m, factor, ComplexF64(xread[n]))
+                _add_product_term!(y, sizes, n, factor, ComplexF64(xread[m]))
             end
         end
     end
-    # Repeat a row in high precision after an overflow, or when it is so small
-    # that products below the normal range matter. A row that vanishes by
-    # symmetry keeps its rounding error.
     @inbounds for m in 1:N
-        if !isfinite(y[m]) || 0 < sizes[m] < _TINY_RESULT
-            y[m] = _matrixfree_mfie_row_bigfloat_3d(A, xread, m)
-        end
+        _product_requires_exact(y[m], sizes[m]) &&
+            (y[m] = _matrixfree_mfie_row_bigfloat_3d(A, xread, m))
     end
     return y
 end

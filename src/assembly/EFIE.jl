@@ -246,7 +246,7 @@ function _efie_cache_fixed_payload_bytes(
     quadrature_payload = BigInt(Nq + Nq_hi) * sizeof(Float64)
     # A matrix-free operator adds the arrays of `_PairProductWorkspace`.
     product_payload = BigInt(Nt) * 2 * sizeof(Int) + BigInt(N) * (
-        sizeof(Int) + 2 * sizeof(NTuple{2,Int}) + sizeof(ComplexF64) + sizeof(Bool))
+        sizeof(Int) + 2 * sizeof(NTuple{2,Int}) + sizeof(ComplexF64) + sizeof(Float64))
     total = triangle_payload + basis_payload + quadrature_payload + product_payload
     total <= typemax(Int) ||
         throw(ArgumentError("EFIE cache fixed-payload estimate overflows Int"))
@@ -706,14 +706,14 @@ end
 struct _PairProductWorkspace
     groups::_TriangleGroups
     sums::Vector{ComplexF64}
-    exact::Vector{Bool}      # rows that need extended precision
+    sizes::Vector{Float64}   # largest product of each row
     work_lock::ReentrantLock
 end
 
 function _PairProductWorkspace(cache::EFIEApplyCache)
     N = cache.rwg.nedges
     return _PairProductWorkspace(_triangle_groups(cache, 1:N), zeros(ComplexF64, N),
-                                 zeros(Bool, N), ReentrantLock())
+                                 zeros(N), ReentrantLock())
 end
 
 """
@@ -759,20 +759,13 @@ end
            _matrixfree_extreme_component(imag(value))
 end
 
-# The vector that an operator is applied to may span 2^±700: with operator
-# factors in 2^±128, a term `a * x` or `a * b * x` can then neither overflow nor
-# lose digits to underflow. The range has to be wide, because vector components
-# that vanish by symmetry are rounding noise far below the other components.
+# The largest component of a vector that an operator is applied to may lie in 2^±700:
+# with operator factors in 2^±128, a term `a * x` or `a * b * x` can then neither
+# overflow nor lose digits to underflow. Smaller components do no harm. They vanish by
+# symmetry or in a medium with losses.
 const _SAFE_INPUT_EXPONENT = 700
-@inline function _extreme_input(value::Number)
-    for component in (real(value), imag(value))
-        magnitude = abs(Float64(component))
-        iszero(magnitude) && continue
-        isfinite(magnitude) &&
-            abs(exponent(magnitude)) <= _SAFE_INPUT_EXPONENT || return true
-    end
-    return false
-end
+_extreme_input(x::AbstractVector) =
+    !all(isfinite, x) || _outside_safe_scale(_largest_component(x), _SAFE_INPUT_EXPONENT)
 
 @inline _larger(first::Float64, second::Float64) =
     ifelse(second > first, second, first)
@@ -939,24 +932,32 @@ end
     end
 end
 
-# sum[row] += factor * input, or a mark if a number leaves the safe Float64 range
-@inline function _add_product_term!(sums, exact, row::Int, factor, input)
-    if !iszero(factor) && !iszero(input) &&
-       (_matrixfree_extreme_factor(factor) || _extreme_input(input))
-        exact[row] = true
-    else
+# Add `factor * input` to a row and keep the size of its largest product.
+@inline function _add_product_term!(sums, sizes, row::Int, factor, input)
+    (iszero(factor) || iszero(input)) && return nothing
+    @inbounds begin
         sums[row] += factor * input
+        sizes[row] = _larger(sizes[row], _largest_component(factor) *
+                                         _largest_component(input))
     end
     return nothing
 end
+
+# A row is repeated in extended precision after an overflow, or when its largest
+# product is close to the limits of Float64, so that lost products matter. Small
+# products beside larger ones do not matter, for example those of distant triangles in
+# a medium with losses. A row that vanishes by symmetry keeps its rounding error.
+const _SAFE_PRODUCT_EXPONENT = 900
+@inline _product_requires_exact(value, size::Float64) =
+    !isfinite(value) || _outside_safe_scale(size, _SAFE_PRODUCT_EXPONENT)
 
 # The sums over the triangle pairs for all rows of A x, or of A' x. Each unordered pair
 # is evaluated once and enters the rows of both its triangles.
 function _sum_pair_products!(work::_PairProductWorkspace, cache::EFIEApplyCache, x,
                              ::Val{adjoint}) where {adjoint}
-    groups, sums, exact = work.groups, work.sums, work.exact
+    groups, sums, sizes = work.groups, work.sums, work.sizes
     fill!(sums, zero(ComplexF64))
-    fill!(exact, _matrixfree_extreme_factor(cache.omega_mu0))
+    fill!(sizes, 0.0)
     symmetric = !cache.rwg.has_periodic_bloch
     @inbounds for (t, tn) in enumerate(groups.triangles), s in 1:t
         moments = _efie_pair_moments(cache, groups.triangles[s], tn)
@@ -964,9 +965,9 @@ function _sum_pair_products!(work::_PairProductWorkspace, cache::EFIEApplyCache,
             part = _efie_pair_entry(cache, moments, m, itm, n, itn)
             exchanged = symmetric ? part : _efie_pair_entry(
                 cache, _exchange_triangles(moments), n, itn, m, itm)
-            _add_product_term!(sums, exact, m, adjoint ? conj(exchanged) : part, x[n])
+            _add_product_term!(sums, sizes, m, adjoint ? conj(exchanged) : part, x[n])
             s < t && _add_product_term!(
-                sums, exact, n, adjoint ? conj(part) : exchanged, x[m])
+                sums, sizes, n, adjoint ? conj(part) : exchanged, x[m])
         end
     end
     return nothing
@@ -982,14 +983,16 @@ function _matrixfree_product!(y, A::MatrixFreeEFIEOperator, x, alpha_scale, beta
     try
         xread = Base.mightalias(y, x) ? copy(x) : x
         overwrite = iszero(beta_scale)
+        unscaled = overwrite && isone(alpha_scale)
         _sum_pair_products!(work, A.cache, xread, adjoint)
         prefactor = -1im * A.cache.omega_mu0
         adjoint === Val(true) && (prefactor = conj(prefactor))
         for row in eachindex(work.sums)
             product = prefactor * work.sums[row]
-            (work.exact[row] || !isfinite(product)) && (product = exact_row(xread, row))
+            _product_requires_exact(product, work.sizes[row]) &&
+                (product = exact_row(xread, row))
             previous = overwrite ? zero(ComplexF64) : y[row]
-            y[row] = _matrixfree_scaled_output(
+            y[row] = unscaled ? product : _matrixfree_scaled_output(
                 product, previous, alpha_scale, beta_scale, overwrite, row, label)
         end
     finally

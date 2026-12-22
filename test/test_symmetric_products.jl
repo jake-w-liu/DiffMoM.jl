@@ -2,8 +2,9 @@
 # incidence leaves two field components of a symmetric body without excitation,
 # and the equation of a fed antenna has a zero right-hand side outside the gap.
 # Such a row returns the rounding error of an ordinary Float64 sum, a few eps
-# times the sizes of its terms, and costs no more than any other row. Extended
-# precision is kept for numbers that leave the Float64 range.
+# times the sizes of its terms, and costs no more than any other row. The same holds
+# if some terms vanish because of losses. Extended precision is kept for numbers that
+# leave the Float64 range.
 module SymmetricProductTests
 
 using DiffMoM
@@ -235,6 +236,26 @@ end
                       1e-12 .* (abs.(dense) * abs.(input)))
             @test product_bytes(operator, input) <=
                   product_bytes(operator, random) + EXTRA_BYTES
+        end
+    end
+
+    @testset "A wave that vanishes along a strip in a lossy medium" begin
+        lossy = 2.0pi * (1 - 2.0im)
+        strip = make_rect_plate(8.0, 0.4, 48, 2)
+        edges = build_rwg(strip)
+        dense = assemble_Z_efie(strip, edges, lossy)
+        @test minimum(abs, dense) < 2.0^-140 < 1e-30 * maximum(abs, dense)
+        noise = randn(Xoshiro(44), ComplexF64, edges.nedges)
+        fading = noise .* exp.(-range(0, 600, length=edges.nedges))
+        for (operator, error) in (
+                (matrixfree_efie_operator(strip, edges, lossy), 1e-13),
+                (build_aca_operator(strip, edges, lossy; leaf_size=8), 1e-6))
+            for (A, Z) in ((operator, dense), (adjoint(operator), dense')),
+                input in (noise, fading)
+
+                @test norm(A * input - Z * input) <= error * norm(Z * input)
+                @test product_bytes(A, input) <= EXTRA_BYTES
+            end
         end
     end
 
