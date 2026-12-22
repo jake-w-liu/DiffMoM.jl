@@ -59,6 +59,10 @@ println(mesh_resolution_report(mesh, frequency))
 `make_rect_plate` places the plate in the xy plane. `build_rwg` creates one
 unknown for each eligible shared edge.
 
+The report ends with `meets_target = false`: the longest edge is 0.28 wavelengths,
+and the default target is 0.1. The mesh is this coarse to keep every step short.
+`examples/01_pec_plate_basics.jl` uses 15 cells per side and meets the target.
+
 ## Assemble the EFIE and excitation
 
 ```julia
