@@ -448,7 +448,7 @@ TEM identity `L*C = mu0*eps0` holds to the extracted line's accuracy.
 ### General calibration and port reference planes
 
 `planar_double_delay_calibrate(Y_l,Y_2l;length)` recovers a full symmetric
-reciprocal launch box `E`, using `E^2=T_l*(T_2l\\T_l)`. Its series and
+reciprocal launch box `E`, using `E^2=T_l*(T_2l\T_l)`. Its series and
 shunt terms are retained. The principal matrix logarithm selects the
 launch near identity; symmetry, reciprocity and reconstructed standards
 are checked. Different left/right launches require

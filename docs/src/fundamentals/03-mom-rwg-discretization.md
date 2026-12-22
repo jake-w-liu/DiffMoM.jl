@@ -259,7 +259,7 @@ where $\hat{\mathbf{n}}^+$ and $\hat{\mathbf{n}}^-$ are the outward unit normals
 
 ### 3.3 Linear Independence and Completeness
 
-The set $\{\mathbf{f}_n\}_{n=1}^N$ associated with all interior edges of a triangular mesh is linearly independent (provided the mesh is connected and has no degenerate edges). Moreover, any piecewise‑linear tangential vector field on the mesh that is continuous across edges can be expressed as a linear combination of RWG functions. This makes the RWG basis **complete** for representing surface currents at the lowest‑order (linear) approximation.
+The set $\{\mathbf{f}_n\}_{n=1}^N$ associated with all interior edges of a triangular mesh is linearly independent (provided the mesh is connected and has no degenerate edges). Together they represent every field that has the form $\mathbf{a}_T + b_T\mathbf{r}$ on each triangle $T$, with a tangential vector $\mathbf{a}_T$ and a number $b_T$, whose normal component is continuous across the interior edges and vanishes on the boundary edges. A general linear field has six coefficients on a triangle instead of three. RWG functions therefore represent constant vectors and a constant divergence exactly, but not every linear field.
 
 ### 3.4 Relationship to Edge Elements
 
@@ -383,7 +383,7 @@ The subtraction reflects the minus sign in the formula $Z_{mn}= -i\omega\mu_0[V_
 - **RWG evaluation**: `eval_rwg(rwg, n, r, tidx)` and `div_rwg(rwg, n, tidx)` from `src/basis/RWG.jl`.
 - **Green’s function**: `greens(r, rp, k)` defined in `src/basis/Greens.jl`.
 
-The assembly is implemented with explicit nested loops (`m`, `n`, support triangles, quadrature points) plus precomputed cache data. There is no symmetry-based half-matrix reduction in the dense assembler; all entries are evaluated directly.
+The assembly is implemented with explicit nested loops (`m`, `n`, support triangles, quadrature points) plus precomputed cache data. For real RWG functions the matrix is symmetric, so only the entries with `n >= m` are evaluated. The RWG functions of a periodic cell can have complex coefficients; then all entries are evaluated.
 
 ### 4.4 Complexity and Sparsity Considerations
 
@@ -628,7 +628,7 @@ f_plus = eval_rwg(rwg, n, centroid_plus, tp)
 println("f_$n at centroid of T⁺ = $f_plus (direction: $(normalize(f_plus)))")
 ```
 
-The vector `f_plus` points radially away from the shared edge toward the opposite vertex, as described in Section 2.
+The vector `f_plus` points from the opposite vertex toward the shared edge, as described in Section 2.
 
 ### 7.6 Complete Inspection Script
 
@@ -718,7 +718,7 @@ This section provides a concise roadmap to the source files that implement the R
 To add another surface integral operator or a higher-order basis function:
 
 1. **Add new basis functions** in a source file under `src/basis/`, following the interface in `src/basis/RWG.jl`. Provide evaluation and divergence routines.
-2. **Create the operator assembly** alongside the related implementation. Use `src/assembly/EFIE.jl` for two-dimensional EFIE assembly or `src/mom3d/SurfaceIE3D.jl` for the three-dimensional EFIE, MFIE, and CFIE structure.
+2. **Create the operator assembly** alongside the related implementation. Use `src/assembly/EFIE.jl` and `src/assembly/MFIE.jl` for conducting surfaces or `src/mom3d/SurfaceIE3D.jl` for dielectric bodies.
 3. **Extend the mesh quality checks** if the new basis requires additional geometric constraints (e.g., curved elements).
 4. **Integrate with the solve path** by adding a wrapper that assembles your new operator and calls `solve_forward`/`solve_system` consistently.
 

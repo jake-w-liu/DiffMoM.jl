@@ -510,8 +510,10 @@ OK: voxelized dielectric DDA agrees with the Rayleigh/Mie low-frequency limit.
 The staircased $7^3$ sphere reproduces the Rayleigh dipole to $\sim 0.5\%$ and
 the exact dielectric-Mie RCS to $\sim 1\%$, with essentially zero cross-polarized
 leakage -- exactly what the volume-equivalence derivation predicts for an
-isotropic, low-frequency target. Refining the grid drives both errors toward
-zero.
+isotropic, low-frequency target. The $7^3$ grid is a favorable case, because its
+179 voxels fill 99.7 % of the volume of the sphere. The $11^3$ grid fills 106 % and
+has a dipole error of 6.6 %. Refining the grid reduces the errors only when the
+voxels also keep the volume of the body.
 
 ### 8.1 Switching to the FFT Operator
 
@@ -653,7 +655,7 @@ inputs (magnetic and bianisotropic tensors) see the
 
 ### 12.2 Numerical
 
-4. **Grid refinement.** Re-run the Worked Example at $5^3$, $7^3$, $9^3$, and $11^3$ and tabulate `rel_err_dipole` and the DDA-vs-Mie RCS error. Confirm both decrease under refinement.
+4. **Grid refinement.** Re-run the Worked Example at $5^3$, $7^3$, $9^3$, and $11^3$ and tabulate `rel_err_dipole`, the DDA-vs-Mie RCS error, and the ratio of the voxel volume `inside * grid.dx^3` to the volume of the sphere. Explain why the errors do not decrease steadily. Then scale the voxels so that both volumes agree and confirm that the dipole error stays below 1 %.
 5. **Operator equivalence.** For the Worked Example grid, build `dda_operator_3d` and `fft_dda_operator_3d`, apply both to a random complex vector, and verify `norm(y_fft - y_mf) / norm(y_mf)` is at machine precision.
 6. **Lossy dielectric.** Set `eps_sphere = 2.5 - 0.1im` and compare the broadside RCS with `mie_bistatic_rcs_dielectric` at the same complex $\varepsilon_r$.
 

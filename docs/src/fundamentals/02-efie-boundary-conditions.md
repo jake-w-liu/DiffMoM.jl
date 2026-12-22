@@ -190,10 +190,10 @@ Z_{mn} = \langle \mathbf{f}_m, \mathcal{T}[\mathbf{f}_n] \rangle = -i\omega\mu_0
 The key step is **integration by parts** on the surface, which transfers one of the gradients from the Green's function onto the basis function. This transformation relies on the **surface divergence theorem**, which for smooth tangential vector fields $\mathbf{u}$ and scalar function $f$ on a surface $\Gamma$ states:
 
 ```math
-\int_\Gamma (\nabla_s\cdot\mathbf{u})\, f\, dS = -\int_\Gamma \mathbf{u}\cdot\nabla_s f\, dS + \oint_{\partial\Gamma} (\mathbf{u}\cdot\hat{\mathbf{t}})\, f\, dl,
+\int_\Gamma (\nabla_s\cdot\mathbf{u})\, f\, dS = -\int_\Gamma \mathbf{u}\cdot\nabla_s f\, dS + \oint_{\partial\Gamma} (\mathbf{u}\cdot\hat{\boldsymbol{\nu}})\, f\, dl,
 ```
 
-where $\nabla_s$ is the surface gradient, $\nabla_s\cdot$ is the surface divergence, $\hat{\mathbf{t}}$ is the unit tangent vector to the boundary $\partial\Gamma$, and $dl$ is the line element along the boundary.
+where $\nabla_s$ is the surface gradient, $\nabla_s\cdot$ is the surface divergence, $\hat{\boldsymbol{\nu}}$ is the unit vector that is tangential to the surface, normal to its boundary $\partial\Gamma$ and points outward, and $dl$ is the line element along the boundary.
 
 For RWG basis functions defined on a closed surface or an open surface with no boundary (when considering interior edges only), the boundary term vanishes because:
 1. $\mathbf{f}_m$ has zero normal component at the domain boundary (by construction for RWG functions on open surfaces, or because the surface is closed).
@@ -414,7 +414,7 @@ Many practical surfaces are not perfect conductors but exhibit a finite surface 
 \mathbf{E}_t^{\mathrm{tot}}(\mathbf{r}) = Z_s(\mathbf{r})\,\mathbf{J}(\mathbf{r}), \qquad \mathbf{r} \in \Gamma.
 ```
 
-This is a **local** approximation valid when the fields inside the material vary little over a skin depth and the surface can be treated as a sheet with effective impedance $Z_s$. The IBC reduces to the PEC condition when $Z_s = 0$ and to the perfect magnetic conductor (PMC) condition when $Z_s \to \infty$ (with appropriate scaling).
+This is a **local** approximation valid when the fields inside the material vary little over a skin depth and the surface can be treated as a sheet with effective impedance $Z_s$. The IBC reduces to the PEC condition when $Z_s = 0$. When $Z_s \to \infty$, the current vanishes and the sheet has no effect. This limit is free space, not a perfect magnetic conductor.
 
 ### 5.2 Derivation of the Modified EFIE
 
@@ -544,7 +544,7 @@ omega_mu0 = k * eta0
 Z[m, n] = -1im * omega_mu0 * val
 ```
 
-where `val` is the real‑valued result of the double integral (vector part minus scalar part). The factor `-1im` corresponds to $-i$ in the formula
+where `val` is the complex result of the double integral (vector part minus scalar part). The factor `-1im` corresponds to $-i$ in the formula
 
 ```math
 Z_{mn}^{\mathrm{EFIE}} = -i\omega\mu_0 \bigl(\text{vector part} - \text{scalar part}\bigr).
@@ -585,7 +585,7 @@ freq = 3e9                     # 3 GHz
 c0   = 299792458.0             # speed of light
 k    = 2π / (c0 / freq)        # wavenumber
 
-# Create a rectangular plate discretized with 6×6 quads (12×12 triangles)
+# Create a rectangular plate discretized with 6×6 quads (72 triangles)
 mesh = make_rect_plate(0.1, 0.1, 6, 6)
 rwg  = build_rwg(mesh)         # RWG basis functions
 Zef  = assemble_Z_efie(mesh, rwg, k; quad_order=3)
@@ -689,7 +689,7 @@ end
 
 1. **PEC as a limiting case**: Show that the impedance boundary condition $\mathbf{E}_t^{\mathrm{tot}} = Z_s\mathbf{J}$ reduces to the PEC condition $\mathbf{E}_t^{\mathrm{tot}} = \mathbf{0}$ when $Z_s \to 0$, provided the current remains finite. What happens if $Z_s \to \infty$?
 
-2. **Energy interpretation**: For a resistive sheet with $Z_s = R_s > 0$, the power absorbed per unit area is $\frac{1}{2}R_s|\mathbf{J}|^2$ (time‑average). Starting from the Poynting vector, show how this absorption corresponds to a dissipative (positive-real) contribution in the system operator under the chosen sign convention.
+2. **Energy interpretation**: For a resistive sheet with $Z_s = R_s > 0$, the power absorbed per unit area is $\frac{1}{2}R_s|\mathbf{J}|^2$ (time‑average). Starting from the Poynting vector, show how this absorption corresponds to the term $-R_s\mathbf{M}$ of the system matrix, and why its sign is that of the Hermitian part of $\mathbf{Z}_{\mathrm{EFIE}}$, which belongs to the radiated power.
 
 ## 10. Summary and Key Insights
 

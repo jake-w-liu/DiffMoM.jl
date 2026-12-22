@@ -413,7 +413,7 @@ julia --project=. test/test_material_models3d.jl
 **Limitations to keep in mind:**
 
 - The models are *pure constitutive descriptions*. They do not solve anything; you must evaluate them and pass the result to the volume solver.
-- Dispersion is single-pole. Multi-pole or tabulated $\varepsilon(\omega)$ is not provided as a built-in model -- supply the evaluated `ComplexF64` directly at each frequency, or construct a tensor per frequency.
+- Except for `wideband_debye_3d`, dispersion is single-pole. General multi-pole or tabulated $\varepsilon(\omega)$ is not provided as a built-in model -- supply the evaluated `ComplexF64` directly at each frequency, or construct a tensor per frequency.
 - The Clausius-Mossotti polarizability is a same-volume-sphere electrostatic approximation; it is most accurate for sub-wavelength voxels. Enable the radiation-reaction correction for larger voxels.
 - Passivity checks are construction-time (and evaluation-time for the dispersive functions) only; they do not re-validate when you mutate a stored field.
 

@@ -248,7 +248,7 @@ c_{g,E} = -\,(c^{E}_{\text{ext}} - c^{E}_{\text{int}})\cdot\tfrac{1}{2}, \qquad
 c_{g,H} = +\,(c^{H}_{\text{ext}} - c^{H}_{\text{int}})\cdot\tfrac{1}{2},
 ```
 
-matching the dense block signs of Section 5.2. The dense
+matching the dense block signs of Section 5.2. The sparse
 $\hat{\mathbf{n}}\times$ Gram matrix is precomputed only when nonzero—i.e. for
 Müller; PMCHWT stores a $0\times0$ placeholder and the matvec skips the Gram
 contribution. The `Dielectric 3D SIE assembly/solve` testset owns the current

@@ -350,7 +350,9 @@ Build the impedance contribution from patch mass matrices and parameter vector:
 Z_imp = -sum_p theta_p * Mp[p]
 ```
 
-The negative sign follows the convention that positive `theta_p` reduces the total impedance (the surface impedance opposes the EFIE impedance).
+The negative sign comes from the boundary condition `E_tot = Z_s J`, whose right side moves to
+the side of the EFIE matrix. The Hermitian part of that matrix is negative as well, so
+a resistance `theta_p > 0` adds to the radiation resistance.
 
 **Parameters:**
 - `Mp::Vector{<:AbstractMatrix}`: Patch mass matrices from `precompute_patch_mass`.

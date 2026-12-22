@@ -28,7 +28,7 @@ After this chapter, you should be able to:
 For a perfect electric conductor (PEC) illuminated by incident field $\mathbf{E}^{\text{inc}}$, the surface current $\mathbf{J}$ satisfies:
 
 ```math
-\hat{\mathbf{n}} \times \mathbf{E}^{\text{inc}}(\mathbf{r}) = \hat{\mathbf{n}} \times i\omega\mu_0 \int_\Gamma G(\mathbf{r},\mathbf{r}')\mathbf{J}(\mathbf{r}')d\Gamma' \quad \mathbf{r} \in \Gamma
+\hat{\mathbf{n}} \times \mathbf{E}^{\text{inc}}(\mathbf{r}) = \hat{\mathbf{n}} \times i\omega\mu_0 \int_\Gamma \left[\mathbf{I} + \frac{1}{k^2}\nabla\nabla\right] G(\mathbf{r},\mathbf{r}')\cdot\mathbf{J}(\mathbf{r}')d\Gamma' \quad \mathbf{r} \in \Gamma
 ```
 
 where $G(\mathbf{r},\mathbf{r}') = e^{-ikR}/(4\pi R)$ is the free-space Green's function with $R = |\mathbf{r}-\mathbf{r}'|$, $k = \omega\sqrt{\mu_0\epsilon_0}$ is the wavenumber, and $\eta_0 = \sqrt{\mu_0/\epsilon_0}$ is the free-space impedance.
@@ -38,7 +38,7 @@ where $G(\mathbf{r},\mathbf{r}') = e^{-ikR}/(4\pi R)$ is the free-space Green's 
 For surfaces with impedance $Z_s(\mathbf{r})$, the boundary condition becomes:
 
 ```math
-\hat{\mathbf{n}} \times \mathbf{E}^{\text{inc}}(\mathbf{r}) = \hat{\mathbf{n}} \times \left[ i\omega\mu_0 \int_\Gamma G(\mathbf{r},\mathbf{r}')\mathbf{J}(\mathbf{r}')d\Gamma' + Z_s(\mathbf{r})\mathbf{J}(\mathbf{r}) \right]
+\hat{\mathbf{n}} \times \mathbf{E}^{\text{inc}}(\mathbf{r}) = \hat{\mathbf{n}} \times \left[ i\omega\mu_0 \int_\Gamma \left[\mathbf{I} + \frac{1}{k^2}\nabla\nabla\right] G(\mathbf{r},\mathbf{r}')\cdot\mathbf{J}(\mathbf{r}')d\Gamma' + Z_s(\mathbf{r})\mathbf{J}(\mathbf{r}) \right]
 ```
 
 The impedance term contributes a local operator proportional to the surface identity.
