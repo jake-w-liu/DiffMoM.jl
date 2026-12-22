@@ -209,13 +209,34 @@ function read_gdsii(path::AbstractString;topcell=nothing,curve_tolerance=nothing
         throw(ArgumentError("GDSII library needs an explicit topcell"))) : String(topcell)
     haskey(cells,root) || throw(ArgumentError("unknown GDSII topcell $root"))
     polygons=LayoutPolygon[]; annotations=Any[]; active=Set{String}()
-    function flatten(name,A,offset)
+    # Drawn elements and annotations below each cell. Nested references can
+    # stand for more copies than there is time for, even with nothing in them.
+    counts=Dict{String,Vector{BigInt}}()
+    function count_elements(name)
+        haskey(counts,name) && return counts[name]
         name in active && throw(ArgumentError("cyclic GDSII hierarchy at $name"))
         haskey(cells,name) || throw(ArgumentError("missing referenced GDSII cell $name"))
-        push!(active,name)
+        push!(active,name); total=BigInt[0,0]
+        for e in cells[name]
+            if e[:kind]==10
+                total+=count_elements(e[:name])
+            elseif e[:kind]==11
+                size(e[:xy],2)==3 && get(e,:columns,0)>0 && get(e,:rows,0)>0 || throw(ArgumentError("invalid AREF lattice"))
+                total+=BigInt(e[:columns])*e[:rows]*count_elements(e[:name])
+            else
+                drawn=e[:kind] in (8,45) || e[:kind]==9 && !iszero(e[:width])
+                total[drawn ? 1 : 2]+=1
+            end
+        end
+        delete!(active,name)
+        return counts[name]=total
+    end
+    maximum(count_elements(root))<=max_elements || throw(ArgumentError("GDSII hierarchy exceeds max_elements"))
+    function flatten(name,A,offset)
         for e in cells[name]
             kind=e[:kind]; xy=e[:xy]; key=(e[:layer],e[:datatype])
             if kind in (10,11)
+                all(iszero,counts[e[:name]]) && continue
                 flags=e[:strans]
                 flags&0x0006==0 || throw(ArgumentError("absolute GDSII transforms require an absolute-coordinate adapter"))
                 isfinite(e[:mag]) && e[:mag]>0 && isfinite(e[:angle]) || throw(ArgumentError("invalid GDSII transform"))
@@ -225,9 +246,7 @@ function read_gdsii(path::AbstractString;topcell=nothing,curve_tolerance=nothing
                     size(xy,2)==1 || throw(ArgumentError("SREF needs one origin"))
                     flatten(e[:name],A*B,offset+A*xy[:,1])
                 else
-                    size(xy,2)==3 && haskey(e,:columns) && haskey(e,:rows) || throw(ArgumentError("invalid AREF lattice"))
                     nc,nr=e[:columns],e[:rows]
-                    nc>0 && nr>0 && BigInt(nc)*nr<=max_elements || throw(ArgumentError("invalid/oversized AREF array"))
                     dc=(xy[:,2]-xy[:,1])/nc; dr=(xy[:,3]-xy[:,1])/nr
                     for row in 0:nr-1,col in 0:nc-1
                         flatten(e[:name],A*B,offset+A*(xy[:,1]+col*dc+row*dr))
@@ -244,12 +263,10 @@ function read_gdsii(path::AbstractString;topcell=nothing,curve_tolerance=nothing
                     begin_extension=e[:begin_extension]*unit*sqrt(abs(det(A))),
                     end_extension=e[:end_extension]*unit*sqrt(abs(det(A))))
             else
-                length(annotations)<max_elements || throw(ArgumentError("too many layout annotations"))
                 push!(annotations,(;kind=kind==9 ? :path : kind==12 ? :text : :node,layer=key,
                     positions=(A*xy.+offset).*unit,text=get(e,:text,"")))
             end
         end
-        delete!(active,name)
     end
     flatten(root,Matrix{Float64}(I,2,2),zeros(2))
     return PlanarLayoutDocument(abspath(path),polygons,annotations,unit)

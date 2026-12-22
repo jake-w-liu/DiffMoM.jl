@@ -44,6 +44,11 @@ layout_test_element(kind,points;layer=1,fields=())=vcat(layout_test_record(kind,
     (layout_test_record(f...) for f in fields)...,layout_test_record(16,3,layout_test_xy(points)),layout_test_record(17,0))
 layout_test_path(points,width)=layout_test_element(9,points;fields=((15,3,layout_test_i32(width)),))
 layout_test_boundary(points;layer=1)=layout_test_element(8,hcat(points,points[:,1]);layer)
+layout_test_reference(name)=vcat(layout_test_record(10,0),layout_test_record(18,6,layout_test_string(name)),
+    layout_test_record(16,3,layout_test_xy([0;0;;])),layout_test_record(17,0))
+layout_test_array(name,columns,rows)=vcat(layout_test_record(11,0),layout_test_record(18,6,layout_test_string(name)),
+    layout_test_record(19,2,vcat(layout_test_u16(columns),layout_test_u16(rows))),
+    layout_test_record(16,3,layout_test_xy([0 1000columns 0;0 0 1000rows])),layout_test_record(17,0))
 layout_test_cell(name,elements...)=vcat(layout_test_record(5,2,zeros(UInt8,24)),
     layout_test_record(6,6,layout_test_string(name)),elements...,layout_test_record(7,0))
 layout_test_library(cells...)=vcat(layout_test_record(0,2,layout_test_u16(600)),
@@ -116,6 +121,31 @@ end
     once,twice=(layout_test_read(read_gdsii,library(layout_test_path(p,200))).polygons for p in (points,points[:,[1,1,2,2,2,3]]))
     @test [p.vertices for p in twice]==[p.vertices for p in once]
     @test_throws ArgumentError layout_test_read(read_gdsii,library(layout_test_path(points[:,[1,1]],200)))
+end
+
+@testset "GDSII hierarchies with many copies" begin
+    # Every cell holds the one before it twice: 2^50 copies of the first cell.
+    nested(first...;depth=50)=layout_test_library(layout_test_cell("A0",first...),
+        (layout_test_cell("A$k",layout_test_reference("A$(k-1)"),layout_test_reference("A$(k-1)")) for k in 1:depth)...)
+    text=layout_test_element(12,[0;0;;])
+    square=layout_test_boundary([0 1000 1000 0;0 0 1000 1000])
+    read(content;kw...)=layout_test_read(read_gdsii,content;kw...)
+    seconds=@elapsed begin
+        @test isempty(read(nested()).polygons)
+        @test_throws ArgumentError read(nested(square);max_elements=1000)
+        @test_throws ArgumentError read(nested(text);max_elements=1000)
+        empty_array=layout_test_library(layout_test_cell("NONE"),layout_test_cell("TOP",square,layout_test_array("NONE",30000,30000)))
+        @test length(read(empty_array).polygons)==1
+    end
+    @test seconds<30
+    # Polygons and annotations are limited separately, up to the exact number.
+    small=nested(square,text;depth=3)
+    @test length(read(small;max_elements=8).polygons)==length(read(small;max_elements=8).annotations)==8
+    @test_throws ArgumentError read(small;max_elements=7)
+    loop=layout_test_library(layout_test_cell("A",layout_test_reference("B")),layout_test_cell("B",layout_test_reference("A")))
+    @test_throws ArgumentError read(loop;topcell="A")
+    @test_throws ArgumentError read(layout_test_library(layout_test_cell("TOP",layout_test_reference("ABSENT"))))
+    @test_throws ArgumentError read(layout_test_library(layout_test_cell("NONE"),layout_test_cell("TOP",layout_test_array("NONE",0,3))))
 end
 
 @testset "GDSII/DXF physical layout import" begin
