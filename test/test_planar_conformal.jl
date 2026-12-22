@@ -225,6 +225,9 @@ end
     # rectangular solver.
     split=PlanarConformalProblem(stack,conformal_line_mesh(a,b,64,16),[PlanarConformalPort(1,:west,(b/3,2b/3))])
     @test DiffMoM._planar_conformal_mode_counts(split)==(128,96)
+    empty_mesh=planar_conformal_mesh([PlanarPolygon("beside the box",1,"pec","",planar_normalize_polygon([(5e-3,0.),(6e-3,0.),(6e-3,1e-3)])...)];
+        edge_size=1e-3,interior_size=1e-3,clip_box=(a,b),allow_empty=true)
+    @test size(assemble_planar_conformal_z(PlanarConformalProblem(stack,empty_mesh,PlanarConformalPort[]),5e9))==(0,0)
     function response(polygon,size,span,f;kw...)
         mesh=planar_conformal_mesh(polygon.*1e-3;edge_size=size,interior_size=size)
         solve_planar_conformal(PlanarConformalProblem(stack,mesh,[PlanarConformalPort(1,:west,span)]),f;retain_matrix=false,kw...).s

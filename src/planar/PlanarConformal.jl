@@ -423,7 +423,7 @@ end
 function _planar_conformal_mode_counts(prob)
     v,basis=prob.mesh.vertices,prob.basis
     sides=[maximum(hypot(v[1,t[j]]-v[1,t[mod1(j+1,3)]],v[2,t[j]]-v[2,t[mod1(j+1,3)]]) for j in 1:3) for t in eachcol(prob.mesh.triangles)]
-    cell=partialsort!(sides,cld(length(sides),10))/sqrt(2)
+    cell=isempty(sides) ? Inf : partialsort!(sides,cld(length(sides),10))/sqrt(2)
     for p in eachindex(prob.ports)
         # The mean height of the triangles over the edges of the port.
         width,inverse=0.,0.

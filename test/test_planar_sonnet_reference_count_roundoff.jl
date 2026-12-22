@@ -31,7 +31,11 @@ end
             resolved_polys[fixed_id].vertices[parameter.axis,fixed_point])/p.length_scale
         before=sonnet_planar_problem(resolved;freq=1e9,variables=Dict("Move"=>span))
         literal=sonnet_planar_problem(q;freq=1e9);current=sonnet_planar_problem(p;freq=1e9)
-        @test sum(count(a.mask .!= b.mask) for (a,b) in zip(before.sheets,literal.sheets))==row["cell_mismatch"]==16
+        # The former sum of repeated movements left rounding errors in the
+        # vertices. They moved 16 cells while cells were sampled at their exact
+        # centres. The points slightly above the centres do not react to them.
+        @test row["cell_mismatch"]==16
+        @test all(a.mask==b.mask for (a,b) in zip(before.sheets,literal.sheets))
         @test all(a.mask==b.mask for (a,b) in zip(current.sheets,literal.sheets))
     end
 end
