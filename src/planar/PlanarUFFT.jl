@@ -626,8 +626,9 @@ end
 
 # GMRES for one port. Each solve starts from the recomputed residual of the
 # last one, until it meets `rtol` or no longer halves. This removes the rounding
-# errors of large loop currents that cancel within one solve. A solve that does
-# not converge doubles the restart subspace from `memory` up to
+# errors of large loop currents that cancel within one solve. Small voltages
+# drive such currents, so that a solve aims at a hundredth of `rtol`. A solve
+# that does not converge doubles the restart subspace from `memory` up to
 # `min(max_memory, n)`, without a restart as long as it can grow.
 # `restart=false` disables this because the subspace is unused without
 # restarts. `M` divides each equation by its trace measure in `weights`, so
@@ -643,7 +644,7 @@ function _planar_ufft_gmres_adaptive(A, rhs, rtol, itmax, memory, max_memory,
     x, rr, tot = zeros(ComplexF64, A.n), 1.0, 0
     residual .= rhs
     while true
-        step, stats = Krylov.gmres(A, residual; rtol=min(rtol/10rr, 0.1), atol=0.0,
+        step, stats = Krylov.gmres(A, residual; rtol=min(rtol/100rr, 0.1), atol=0.0,
             itmax=Int(mem < ceiling ? min(limit, mem) : limit), memory=Int(mem),
             restart, reorthogonalization=true, M, N)
         tot += stats.niter
