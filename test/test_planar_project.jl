@@ -29,7 +29,7 @@ end
 @testset "planar project: via technology and all circuit adapters" begin
     via=_project_test_fixture()
     via.data["via_types"]=Dict("solid"=>Dict("metal"=>"pec","kind"=>"uniform"))
-    via.data["metals"]["pec"]=Dict("type"=>"pec")
+    @test planar_project_metal_zs(via,"pec",1e9)==0
     via.data["tech_layers"]=Dict("hole"=>Dict("kind"=>"via","from_level"=>1,"to_level"=>"gnd","via_type"=>"solid"))
     via.data["vias"]=[Dict("name"=>"ground_tie","tech_layer"=>"hole", "vertices"=>[[1.,.5],[1.5,.5],[1.5,1.],[1.,1.]])]
     model=planar_project_layout(via;freq=1e9)

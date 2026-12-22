@@ -98,6 +98,7 @@ dispersion models. Sources: [Rogers RO4003C](https://www.rogerscorp.com/advanced
 [Ioffe silicon](https://www.ioffe.ru/SVA/NSM/Semicond/Si/basic.html),
 [Ioffe GaAs](https://www.ioffe.ru/SVA/NSM/Semicond/GaAs/basic.html).
 
+The metal `pec` always exists and is the default of a polygon.
 Metal types are `lossless`, `surface_impedance`, `sheet`, `thick`,
 `volume` and `bulk`. Declared surface impedance is `rs+i(xs+ωls)`. A bare sheet is
 `1/(σt)`; finite films/plating use the analytic conductor cascade, with

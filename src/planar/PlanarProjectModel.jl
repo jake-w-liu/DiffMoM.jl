@@ -75,6 +75,10 @@ function _project_roughness(project,table,freq,variables)
     throw(ArgumentError("unknown project roughness model $model"))
 end
 
+# "pec" is the default metal of a polygon and exists without a declaration.
+_project_metals(project)=merge(Dict{String,Any}("pec"=>Dict{String,Any}("type"=>"lossless")),
+    get(project.data,"metals",Dict{String,Any}()))
+
 """Evaluate a named project metal surface impedance [ohm]. Supported
 models are PEC/lossless, declared `rs+i(xs+ωls)`, DC sheet `1/(σt)`,
 one-face finite-film (`thick`) and bulk skin impedance. `plating` is an
@@ -86,7 +90,7 @@ resistivity in its three current components and has no surface impedance."""
 function planar_project_metal_zs(project::PlanarProject,name::AbstractString,freq::Real;
         variables::AbstractDict=Dict{String,Any}())
     freq=_project_stored_frequency(freq)
-    metals=get(project.data,"metals",Dict("pec"=>Dict("type"=>"lossless")))
+    metals=_project_metals(project)
     haskey(metals,name) || throw(ArgumentError("undefined project metal $name"))
     table=_project_keys(metals[name],["type","conductivity","thickness","mu_r",
         "rs","xs","ls","roughness","plating","direction","axial_subdivisions"],"metal $name")
@@ -366,7 +370,7 @@ function planar_project_layout(project::PlanarProject;freq::Real=1e9,grid=nothin
         spec=if haskey(t,"conductivity")
             t["conductivity"]
         elseif haskey(t,"metal")
-            allmetals=get(project.data,"metals",Dict("pec"=>Dict("type"=>"pec")))
+            allmetals=_project_metals(project)
             haskey(allmetals,t["metal"]) || throw(ArgumentError("via references undefined metal"))
             metal=allmetals[t["metal"]]
             get(metal,"type","lossless") in ("lossless","pec") ? nothing :
