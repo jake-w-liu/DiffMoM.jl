@@ -37,11 +37,11 @@ export analytical_integral_1overR, grad_analytical_integral_1overR,
     scale = maximum((
         scale1, scale2, maximum(abs, P - V1)))
     isfinite(scale) && scale > 0.0 || return nothing
-    # Far observations cancel edge logarithms against the solid-angle term;
-    # thin triangles also lose their normal under a common normalization.
-    # Preserve the full geometry in the existing high-precision closed form.
-    (scale > 16 * max(scale1, scale2) || normal_norm < sqrt(eps(Float64))) &&
-        return nothing
+    # Far observations cancel edge logarithms against the solid-angle term, and
+    # `_far_static_integrals` takes their place. Thin triangles lose their normal under
+    # a common normalization. They need the closed form in extended precision.
+    (scale > _FAR_TRIANGLE_DISTANCE * edge_scale ||
+     normal_norm < sqrt(eps(Float64))) && return nothing
     # A single normalization scale is useful only if it preserves every
     # nonzero stored difference.  Otherwise an off-plane observation or a thin
     # edge can become exactly coplanar/degenerate and change the closed form.
@@ -54,6 +54,35 @@ export analytical_integral_1overR, grad_analytical_integral_1overR,
         end
     end
     return (origin=V1, scale=scale)
+end
+
+# Beyond this distance, in units of the longest edge, a product of two Gauss rules with
+# six points gives all digits of the integrals over a triangle.
+const _FAR_TRIANGLE_DISTANCE = 16
+const _FAR_TRIANGLE_RULE = let rule = Tuple(zip(gauss_legendre(6)...))
+    [(u=(1 + x) / 2, v=(1 - x) * (1 + y) / 4, weight=(1 - x) * wx * wy / 8)
+     for (x, wx) in rule, (y, wy) in rule]
+end
+
+# ∫ 1/R dS' and its gradient at a point P far from the triangle (V1, V2, V3), or
+# `nothing` if P is close, the triangle is thin or the lengths are extreme.
+function _far_static_integrals(P::Vec3, V1::Vec3, V2::Vec3, V3::Vec3)
+    edge1, edge2 = V2 - V1, V3 - V1
+    scale = max(maximum(abs, edge1), maximum(abs, edge2))
+    isfinite(scale) && scale > ldexp(1.0, -900) || return nothing
+    a, b, point = edge1 / scale, edge2 / scale, (P - V1) / scale
+    _FAR_TRIANGLE_DISTANCE < maximum(abs, point) < ldexp(1.0, 200) || return nothing
+    jacobian = norm(cross(a, b))
+    jacobian >= sqrt(eps(Float64)) || return nothing
+    potential, gradient = 0.0, zero(Vec3)
+    for (; u, v, weight) in _FAR_TRIANGLE_RULE
+        separation = point - u * a - v * b
+        R2 = dot(separation, separation)
+        term = weight / sqrt(R2)
+        potential += term
+        gradient -= (term / R2) * separation
+    end
+    return (potential=scale * (jacobian * potential), gradient=jacobian * gradient)
 end
 
 # The normal component of the gradient jumps where P passes through the triangle
@@ -120,8 +149,11 @@ of P onto the triangle plane.
 """
 function analytical_integral_1overR(P::Vec3, V1::Vec3, V2::Vec3, V3::Vec3)
     geometry = _static_triangle_integral_fast_geometry(P, V1, V2, V3)
-    geometry === nothing &&
-        return _analytical_integral_1overR_big(P, V1, V2, V3)
+    if geometry === nothing
+        far = _far_static_integrals(P, V1, V2, V3)
+        return far === nothing ? _analytical_integral_1overR_big(P, V1, V2, V3) :
+            far.potential
+    end
     value = geometry.scale * _analytical_integral_1overR_unchecked(
         (P - geometry.origin) / geometry.scale,
         Vec3(0.0, 0.0, 0.0),
@@ -273,8 +305,11 @@ mixed-potential scalar term `∫_T ∇_r G dS'` near the surface.
 """
 function grad_analytical_integral_1overR(P::Vec3, V1::Vec3, V2::Vec3, V3::Vec3)
     geometry = _static_triangle_integral_fast_geometry(P, V1, V2, V3)
-    geometry === nothing &&
-        return _grad_analytical_integral_1overR_big(P, V1, V2, V3)
+    if geometry === nothing
+        far = _far_static_integrals(P, V1, V2, V3)
+        return far === nothing ? _grad_analytical_integral_1overR_big(P, V1, V2, V3) :
+            far.gradient
+    end
     point = (P - geometry.origin) / geometry.scale
     edge1 = (V2 - geometry.origin) / geometry.scale
     edge2 = (V3 - geometry.origin) / geometry.scale

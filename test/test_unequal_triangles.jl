@@ -1,5 +1,5 @@
 module UnequalTriangles
-using Test, LinearAlgebra, DiffMoM
+using Test, LinearAlgebra, Random, DiffMoM
 
 # A rectangle with these grid lines. Neighboring cells have different diagonals.
 function graded_mesh(xs, ys)
@@ -38,6 +38,28 @@ end
         scale = sqrt.(abs.(diag(fine)))
         @test maximum(abs.(Z - fine) ./ (scale * scale')) < 1e-2
     end
+end
+
+# The closed form would need extended precision there, which takes 1 ms for each point.
+@testset "Points far from a small triangle" begin
+    rng = Xoshiro(7)
+    error = 0.0
+    for trial in 1:300
+        a, b, c = (randn(rng, Vec3) for _ in 1:3)
+        trial % 3 == 0 && (c = (a + b) / 2 + 1e-2 * (c - a))
+        side = max(maximum(abs, b - a), maximum(abs, c - a))
+        point = a + side * 10^(1.5 + 4rand(rng)) * normalize(randn(rng, Vec3))
+        far = DiffMoM._far_static_integrals(point, a, b, c)
+        potential = DiffMoM._analytical_integral_1overR_big(point, a, b, c)
+        gradient = DiffMoM._grad_analytical_integral_1overR_big(point, a, b, c)
+        error = max(error, abs(far.potential / potential - 1),
+                    norm(far.gradient - gradient) / norm(gradient))
+        @test analytical_integral_1overR(point, a, b, c) == far.potential
+        @test grad_analytical_integral_1overR(point, a, b, c) == far.gradient
+    end
+    @test error < 1e-12
+    a, b, c, point = Vec3(0, 0, 0), Vec3(1, 0, 0.2), Vec3(0, 1, 0.1), Vec3(30, 20, 10)
+    @test (@allocated grad_analytical_integral_1overR(point, a, b, c)) == 0
 end
 
 @testset "Coincident plates are reported" begin
