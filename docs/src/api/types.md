@@ -386,8 +386,10 @@ options on the target operator.
 ### `ILUPreconditionerData` -- Incomplete LU Preconditioner
 
 Stores an incomplete LU (ILU) factorization of the near-field sparse matrix,
-using IncompleteLU.jl's Crout ILU with drop tolerance `tau`. The resulting fill,
-factorization cost, and effect on GMRES are matrix-dependent.
+using IncompleteLU.jl's Crout ILU with drop tolerance `tau`. An entry `(i, j)` is
+dropped below `tau*sqrt(abs(Z[i,i]*Z[j,j]))`, so that the pattern does not depend
+on the length unit. The resulting fill, factorization cost, and effect on GMRES are
+matrix-dependent.
 
 ```julia
 struct ILUPreconditionerData <: AbstractPreconditionerData
@@ -405,7 +407,7 @@ end
 | `ilu_fac` | `ILUFactorization{ComplexF64, Int64}` | Incomplete LU factorization. Applying the preconditioner solves the approximate system via forward/back substitution. |
 | `cutoff` | `Float64` | Distance cutoff in meters (or `Inf` when built from a pre-assembled sparse matrix). |
 | `nnz_ratio` | `Float64` | Fraction of nonzeros retained in the sparse near-field matrix. |
-| `tau` | `Float64` | Nonnegative ILU drop tolerance. Its effect on fill and convergence is matrix-dependent. |
+| `tau` | `Float64` | Nonnegative ILU drop tolerance, relative to the diagonal. Its effect on fill and convergence is matrix-dependent. |
 
 **Constructor:**
 
@@ -417,8 +419,7 @@ P_ilu = build_nearfield_preconditioner(Z_near_sparse; factorization=:ilu, ilu_ta
 
 **When to use:** Consider ILU when an exact sparse LU exceeds the available
 setup or storage budget. Sweep `tau` and compare factor storage, setup time,
-iteration count, and checked true residual. The API defaults are `1e-3` for
-distance-based builders and `1e-2` for the MLFMA-reordered builder.
+iteration count, and checked true residual. The API default is `1e-3`.
 
 ---
 
@@ -501,7 +502,7 @@ end
 **Constructor:**
 
 ```julia
-P_mlfma = build_mlfma_preconditioner(A_mlfma; factorization=:ilu, ilu_tau=1e-2)
+P_mlfma = build_mlfma_preconditioner(A_mlfma; factorization=:ilu, ilu_tau=1e-3)
 ```
 
 **When to use:** `build_mlfma_preconditioner` constructs this wrapper when a

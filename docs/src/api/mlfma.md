@@ -175,7 +175,7 @@ k = 2pi * freq / c0
 A_mlfma = build_mlfma_operator(mesh, rwg, k; leaf_lambda=1.0, verbose=true)
 
 # Build preconditioner and solve
-P = build_mlfma_preconditioner(A_mlfma; ilu_tau=1e-2)
+P = build_mlfma_preconditioner(A_mlfma; ilu_tau=1e-3)
 I, stats = solve_gmres(A_mlfma, v; preconditioner=P)
 println("GMRES iters: ", stats.niter)
 ```
@@ -238,7 +238,7 @@ MLFMA-compatible options include:
 
 | Builder | Type | When to use |
 |---------|------|-------------|
-| `build_mlfma_preconditioner(A; ilu_tau=1e-2)` | `PermutedPrecondData` wrapping `ILUPreconditionerData` | Reorders `Z_near` before ILU; compare fill, setup, and iterations. |
+| `build_mlfma_preconditioner(A; ilu_tau=1e-3)` | `PermutedPrecondData` wrapping `ILUPreconditionerData` | Reorders `Z_near` before ILU; compare fill, setup, and iterations. |
 | `build_block_diag_preconditioner(A; max_storage_bytes=536_870_912)` | `BlockDiagPrecondData` | Independently factors leaf blocks; dense leaf-factor storage is preflighted. |
 | `build_nearfield_preconditioner(A.Z_near; factorization=:ilu)` | `ILUPreconditionerData` | Direct ILU on Z_near without reordering. |
 

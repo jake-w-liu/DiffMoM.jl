@@ -205,7 +205,7 @@ no more than `dense_direct_limit` unknowns.
 The codebase also provides `build_mlfma_preconditioner`, which reorders `Z_near` to octree ordering before ILU/LU:
 
 ```julia
-P_nf = build_mlfma_preconditioner(A_mlfma; factorization=:ilu, ilu_tau=1e-2)
+P_nf = build_mlfma_preconditioner(A_mlfma; factorization=:ilu, ilu_tau=1e-3)
 ```
 
 This can improve factorization behavior for some large cases and is useful for manual tuning.
@@ -287,7 +287,7 @@ spherical/filter allocations. Raise them only with an explicit memory budget.
 | Parameter | Default | Description |
 |-----------|---------|-------------|
 | `factorization` | `:ilu` | One of `:ilu`, `:lu` |
-| `ilu_tau` | 1e-2 | Nonnegative ILU drop tolerance; measure its effects on fill and convergence |
+| `ilu_tau` | 1e-3 | Nonnegative ILU drop tolerance relative to the diagonal; measure its effects on fill and convergence |
 
 ### 9.3 `solve_scattering` MLFMA Path
 

@@ -744,6 +744,10 @@ functions m and n is ≤ `cutoff`. The sparse matrix is then LU-factorized.
 - `cutoff::Float64`: nonnegative distance cutoff (e.g., 0.5λ to 2λ);
   `Inf` retains every entry
 - `neighbor_search`: `:spatial` (default) or `:bruteforce` reference mode
+- `factorization`: `:lu` (default), `:ilu` or `:diag`
+- `ilu_tau=1e-3`: drop tolerance of `:ilu`. An entry `(i, j)` is dropped below
+  `ilu_tau * sqrt(abs(Z[i,i] * Z[j,j]))`, so the factors keep the same pattern in
+  every length unit.
 
 # Returns
 A `NearFieldPreconditionerData` containing the factorized near-field matrix.
@@ -1891,7 +1895,7 @@ end
 function _build_mlfma_preconditioner_from_nearfield(A_mlfma,
                                                     Z_near::SparseMatrixCSC;
                                                     factorization::Symbol=:ilu,
-                                                    ilu_tau::Float64=1e-2)
+                                                    ilu_tau::Float64=1e-3)
     _validate_preconditioner_factorization(
         factorization, ilu_tau; allow_diag=false)
     octree = A_mlfma.octree
@@ -1942,16 +1946,17 @@ function _build_mlfma_preconditioner_from_nearfield(A_mlfma,
 end
 
 """
-    build_mlfma_preconditioner(A_mlfma; factorization=:ilu, ilu_tau=1e-2)
+    build_mlfma_preconditioner(A_mlfma; factorization=:ilu, ilu_tau=1e-3)
 
 Build a preconditioner for MLFMA by reordering Z_near to MLFMA ordering
-(block-banded structure) before factorization.
+(block-banded structure) before factorization. `ilu_tau` is relative to the
+diagonal, as in `build_nearfield_preconditioner`.
 
 The resulting preconditioner handles the permutation automatically.
 """
 function build_mlfma_preconditioner(A_mlfma;
                                      factorization::Symbol=:ilu,
-                                     ilu_tau::Float64=1e-2)
+                                     ilu_tau::Float64=1e-3)
     _validate_preconditioner_factorization(
         factorization, ilu_tau; allow_diag=false)
     return _build_mlfma_preconditioner_from_nearfield(A_mlfma, A_mlfma.Z_near;
@@ -1961,7 +1966,7 @@ end
 
 """
     build_mlfma_preconditioner(A_mlfma, Mp, theta; reactive=false,
-                               factorization=:ilu, ilu_tau=1e-2,
+                               factorization=:ilu, ilu_tau=1e-3,
                                max_pattern_bytes=536_870_912,
                                max_exact_work=20_000_000)
 
@@ -1975,7 +1980,7 @@ function build_mlfma_preconditioner(A_mlfma,
                                     theta::AbstractVector;
                                     reactive::Bool=false,
                                     factorization::Symbol=:ilu,
-                                    ilu_tau::Float64=1e-2,
+                                    ilu_tau::Float64=1e-3,
                                     max_pattern_bytes::Integer=
                                         _DEFAULT_MAX_BLOCK_DIAG_STORAGE_BYTES,
                                     max_exact_work::Integer=

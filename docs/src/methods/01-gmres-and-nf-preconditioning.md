@@ -216,7 +216,7 @@ Once the sparse matrix $\mathbf{Z}_{\mathrm{nf}}$ is assembled, three factorizat
 
 Application cost is $O(N)$. This is much cheaper than sparse LU but less effective at clustering eigenvalues. Use it when $N$ is very large and the sparse LU factorization itself becomes expensive.
 
-**Incomplete LU (ILU)** (`factorization=:ilu`): Uses `IncompleteLU.jl` with drop tolerance `ilu_tau`. This trades preconditioner strength for lower setup cost and memory, and is commonly useful in very large MLFMA problems.
+**Incomplete LU (ILU)** (`factorization=:ilu`): Uses `IncompleteLU.jl` with drop tolerance `ilu_tau`, a fraction of the diagonal entries: $|Z_{ij}|$ is compared with `ilu_tau` times $\sqrt{|Z_{ii} Z_{jj}|}$. This trades preconditioner strength for lower setup cost and memory, and is commonly useful in very large MLFMA problems.
 
 ### 3.4 Cutoff Selection and Sparsity
 

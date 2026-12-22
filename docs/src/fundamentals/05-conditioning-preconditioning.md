@@ -160,7 +160,7 @@ Key builder:
 ```julia
 nf = build_nearfield_preconditioner(Z, mesh, rwg, cutoff;
     factorization=:lu,   # :lu | :ilu | :diag
-    ilu_tau=1e-3,
+    ilu_tau=1e-3,        # drop tolerance of :ilu, relative to the diagonal
     neighbor_search=:spatial)
 ```
 
@@ -229,7 +229,7 @@ g = gradient_impedance(Mp, I_coeffs, lambda; reactive=false)
 
 ```julia
 nf = build_nearfield_preconditioner(Z_eff, mesh, rwg, 0.05;
-    factorization=:ilu, ilu_tau=1e-2)
+    factorization=:ilu, ilu_tau=1e-3)
 
 I_gmres = solve_forward(Z_eff, rhs_eff;
     solver=:gmres, preconditioner=nf, gmres_tol=1e-8, gmres_maxiter=300)

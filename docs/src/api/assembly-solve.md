@@ -546,7 +546,7 @@ Build a preconditioner by extracting near-field entries from a pre-assembled den
 | `cutoff` | `Float64` | -- | Nonnegative distance cutoff in meters. Select it with a storage/convergence sweep for the target problem. |
 | `neighbor_search` | `Symbol` | `:spatial` | **`:spatial`** (default): O(N) spatial hashing for neighbor finding. **`:bruteforce`**: O(N^2) all-pairs reference mode. Use `:bruteforce` only for testing/validation. |
 | `factorization` | `Symbol` | `:lu` | **`:lu`** (default): Sparse LU factorization. Returns `NearFieldPreconditionerData`. **`:ilu`**: Incomplete LU with drop tolerance `ilu_tau`. Returns `ILUPreconditionerData`. **`:diag`**: Jacobi/diagonal preconditioner (only retains `Z[i,i]`). Entries smaller than `1e-10` times the largest diagonal magnitude are regularized at that relative floor; an all-zero diagonal is rejected. Returns `DiagonalPreconditionerData`. |
-| `ilu_tau` | `Float64` | `1e-3` | Drop tolerance for ILU factorization (only used when `factorization=:ilu`). |
+| `ilu_tau` | `Float64` | `1e-3` | Relative drop tolerance for ILU factorization (only used when `factorization=:ilu`). |
 
 **Returns:** `NearFieldPreconditionerData` (for `:lu`), `ILUPreconditionerData` (for `:ilu`), or `DiagonalPreconditionerData` (for `:diag`).
 
@@ -606,7 +606,7 @@ Build the preconditioner directly from mesh, basis, and wavenumber — without r
 | `require_closed` | `Bool` | `false` | Require closed surface. |
 | `area_tol_rel` | `Float64` | `1e-12` | Degenerate triangle tolerance. |
 | `factorization` | `Symbol` | `:lu` | Factorization type (`:lu`, `:ilu`, or `:diag`). |
-| `ilu_tau` | `Float64` | `1e-3` | Drop tolerance for ILU (only used when `factorization=:ilu`). |
+| `ilu_tau` | `Float64` | `1e-3` | Relative drop tolerance for ILU (only used when `factorization=:ilu`). |
 | `max_cache_bytes` | `Integer` | `Sys.free_memory()` | Estimated EFIE cache/workspace ceiling. |
 | `max_adjacency_pairs` | `Integer` | `20_000_000` | Maximum triangle-adjacency pair records. |
 | `max_green_cache_bytes` | `Integer` | `268_435_456` | Maximum cached/scratch Green-matrix raw payload. |
@@ -632,7 +632,7 @@ Build a preconditioner by extracting the dense (inadmissible) blocks already com
 |-----------|------|---------|-------------|
 | `A_aca` | `ACAOperator` | -- | ACA H-matrix operator (see [aca-workflow.md](aca-workflow.md)). |
 | `factorization` | `Symbol` | `:lu` | Factorization type (`:lu`, `:ilu`, or `:diag`). |
-| `ilu_tau` | `Float64` | `1e-3` | Drop tolerance for ILU (only used when `factorization=:ilu`). |
+| `ilu_tau` | `Float64` | `1e-3` | Relative drop tolerance for ILU (only used when `factorization=:ilu`). |
 
 There is no `cutoff` argument: the near-field sparsity is defined by the ACA dense blocks themselves. This overload delegates to Overload 6 with the assembled sparse matrix.
 
@@ -652,7 +652,7 @@ Build a preconditioner directly from an already-assembled sparse near-field matr
 |-----------|------|---------|-------------|
 | `Z_nf` | `SparseMatrixCSC{ComplexF64,Int}` | -- | Pre-assembled sparse near-field matrix. |
 | `factorization` | `Symbol` | `:lu` | Factorization type (`:lu`, `:ilu`, or `:diag`). |
-| `ilu_tau` | `Float64` | `1e-3` | Drop tolerance for ILU (only used when `factorization=:ilu`). |
+| `ilu_tau` | `Float64` | `1e-3` | Relative drop tolerance for ILU (only used when `factorization=:ilu`). |
 
 **Returns:** `NearFieldPreconditionerData` (`:lu`), `ILUPreconditionerData` (`:ilu`), or `DiagonalPreconditionerData` (`:diag`). The stored `cutoff` field is set to `Inf` for these factorizations since no distance cutoff is used.
 
@@ -664,7 +664,7 @@ Build a preconditioner directly from an already-assembled sparse near-field matr
 |---------|--------|-------------|
 | `neighbor_search` | `:spatial` (default), `:bruteforce` | **`:spatial`**: Uses spatial hashing (cell size = cutoff) for O(N) neighbor finding. Each basis function is hashed into a 3D grid cell, and only the 27 neighboring cells are searched. **`:bruteforce`**: O(N^2) all-pairs distance check. Gives identical results; use only for validation. |
 | `factorization` | `:lu` (default), `:ilu`, `:diag` | **`:lu`**: sparse LU of the retained matrix. **`:ilu`**: incomplete LU with drop tolerance `ilu_tau`. **`:diag`**: Jacobi preconditioning from the diagonal. Compare setup, factor storage, iterations, and true residual. |
-| `ilu_tau` | `Float64`, default `1e-3` | Nonnegative ILU drop tolerance. Changing it alters fill, setup cost, and convergence; measure all three. |
+| `ilu_tau` | `Float64`, default `1e-3` | Nonnegative ILU drop tolerance, relative to the diagonal: an entry `(i, j)` is dropped below `ilu_tau*sqrt(abs(Z[i,i]*Z[j,j]))`. The factors therefore keep the same pattern in every length unit. A larger value saves storage and setup time but takes more iterations. With `1e-2`, GMRES no longer converges for bodies of a few tenths of a wavelength. |
 
 ### Performance evaluation
 
@@ -724,7 +724,7 @@ I, stats = solve_gmres(A_mlfma, v; preconditioner=P_bd)
 
 ---
 
-### `build_mlfma_preconditioner(A_mlfma; factorization=:ilu, ilu_tau=1e-2)`
+### `build_mlfma_preconditioner(A_mlfma; factorization=:ilu, ilu_tau=1e-3)`
 
 Build a preconditioner for MLFMA by reordering `Z_near` to MLFMA BF ordering
 before factorization. This exposes the block-banded near-field structure to
@@ -738,13 +738,13 @@ for the target problem.
 |-----------|------|---------|-------------|
 | `A_mlfma` | `MLFMAOperator` | -- | The MLFMA operator. |
 | `factorization` | `Symbol` | `:ilu` | `:ilu` for incomplete LU or `:lu` for full sparse LU. Compare factor storage, setup cost, iterations, and true residual. |
-| `ilu_tau` | `Float64` | `1e-2` | Drop tolerance for ILU. |
+| `ilu_tau` | `Float64` | `1e-3` | Drop tolerance for ILU, relative to the diagonal as in `build_nearfield_preconditioner`. |
 
 **Returns:** `PermutedPrecondData` wrapping an `ILUPreconditionerData` (or `NearFieldPreconditionerData` for `:lu`). It retains one reusable length-`N` permutation vector, avoiding two transient full-vector allocations per application. See [types.md](types.md) for field details.
 
 The impedance-loaded overload
 `build_mlfma_preconditioner(A_mlfma, Mp, theta; reactive=false,
-factorization=:ilu, ilu_tau=1e-2, max_pattern_bytes=536_870_912,
+factorization=:ilu, ilu_tau=1e-3, max_pattern_bytes=536_870_912,
 max_exact_work=20_000_000)` forms the union near-field sparsity pattern before
 evaluating its entries. `max_pattern_bytes` bounds pattern construction and the
 resulting CSC payload; `max_exact_work` bounds cancellation-sensitive
@@ -754,7 +754,7 @@ high-precision accumulation.
 
 ```julia
 A_mlfma = build_mlfma_operator(mesh, rwg, k; leaf_lambda=1.0)
-P_mlfma = build_mlfma_preconditioner(A_mlfma; ilu_tau=1e-2)
+P_mlfma = build_mlfma_preconditioner(A_mlfma; ilu_tau=1e-3)
 I, stats = solve_gmres(A_mlfma, v; preconditioner=P_mlfma)
 ```
 
