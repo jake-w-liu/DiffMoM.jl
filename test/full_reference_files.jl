@@ -312,6 +312,7 @@ const FULL_REFERENCE_AFTER_CORE = [
     "test_mesh_reader_storage.jl",
     "test_mesh_coarsening.jl",
     "test_mesh_files.jl",
+    "test_mesh_edge_lengths.jl",
     "test_gap_sources.jl",
     "test_surface_fields.jl",
     "test_dielectric_kernel.jl",

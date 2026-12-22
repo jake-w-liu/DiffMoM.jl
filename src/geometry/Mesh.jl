@@ -4059,7 +4059,7 @@ end
         max_output_bytes=536_870_912)
 
 Uniformly refine a triangle mesh via midpoint subdivision until
-`edge_max_m <= target_max_edge_m` or limits are reached.
+`edge_max_m <= target_max_edge_m`, up to rounding errors, or limits are reached.
 """
 function refine_mesh_to_target_edge(mesh::TriMesh, target_max_edge_m::Real;
                                     max_iters::Int=8,
@@ -4083,7 +4083,7 @@ function refine_mesh_to_target_edge(mesh::TriMesh, target_max_edge_m::Real;
     hist_edge_max = Float64[edge_max_before]
     hist_triangles = Int[ntriangles(mesh_cur)]
 
-    converged = edge_max_before <= target_max_edge_m_f
+    converged = _mesh_resolution_at_or_below(edge_max_before, target_max_edge_m_f)
     iters = 0
     stop_reason = converged ? :target_reached : :max_iterations
 
@@ -4104,7 +4104,7 @@ function refine_mesh_to_target_edge(mesh::TriMesh, target_max_edge_m::Real;
         edge_max = maximum(lens)
         push!(hist_edge_max, edge_max)
         push!(hist_triangles, ntriangles(mesh_cur))
-        converged = edge_max <= target_max_edge_m_f
+        converged = _mesh_resolution_at_or_below(edge_max, target_max_edge_m_f)
         stop_reason = converged ? :target_reached : :max_iterations
     end
 

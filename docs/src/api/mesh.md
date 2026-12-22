@@ -568,7 +568,7 @@ These functions increase mesh density via uniform midpoint subdivision. Each ref
 
 ### `refine_mesh_to_target_edge(mesh, target_max_edge_m; max_iters=8, max_triangles=2_000_000, max_output_bytes=536_870_912)`
 
-Uniformly refine a triangle mesh via midpoint subdivision until `edge_max <= target_max_edge_m` or limits are reached.
+Uniformly refine a triangle mesh via midpoint subdivision until `edge_max <= target_max_edge_m`, up to rounding errors, or limits are reached.
 
 **Parameters:**
 
@@ -586,7 +586,7 @@ Uniformly refine a triangle mesh via midpoint subdivision until `edge_max <= tar
 |-------|------|-------------|
 | `mesh` | `TriMesh` | Refined mesh. |
 | `iterations` | `Int` | Number of refinement passes performed. |
-| `converged` | `Bool` | `true` if `edge_max <= target_max_edge_m`. |
+| `converged` | `Bool` | `true` if `edge_max <= target_max_edge_m`. The comparison allows the same rounding errors as `mesh_resolution_report`. |
 | `stop_reason` | `Symbol` | `:target_reached`, `:max_iterations`, `:max_triangles`, `:max_output_bytes`, or `:coordinate_resolution`. The final value explains why refinement stopped. |
 | `target_max_edge_m` | `Float64` | The target used. |
 | `edge_max_before_m`, `edge_max_after_m` | `Float64` | Max edge length before and after refinement. |
