@@ -185,23 +185,6 @@ function _level_pairs(iface::Vector{Int})
     return pairs
 end
 
-function _planar_pair_indices(iface::Vector{Int}, pairs)
-    rows = Dict{Tuple{Int,Int},Vector{Int}}()
-    cols = Dict{Tuple{Int,Int},Vector{Int}}()
-    for (f,s) in pairs
-        rows[(f,s)] = findall(==(f),iface)
-        cols[(f,s)] = findall(==(s),iface)
-    end
-    # Ranges keep every matrix view strided, so modal contractions
-    # dispatch to BLAS. Concrete dictionary value types also keep the
-    # per-block loop allocation-free. Interleaved elements retain the
-    # general indexed path, without reordering physical coefficients.
-    if all(v->length(v)==last(v)-first(v)+1,values(rows))
-        ranges(d) = Dict(k=>(first(v):last(v)) for (k,v) in d)
-        return ranges(rows), ranges(cols)
-    end
-    return rows, cols
-end
 
 # One owned view retains exact real/imaginary reactions and the complex
 # factor buffer. Reusing it avoids separate tuple and residual-view objects.
@@ -336,12 +319,21 @@ function assemble_planar_z(stack::PlanarStackup, grid::CellGrid,
         _checked_array_payload_bytes(ComplexF64, 12 * max(L, 1)),
         _checked_array_payload_bytes(Int, nb),
         _checked_array_payload_bytes(ComplexF64, length(vias) + length(vols)),
-        # per-pair row/col index vectors, each <= nb entries
-        _checked_array_payload_bytes(Int, 2 * npair, nb))
+        # the basis in the order of the elements
+        _checked_array_payload_bytes(Int, 10, nb))
     _enforce_payload_limit(est, max_bytes, "planar Z", "max_bytes")
     via_rho = _planar_bulk_resistivities(via_sigma, length(vias), "via_sigma")
     volume_rho = _planar_bulk_resistivities(volume_sigma, length(vols), "volume_sigma")
     mg = planar_mode_grid(grid, mx, my)
+
+    # With the unknowns of each element in one run, every modal contraction is
+    # a BLAS call. `order` leads back to the unknowns of `basis`.
+    order = sortperm(iface)
+    sorted = iface[order]
+    runs = Dict(e => searchsorted(sorted, e) for e in unique(sorted))
+    grouped = PlanarBasisSet(basis.kind[order], basis.ei[order],
+        basis.ej[order], basis.level[order], basis.x0[order],
+        basis.y0[order], basis.width[order], basis.port[order])
 
     Zr = zeros(Float64, nb, nb)
     Zi = zeros(Float64, nb, nb)
@@ -350,8 +342,8 @@ function assemble_planar_z(stack::PlanarStackup, grid::CellGrid,
     fxb = Matrix{Float64}(undef, mg.mx, nb)
     fyb = Matrix{Float64}(undef, mg.my, nb)
     @inbounds for p in 1:nb
-        _basis_fx!(view(fxb, :, p), basis, p, mg, grid)
-        _basis_fy!(view(fyb, :, p), basis, p, mg, grid)
+        _basis_fx!(view(fxb, :, p), grouped, p, mg, grid)
+        _basis_fy!(view(fyb, :, p), grouped, p, mg, grid)
     end
 
     mlist = fill(-99999, blk)
@@ -361,8 +353,7 @@ function assemble_planar_z(stack::PlanarStackup, grid::CellGrid,
     vte = fill(ComplexF64(NaN), blk, npair)
     vtm = fill(ComplexF64(NaN), blk, npair)
 
-    pair_rows, pair_cols = _planar_pair_indices(iface, pairs)
-    maxc = maximum((p -> length(pair_cols[p])), pairs)
+    maxc = maximum(length, values(runs))
     sdr = fill(NaN, blk, maxc)
     sdi = fill(NaN, blk, maxc)
     mode_workspace = _planar_mode_workspace(L, !isempty(vlay), !isempty(volay))
@@ -376,13 +367,16 @@ function assemble_planar_z(stack::PlanarStackup, grid::CellGrid,
             _planar_z_block!(Zr, Zi, stack, omega, mg, grid,
                 view(mlist, 1:c), view(nlist, 1:c),
                 Wte, Wtm, view(vte, 1:c, :), view(vtm, 1:c, :),
-                fxb, fyb, basis, pairs, pair_rows, pair_cols, sdr, sdi,
+                fxb, fyb, grouped, pairs, runs, sdr, sdi,
                 vlay, volay, mode_workspace)
             c = 0
         end
     end
 
-    Z = complex.(Zr, Zi)
+    Z = Matrix{ComplexF64}(undef, nb, nb)
+    @inbounds for q in 1:nb, p in 1:nb
+        Z[order[p], order[q]] = complex(Zr[p, q], Zi[p, q])
+    end
     _add_brick_constitutive!(Z, basis, grid, stack, bricks, omega)
     _add_gram!(Z, basis, grid, surface_zs,sheet_coupling_zs)
     _add_planar_bulk_loss!(Z, basis, grid, stack, vias, vols, via_rho, volume_rho)
@@ -421,11 +415,9 @@ function _planar_z_block!(Zr::Matrix{Float64}, Zi::Matrix{Float64},
         vte::AbstractMatrix{ComplexF64}, vtm::AbstractMatrix{ComplexF64},
         fxb::Matrix{Float64}, fyb::Matrix{Float64},
         basis::PlanarBasisSet, pairs::Vector{Tuple{Int,Int}},
-        pair_rows::Dict{Tuple{Int,Int},R},
-        pair_cols::Dict{Tuple{Int,Int},C},
+        runs::Dict{Int,UnitRange{Int}},
         sdr::Matrix{Float64}, sdi::Matrix{Float64},
-        vlay::Vector{Int}, volay::Vector{Int}, mode_workspace) where
-        {R<:AbstractVector{Int},C<:AbstractVector{Int}}
+        vlay::Vector{Int}, volay::Vector{Int}, mode_workspace)
     cblk = length(mlist)
     nb = planar_basis_count(basis)
 
@@ -438,8 +430,7 @@ function _planar_z_block!(Zr::Matrix{Float64}, Zi::Matrix{Float64},
 
     # Z[rows,cols] -= W_f' * (V .* W_s) via real dgemm on each component
     @inbounds for pi_ in eachindex(pairs)
-        rows = pair_rows[pairs[pi_]]
-        cols = pair_cols[pairs[pi_]]
+        rows, cols = runs[pairs[pi_][1]], runs[pairs[pi_][2]]
         ns = length(cols)
         sd_r = view(sdr, 1:cblk, 1:ns)
         sd_i = view(sdi, 1:cblk, 1:ns)
