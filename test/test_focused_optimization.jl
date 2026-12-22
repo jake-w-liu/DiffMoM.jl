@@ -154,6 +154,45 @@ end
     @test renewals[] == 2
 end
 
+# All eigenvalues are equal at zero resistance and differ elsewhere. The excitation
+# excites few of them, so GMRES solves every forward system in one or two iterations.
+# The adjoint system of the second design needs more iterations than it gets.
+@testset "A failed adjoint solve ends the search with the best design" begin
+    count = 12
+    unit = Matrix{ComplexF64}(I, count, count)
+    masses = [Matrix(Diagonal(1.0:count))]
+    objective = ones(ComplexF64, count, count)
+    first_mode, second_mode = unit[:, 1], unit[:, 2]
+    power(theta) = 1 / (1 - only(theta))^2
+    options = (gmres_maxiter=3, verbose=false)
+    ending = (:warn, r"best one so far")
+    function check(theta, trace, expected)
+        @test length(trace) == 2
+        @test theta != [0.0]
+        @test last(trace).J ≈ expected(theta) rtol=1e-7
+        @test isnan(last(trace).gnorm)
+    end
+
+    search(start) = optimize_lbfgs(unit, masses, first_mode, objective, start; solver=:gmres, options...)
+    check((@test_logs ending search([0.0]))..., power)
+    @test_throws GMRESConvergenceError search([-10.0])
+
+    weights = first_mode + ones(count)
+    function ratio(theta)
+        first_current, second_current = 1 / (1 - only(theta)), 1 / (1 - 2only(theta))
+        return (2first_current + second_current)^2 / (first_current^2 + second_current^2)
+    end
+    check((@test_logs ending optimize_directivity(unit, masses, first_mode + second_mode,
+        weights * weights', unit, [0.0]; solver=:gmres, options...))..., ratio)
+
+    config = AngleConfig(Vec3(0, 0, 1), Vec3(1, 0, 0), first_mode, objective, 1.0)
+    renew(theta) = iszero(theta) ? build_nearfield_preconditioner(sparse(unit)) : throw(SingularException(1))
+    for variant in ((;), (preconditioner_builder=renew, trial_preconditioner_mode=:current))
+        check((@test_logs ending optimize_multiangle_rcs(sparse(unit), masses, [config], [0.0];
+            options..., variant...))..., power)
+    end
+end
+
 # The trial that a line search accepts is the next iterate. Its solutions also
 # give the gradient there, so a design needs one solve for every angle.
 @testset "Every design of a search is solved once" begin

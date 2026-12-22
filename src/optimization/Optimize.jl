@@ -885,6 +885,21 @@ end
            err isa GMRESConvergenceError
 end
 
+# The result of gradient() at an iterate, or nothing if its adjoint system has no
+# solution. The search then returns this design, the best one so far. The first design
+# is only the input, so its error is passed on.
+function _optimizer_iterate_gradient(gradient, iter)
+    try
+        return gradient()
+    catch err
+        iter > 1 && _recoverable_optimizer_trial_error(err) || rethrow()
+        @warn "The search ends at iteration $iter because the gradient of this design " *
+              "cannot be computed. The design is returned as the best one so far, " *
+              "and its trace record has gnorm = NaN." exception=err
+        return nothing
+    end
+end
+
 @inline function _projected_directional_derivative(
     gradient::AbstractVector{Float64},
     trial::AbstractVector{Float64},
@@ -1048,6 +1063,10 @@ Options:
 Returns `(theta_opt, trace)`. Trace records cover every evaluated accepted
 state, including the returned state after the final permitted update, and
 `gnorm` is the box-projected gradient norm.
+
+With `maxiter=0`, nothing is solved, and the trace is empty. If the adjoint
+system of a later design cannot be solved, the run ends with a warning and
+returns this design, the best one so far. Its record has `gnorm = NaN`.
 """
 function optimize_lbfgs(Z_efie::Matrix{ComplexF64},
                         Mp::Vector{<:AbstractMatrix},
@@ -1352,7 +1371,11 @@ function optimize_lbfgs(Z_efie::Matrix{ComplexF64},
         isfinite(J_val) ||
             error("objective is non-finite at iteration $iter: $J_val")
 
-        g = solved_gradient()
+        g = _optimizer_iterate_gradient(solved_gradient, iter)
+        if g === nothing
+            push!(trace, (iter=iter, J=J_val, gnorm=NaN, n_fwd=n_fwd_solves[], n_adj=n_adj_solves[]))
+            break
+        end
         _assert_finite_optimizer_vector(g, "objective gradient")
         # For minimization: g = g_true; for maximization: g = -g_true
         rmul!(g, sense)
@@ -1478,6 +1501,10 @@ Options:
 Returns `(theta_opt, trace)`. Trace records cover every evaluated accepted
 state, including the returned state after the final permitted update, and
 `gnorm` is the box-projected gradient norm.
+
+With `maxiter=0`, nothing is solved, and the trace is empty. If the adjoint
+system of a later design cannot be solved, the run ends with a warning and
+returns this design, the best one so far. Its record has `gnorm = NaN`.
 """
 function optimize_directivity(Z_efie::Matrix{ComplexF64},
                               Mp::Vector{<:AbstractMatrix},
@@ -1835,10 +1862,16 @@ function optimize_directivity(Z_efie::Matrix{ComplexF64},
         end
     end
 
+    J_accepted = NaN
     for iter in 1:evaluation_limit
         # The line search solved every later iterate.
         iter == 1 && solve_design(theta)
-        J_ratio, g_f = solved_ratio_and_gradient()
+        evaluated = _optimizer_iterate_gradient(solved_ratio_and_gradient, iter)
+        if evaluated === nothing
+            push!(trace, (iter=iter, J=J_accepted, gnorm=NaN))
+            break
+        end
+        J_ratio, g_f = evaluated
         # For L-BFGS we minimize -J_ratio, so g_lbfgs = -g_true
         g_lbfgs = g_f
         rmul!(g_lbfgs, -1.0)
@@ -1911,6 +1944,7 @@ function optimize_directivity(Z_efie::Matrix{ComplexF64},
                 if J_trial !== nothing &&
                    -J_trial <= -J_ratio + 1e-4 * projected_gd
                     copyto!(theta, theta_trial)
+                    J_accepted = J_trial
                     accepted = true
                     break
                 end

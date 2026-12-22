@@ -181,6 +181,10 @@ An optimizer run ends when any of the following occurs:
 3. **Line-search failure**: no trial step satisfies the acceptance condition.
 4. **Stagnation** (`optimize_multiangle_rcs` only): the last ten steps changed the
    RCS by less than 0.1 %. To go on, start again from the returned parameters.
+5. **Failed adjoint solve**, for example without convergence of GMRES. A warning
+   appears, and the last record has `gnorm = NaN`. The returned design is the best
+   one so far. To go on, start again from it with a better preconditioner or more
+   GMRES iterations.
 
 Treat the stopping path as one diagnostic. Verify the returned objective and
 gradient, the underlying solve residual, and the target observable before

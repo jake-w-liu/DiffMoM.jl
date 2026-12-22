@@ -860,13 +860,15 @@ Uses `ImpedanceLoadedOperator` internally to build Z(θ) = Z_base + Z_imp(θ).
 `(theta_opt, trace)` where trace records evaluated accepted states as
 `(iter, J, gnorm, n_fwd, n_adj)`. The final record always represents
 `theta_opt`; after the last permitted update, this can produce `maxiter + 1`
-records. `gnorm` is the box-projected gradient norm. Every `AngleConfig.Q`
-must be Hermitian.
+records. `gnorm` is the box-projected gradient norm. With `maxiter=0`, nothing
+is solved, and the trace is empty. Every `AngleConfig.Q` must be Hermitian.
 
 The run ends when `gnorm` reaches `tol`, after `maxiter` steps, when no step
 improves the objective, or when ten steps have changed the RCS by less than 0.1 %:
 the value of the `:linear` objective, or the power ratio inside the logarithm of
-the other two.
+the other two. It also ends, with a warning, if the adjoint systems of a later
+design cannot be solved. This design, the best one so far, is then returned, and
+its record has `gnorm = NaN`.
 """
 function optimize_multiangle_rcs(Z_base::AbstractMatrix{ComplexF64},
                                   Mp::Vector{<:AbstractMatrix},
@@ -1145,9 +1147,10 @@ function optimize_multiangle_rcs(Z_base::AbstractMatrix{ComplexF64},
         return J
     end
 
-    # Gradient at the last solved design.
-    function solved_gradient(design_preconditioner)
+    # Gradient at theta, which is the last solved design.
+    function solved_gradient()
         (; Z_full, Z_factor, I_all, QI_all, objective_scales) = solved[]
+        design_preconditioner = active_preconditioner(theta)
         # Adjoint solves: Z(θ)† λ_a = Q_a I_a
         lambda_all = Vector{Vector{ComplexF64}}(undef, M)
         for a in 1:M
@@ -1198,11 +1201,15 @@ function optimize_multiangle_rcs(Z_base::AbstractMatrix{ComplexF64},
     J_accepted = NaN
     for iter in 1:evaluation_limit
         # ── 1. Objective; the line search solved every later iterate ──
-        P_iter = active_preconditioner(theta)
-        J_val = iter == 1 ? solve_design(theta, P_iter) : J_accepted
+        J_val = iter == 1 ?
+            solve_design(theta, active_preconditioner(theta)) : J_accepted
 
         # ── 2. Adjoint solves and gradient ───────────────────────
-        g = solved_gradient(P_iter)
+        g = _optimizer_iterate_gradient(solved_gradient, iter)
+        if g === nothing
+            push!(trace, (iter=iter, J=J_val, gnorm=NaN, n_fwd=n_fwd_solves[], n_adj=n_adj_solves[]))
+            break
+        end
         _assert_finite_optimizer_vector(g, "multi-angle objective gradient")
         gnorm = _optimizer_projected_gradient_norm(g, theta, lb, ub)
         isfinite(gnorm) ||
@@ -1259,6 +1266,7 @@ function optimize_multiangle_rcs(Z_base::AbstractMatrix{ComplexF64},
         copyto!(g_old, g)
 
         theta_trial = similar(theta)
+        P_iter = active_preconditioner(theta)
         use_current_trial_preconditioner =
             trial_preconditioner_mode in (:current, :current_then_rebuild)
         # The objective at theta_trial, or nothing if its systems have no solution.
