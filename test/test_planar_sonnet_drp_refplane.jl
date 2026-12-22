@@ -231,3 +231,48 @@ end
         @test occursin("matching plane specs",sprint(showerror,e))
     end
 end
+
+# A native project of strips in a 1 mm air / 1 mm eps 2 box, 0.5 mm cells.
+function strip_project(directory,polygons,ports;planes="",metal="",box="10 10 40 40")
+    path=joinpath(directory,"strips.son")
+    write(path,"FTYP SONPROJ 19 ! Sonnet Project File\nVER \"18.53\"\nHEADER\nEND HEADER\n"*
+        "DIM\nANG DEG\nCAP PF\nCON /OH\nFREQ GHZ\nIND NH\nLNG MM\nRES OH\nEND DIM\n"*
+        "CONTROL\nVARSWP\nOPTIONS -d\nSPEED 0\nEND CONTROL\nGEO\n"*planes*
+        "TMET \"Lossless\" 0 SUP 0 0 0 0\nBMET \"Lossless\" 0 SUP 0 0 0 0\n"*metal*
+        "BOX 1 $box 20 0\n1 1 1 0 0 0\n1 2 1 0 0 0\n"*join(ports)*
+        "NUM $(length(polygons))\n"*join(polygons)*"END GEO\n")
+    return read_sonnet_project(path)
+end
+strip_polygon(id,points;metal=-1)="0 $(length(points)+1) $metal N $id 1 1 100 100 0 0 0 Y\n"*
+    join("$x $y\n" for (x,y) in vcat(points,points[1:1]))*"END\n"
+strip_port(number,polygon,edge)="POR1 BOX\nPOLY $polygon 1\n$edge\n$number 50 0 0 0 0 0\n"
+
+@testset "DRP1 names walls as the native box and polygons by their id" begin
+    mktempdir() do directory
+        # A stepped line along x, and the same line with x and y exchanged. The
+        # y axis of a native file points down, so TOP is the wall at y=0.
+        line=[(0,4),(0,5),(6,5),(6,6),(10,6),(10,3),(6,3),(6,4)]
+        turned=[(y,x) for (x,y) in line]
+        ports=[strip_port(1,5,0),strip_port(2,5,4)]
+        for (along_x,along_y) in (("LEFT","TOP"),("RIGHT","BOTTOM"))
+            sx=solve_sonnet_project(strip_project(directory,[strip_polygon(5,line)],ports;
+                planes="DRP1 $along_x FIX 3\n"),3e9).s
+            sy=solve_sonnet_project(strip_project(directory,[strip_polygon(5,turned)],ports;
+                planes="DRP1 $along_y FIX 3\n"),3e9).s
+            @test sx≈sy atol=1e-9
+        end
+        # LINK names a polygon by its id, whatever its place in the file.
+        polygons=[strip_polygon(2,[(5,8),(5,9),(9,9),(9,8)]),strip_polygon(1,[(0,4),(0,5),(3,5),(3,4)]),
+            strip_polygon(3,[(3,3),(3,6),(10,6),(10,3)])]
+        ports=[strip_port(1,1,0),strip_port(2,3,2)]
+        linked=strip_project(directory,polygons,ports;planes="DRP1 LEFT LINK\nPOLY 1 1\n2\n")
+        @test sonnet_planar_problem(linked;freq=3e9,_materials=true,_details=true).feed_drp[1].length≈3e-3
+        s=solve_sonnet_project(linked,3e9).s
+        @test s==solve_sonnet_project(strip_project(directory,polygons,ports;planes="DRP1 LEFT FIX 3\n"),3e9).s
+    end
+    # The installed example links its left plane to vertex 3 of polygon 66, 180 mils from the wall.
+    example=read_sonnet_project(joinpath(@__DIR__,"fixtures","native_sonnet_geometry_variables",
+        "compatibility","trimmed_resistor.son"))
+    model=sonnet_planar_problem(example;freq=1e9,_materials=true,_details=true)
+    @test model.feed_drp[1].length≈180example.length_scale
+end
