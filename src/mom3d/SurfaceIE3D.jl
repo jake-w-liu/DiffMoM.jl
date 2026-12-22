@@ -1231,7 +1231,7 @@ function matrixfree_dielectric_sie_operator_3d(mesh::TriMesh, rwg::RWGData,
         Ze_ext, interior.k, 1 / interior.eta)
 
     efie_cache = Ze_ext.cache
-    efie_vector_type = eltype(fieldtype(eltype(efie_cache.rwg_vals), 1))
+    efie_vector_type = eltype(efie_cache.rwg_vals)
     efie_fixed_payload = _efie_cache_fixed_payload_bytes(
         N,
         ntriangles(mesh),
@@ -1557,11 +1557,11 @@ function _dielectric_sie_near_block_3d(A::MatrixFreeDielectricSIE3D, weights,
                       (weights[2], A.Ze_int.cache, A.K_int.cache))
         K = tm == tn ? zero(SMatrix{3,3,ComplexF64,9}) :
             _magnetic_pair_block_3d(k, tm, tn)
+        moments = _efie_pair_moments(e, tm, tn)
         @inbounds for ln in 1:3, lm in 1:3
             m, itm = c.tri_bases[lm, tm], c.tri_sides[lm, tm]
             n, itn = c.tri_bases[ln, tn], c.tri_sides[ln, tn]
-            T = _close_cell(e, tm, tn, _rwg_vals_hi(e, m, itm), _rwg_vals_hi(e, n, itn),
-                            e.div_vals[itm, m], e.div_vals[itn, n])
+            T = _efie_pair_entry(e, moments, m, itm, n, itn)
             block[lm, ln] += SMatrix{2,2,ComplexF64,4}(
                 w[1] * T, w[6] * K[lm, ln], w[5] * K[lm, ln], w[3] * T)
         end

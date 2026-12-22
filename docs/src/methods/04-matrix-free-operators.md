@@ -52,7 +52,7 @@ A matrix-free operator stores the *recipe* for computing any entry $Z_{mn}$ on d
 | Storage | $O(N^2)$ | $O(N)$ (cache only) |
 | Matvec cost | $O(N^2)$ (memory read) | $O(N^2 N_q^2)$ (recomputation) |
 | Single entry | $O(1)$ (lookup) | $O(N_q^2)$ (compute) |
-| Setup cost | $O(N^2 N_q^2)$ (full assembly) | $O(N N_q + N_t\log N_t)$ (cache build) |
+| Setup cost | $O(N^2 N_q^2)$ (full assembly) | $O(N + N_t N_q + N_t\log N_t)$ (cache build) |
 
 The matvec has the same asymptotic $O(N^2)$ complexity, while the matrix-free
 version recomputes Green-function evaluations instead of reading stored matrix
@@ -76,15 +76,15 @@ The internal struct `EFIEApplyCache` precomputes all geometry and basis function
 | `areas` | `Vector{Float64}` | Area of each triangle |
 | `tri_ids` | `Matrix{Int}` $(2 \times N)$ | Two support triangles per RWG edge |
 | `div_vals` | `Matrix{Float64}` $(2 \times N)$ | Precomputed $\nabla \cdot \mathbf{f}_n$ per support triangle |
-| `rwg_vals` | `Vector{NTuple{2,Vector{Vec3}}}` | RWG values at all quad points |
+| `rwg_vals` | `Matrix{Vec3}` $(2 \times N)$ | $\mathbf{f}_n$ at the first quadrature point of each support triangle |
 | `adjacent` | `TriangleAdjacency` | Compact-row edge-neighbor table (`offsets` + `neighbors`) |
-| `wq_hi`, `quad_pts_hi`, `rwg_vals_hi` | vectors | High-order data for close pairs of triangles |
+| `wq_hi`, `quad_pts_hi` | vectors | High-order quadrature for close pairs of triangles |
 
-Each RWG basis function $\mathbf{f}_n$ lives on two triangles $T_n^+$ and $T_n^-$. The cache precomputes quadrature points on every triangle, RWG basis values at those points, and divergence values -- so that evaluating $Z_{mn}$ reduces to looking up cached values and computing $G(\mathbf{r}, \mathbf{r}')$ at the quadrature point pairs.
+Each RWG basis function $\mathbf{f}_n$ lives on two triangles $T_n^+$ and $T_n^-$. The cache precomputes the quadrature points on every triangle. On each of its two triangles a basis function is affine, so one value and the divergence describe it completely. Evaluating $Z_{mn}$ then reduces to computing $G(\mathbf{r}, \mathbf{r}')$ at the quadrature point pairs.
 
 Triangle edge records are sorted once to build the compact adjacency, adding
 $O(N_t\log N_t)$ setup work. Resident cache storage remains
-$O(N_tN_q + NN_q + N_{\mathrm{adj}})$; it does not contain an
+$O(N_tN_q + N + N_{\mathrm{adj}})$; it does not contain an
 $N_t\times N_t$ adjacency matrix.
 
 ---
@@ -293,7 +293,7 @@ println("Adjoint GMRES: $(adj_stats.niter) iterations")
 
 ## Exercises
 
-1. **Memory calculation**: For $N = 15\,000$, compute the dense matrix storage in GiB. Then estimate the `EFIEApplyCache` storage (hint: dominant terms are `quad_pts` at $O(N_t \cdot N_q)$ and `rwg_vals` at $O(N \cdot N_q)$).
+1. **Memory calculation**: For $N = 15\,000$, compute the dense matrix storage in GiB. Then estimate the `EFIEApplyCache` storage (hint: the dominant terms are `quad_pts` and `quad_pts_hi` at $O(N_t \cdot N_q)$).
 
 2. **Matvec timing**: Create a matrix-free operator and a dense matrix for $N \approx 500$. Time `A * x` for both and compute the ratio. Relate the result to stored-entry reads and on-demand kernel evaluation.
 

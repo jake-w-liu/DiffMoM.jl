@@ -483,11 +483,11 @@ function adjacent_cell_contribution(
     _validate_mesh_rwg_pair(mesh, rwg)
     a = ntuple(i -> _mesh_vertex(mesh, mesh.tri[i, tm]), 3)
     b = ntuple(i -> _mesh_vertex(mesh, mesh.tri[i, tn]), 3)
-    fm = [eval_rwg(rwg, m_test, r, tm) for r in quad_pts_tm_hi]
-    fn = [eval_rwg(rwg, n_src, r, tn) for r in quad_pts_tn_hi]
-    return _close_cell(a, b, triangle_normal(mesh, tm), triangle_normal(mesh, tn),
-                       quad_pts_tm_hi, quad_pts_tn_hi, fm, fn,
-                       div_m, div_n, Am, An, wq_hi, k, inv(k^2))
+    r0, s0 = quad_pts_tm_hi[1], quad_pts_tn_hi[1]
+    moments = _close_moments(a, b, triangle_normal(mesh, tm), triangle_normal(mesh, tn),
+                             quad_pts_tm_hi, quad_pts_tn_hi, r0, s0, Am, An, wq_hi, k)
+    return _moment_entry(moments, eval_rwg(rwg, m_test, r0, tm),
+                         eval_rwg(rwg, n_src, s0, tn), div_m, div_n, inv(k^2))
 end
 
 # An enclosing sphere per panel gives a conservative, rotation-invariant
@@ -758,13 +758,4 @@ end
         end
         return panel * jac
     end
-end
-
-# ∫∫ [conj(f_m)⋅f_n - conj(∇⋅f_m) (∇⋅f_n)/k²] G for one pair of basis functions on
-# two close triangles, from the values `fm` and `fn` at the points `test` and `src`.
-function _close_cell(a, b, normal_a, normal_b, test, src, fm, fn, div_m, div_n,
-                     area_m, area_n, w, k, inv_k2, shift::Vec3=zero(Vec3))
-    moments = _close_moments(a, b, normal_a, normal_b, test, src, test[1] - shift,
-                             src[1], area_m, area_n, w, k, shift)
-    return _moment_entry(moments, fm[1], fn[1], div_m, div_n, inv_k2)
 end

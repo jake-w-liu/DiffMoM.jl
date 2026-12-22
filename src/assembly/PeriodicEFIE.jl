@@ -718,30 +718,15 @@ function _correct_close_images!(
     symmetric = _periodic_correction_is_symmetric(rwg, lattice)
     factor = -1im * c.omega_mu0 * weight
     for (shift, phase, tm, tn) in pairs
-        points = [r - shift for r in c.quad_pts[tm]]
-        area = (2 * c.areas[tm]) * (2 * c.areas[tn])
-        for a in _periodic_incidence_range(incidence, tm)
-            m, itm = incidence.entries[a]
-            fm, fm_hi = _rwg_vals(c, m, itm), _rwg_vals_hi(c, m, itm)
-            div_m = c.div_vals[itm, m]
-            for b in _periodic_incidence_range(incidence, tn)
-                n, itn = incidence.entries[b]
-                symmetric && m > n && continue
-                fn, fn_hi = _rwg_vals(c, n, itn), _rwg_vals_hi(c, n, itn)
-                div_n = c.div_vals[itn, n]
-                accurate = _close_cell(
-                    c, tm, tn, fm_hi, fn_hi, div_m, div_n, shift)
-                charge = conj(div_m) * div_n * c.inv_k2
-                product = zero(ComplexF64)
-                @inbounds for j in 1:c.Nq, i in 1:c.Nq
-                    G = _greens_unchecked(points[i], c.quad_pts[tn][j], c.k)
-                    product += (dot(fm[i], fn[j]) - charge) * G *
-                               (c.wq[i] * c.wq[j] * area)
-                end
-                change = factor * phase * (accurate - product)
-                Z[m, n] += change
-                symmetric && m != n && (Z[n, m] += change)
-            end
+        moments = _close_pair_moments(c, tm, tn, shift) - _far_pair_moments(c, tm, tn, shift)
+        for a in _periodic_incidence_range(incidence, tm),
+            b in _periodic_incidence_range(incidence, tn)
+
+            (m, itm), (n, itn) = incidence.entries[a], incidence.entries[b]
+            symmetric && m > n && continue
+            change = factor * phase * _efie_pair_entry(c, moments, m, itm, n, itn)
+            Z[m, n] += change
+            symmetric && m != n && (Z[n, m] += change)
         end
     end
     return Z

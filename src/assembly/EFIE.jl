@@ -242,13 +242,12 @@ function _efie_cache_fixed_payload_bytes(
         sizeof(Vector{Vec3}) + _EFIE_EMPTY_VECTOR_BYTES +
         Nq_hi * sizeof(Vec3))
     basis_payload = BigInt(N) * (
-        2 * sizeof(Int) + 2 * sizeof(Tcoef) +
-        sizeof(NTuple{2,Vector{TVec}}) +
-        2 * _EFIE_EMPTY_VECTOR_BYTES + 2 * Nq * sizeof(TVec) +
-        sizeof(NTuple{2,Vector{TVec}}) +
-        2 * _EFIE_EMPTY_VECTOR_BYTES + 2 * Nq_hi * sizeof(TVec))
+        2 * sizeof(Int) + 2 * sizeof(Tcoef) + 2 * sizeof(TVec))
     quadrature_payload = BigInt(Nq + Nq_hi) * sizeof(Float64)
-    total = triangle_payload + basis_payload + quadrature_payload
+    # A matrix-free operator adds the arrays of `_PairProductWorkspace`.
+    product_payload = BigInt(Nt) * 2 * sizeof(Int) + BigInt(N) * (
+        sizeof(Int) + 2 * sizeof(NTuple{2,Int}) + sizeof(ComplexF64) + sizeof(Bool))
+    total = triangle_payload + basis_payload + quadrature_payload + product_payload
     total <= typemax(Int) ||
         throw(ArgumentError("EFIE cache fixed-payload estimate overflows Int"))
     return Int(total)
@@ -270,11 +269,10 @@ struct EFIEApplyCache{TK, Tω, TD, TV}
     bounds::Vector{Tuple{Vec3,Float64}}
     tri_ids::Matrix{Int}                 # (2, N)
     div_vals::Matrix{TD}                 # (2, N)
-    rwg_vals::Vector{NTuple{2,Vector{TV}}}
+    rwg_vals::Matrix{TV}                 # (2, N), at the first quadrature points
     adjacent::TriangleAdjacency          # triangles that share an edge
     wq_hi::Vector{Float64}              # high-order quadrature weights
     quad_pts_hi::Vector{Vector{Vec3}}    # high-order quadrature points per triangle
-    rwg_vals_hi::Vector{NTuple{2,Vector{TV}}}  # RWG values at high-order quad pts
 end
 
 # Two finite ComplexF64 factors expand to four exact Float64 products. Their
@@ -375,8 +373,7 @@ function _build_efie_cache(
 
     tri_ids = zeros(Int, 2, N)
     div_vals = zeros(Tcoef, 2, N)
-    rwg_vals = Vector{NTuple{2,Vector{TVec}}}(undef, N)
-    rwg_vals_hi = Vector{NTuple{2,Vector{TVec}}}(undef, N)
+    rwg_vals = Matrix{TVec}(undef, 2, N)
 
     for n in 1:N
         tp = rwg.tplus[n]
@@ -385,19 +382,13 @@ function _build_efie_cache(
         tri_ids[2, n] = tm
         div_vals[1, n] = div_rwg(rwg, n, tp)
         div_vals[2, n] = div_rwg(rwg, n, tm)
-
-        vals_p = [eval_rwg(rwg, n, quad_pts[tp][q], tp) for q in 1:Nq]
-        vals_m = [eval_rwg(rwg, n, quad_pts[tm][q], tm) for q in 1:Nq]
-        rwg_vals[n] = (vals_p, vals_m)
-
-        vals_p_hi = [eval_rwg(rwg, n, quad_pts_hi[tp][q], tp) for q in 1:Nq_hi]
-        vals_m_hi = [eval_rwg(rwg, n, quad_pts_hi[tm][q], tm) for q in 1:Nq_hi]
-        rwg_vals_hi[n] = (vals_p_hi, vals_m_hi)
+        rwg_vals[1, n] = eval_rwg(rwg, n, quad_pts[tp][1], tp)
+        rwg_vals[2, n] = eval_rwg(rwg, n, quad_pts[tm][1], tm)
     end
 
     return EFIEApplyCache(mesh, rwg, kw, inv_k2, omega_mu0, wq, Nq, quad_pts, areas, bounds,
                           tri_ids, div_vals, rwg_vals,
-                          adjacent, wq_hi, quad_pts_hi, rwg_vals_hi)
+                          adjacent, wq_hi, quad_pts_hi)
 end
 
 function _efie_cache_with_prefactors(
@@ -422,7 +413,6 @@ function _efie_cache_with_prefactors(
         cache.adjacent,
         cache.wq_hi,
         cache.quad_pts_hi,
-        cache.rwg_vals_hi,
     )
 end
 
@@ -451,25 +441,31 @@ end
     return tm == tn ? (moments + _exchange_triangles(moments)) / 2 : moments
 end
 
-function _ordered_pair_moments(c::EFIEApplyCache, tm::Int, tn::Int)
-    r0, s0 = c.quad_pts[tm][1], c.quad_pts[tn][1]
-    if _near_panels(c, tm, tn)
-        a = ntuple(i -> _mesh_vertex(c.mesh, c.mesh.tri[i, tm]), 3)
-        b = ntuple(i -> _mesh_vertex(c.mesh, c.mesh.tri[i, tn]), 3)
-        return _close_moments(
-            a, b, triangle_normal(c.mesh, tm), triangle_normal(c.mesh, tn),
-            c.quad_pts_hi[tm], c.quad_pts_hi[tn], r0, s0,
-            c.areas[tm], c.areas[tn], c.wq_hi, c.k)
-    end
-    return _product_moments(_greens_unchecked, c.quad_pts[tm], c.quad_pts[tn], c.wq,
-                            r0, s0, c.k) * (4 * c.areas[tm] * c.areas[tn])
+_ordered_pair_moments(c::EFIEApplyCache, tm::Int, tn::Int) =
+    _near_panels(c, tm, tn) ? _close_pair_moments(c, tm, tn) : _far_pair_moments(c, tm, tn)
+
+# The rules for close pairs and for all others. `shift` moves the source triangle `tn`,
+# for its image in a periodic cell.
+function _close_pair_moments(c::EFIEApplyCache, tm::Int, tn::Int, shift::Vec3=zero(Vec3))
+    a = ntuple(i -> _mesh_vertex(c.mesh, c.mesh.tri[i, tm]) - shift, 3)
+    b = ntuple(i -> _mesh_vertex(c.mesh, c.mesh.tri[i, tn]), 3)
+    return _close_moments(
+        a, b, triangle_normal(c.mesh, tm), triangle_normal(c.mesh, tn),
+        c.quad_pts_hi[tm], c.quad_pts_hi[tn],
+        c.quad_pts[tm][1] - shift, c.quad_pts[tn][1],
+        c.areas[tm], c.areas[tn], c.wq_hi, c.k, shift)
 end
+
+_far_pair_moments(c::EFIEApplyCache, tm::Int, tn::Int, shift::Vec3=zero(Vec3)) =
+    _product_moments(_greens_unchecked, c.quad_pts[tm], c.quad_pts[tn], c.wq,
+                     c.quad_pts[tm][1] - shift, c.quad_pts[tn][1], c.k, shift) *
+    (4 * c.areas[tm] * c.areas[tn])
 
 # Part of entry (m, n) from the triangles `itm` of m and `itn` of n.
 @inline function _efie_pair_entry(cache::EFIEApplyCache, moments::SVector{8},
                                   m::Int, itm::Int, n::Int, itn::Int)
     return @inbounds _moment_entry(
-        moments, _rwg_vals(cache, m, itm)[1], _rwg_vals(cache, n, itn)[1],
+        moments, cache.rwg_vals[itm, m], cache.rwg_vals[itn, n],
         cache.div_vals[itm, m], cache.div_vals[itn, n], cache.inv_k2)
 end
 
@@ -491,31 +487,6 @@ end
         _efie_pair_entry(cache, _efie_pair_moments(cache, tm, tn), m, itm, n, itn)
     end
     return _finalize_efie_entry(cache, value, m, n)
-end
-
-@inline function _rwg_vals(cache::EFIEApplyCache, n::Int, it::Int)
-    if it == 1
-        return cache.rwg_vals[n][1]
-    end
-    return cache.rwg_vals[n][2]
-end
-
-@inline function _rwg_vals_hi(cache::EFIEApplyCache, n::Int, it::Int)
-    if it == 1
-        return cache.rwg_vals_hi[n][1]
-    end
-    return cache.rwg_vals_hi[n][2]
-end
-
-# `shift` moves the source triangle, for its image in a periodic cell.
-function _close_cell(c::EFIEApplyCache, tm::Int, tn::Int, fm_hi, fn_hi,
-                     div_m, div_n, shift::Vec3=zero(Vec3))
-    a = ntuple(i -> _mesh_vertex(c.mesh, c.mesh.tri[i, tm]) - shift, 3)
-    b = ntuple(i -> _mesh_vertex(c.mesh, c.mesh.tri[i, tn]), 3)
-    return _close_cell(a, b, triangle_normal(c.mesh, tm), triangle_normal(c.mesh, tn),
-                       c.quad_pts_hi[tm], c.quad_pts_hi[tn], fm_hi, fn_hi,
-                       div_m, div_n, c.areas[tm], c.areas[tn],
-                       c.wq_hi, c.k, c.inv_k2, shift)
 end
 
 """

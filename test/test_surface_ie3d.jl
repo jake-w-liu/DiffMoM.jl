@@ -541,7 +541,7 @@ end
         efie_cache.Nq,
         length(efie_cache.wq_hi),
         eltype(efie_cache.div_vals),
-        eltype(fieldtype(eltype(efie_cache.rwg_vals), 1)))
+        eltype(efie_cache.rwg_vals))
     efie_geometry_bound = DiffMoM._efie_cache_retained_bytes(
         efie_fixed_bytes,
         ntriangles(mesh),

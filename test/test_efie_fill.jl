@@ -129,7 +129,7 @@ end
           D._efie_cache_retained_bytes(
               D._efie_cache_fixed_payload_bytes(
                   N, ntriangles(mesh), c.Nq, length(c.wq_hi),
-                  eltype(c.div_vals), eltype(c.rwg_vals[1][1])),
+                  eltype(c.div_vals), eltype(c.rwg_vals)),
               ntriangles(mesh), D._adjacent_pair_count(c.adjacent))
 end
 
