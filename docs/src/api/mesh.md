@@ -67,17 +67,27 @@ Creates a triangulated rectangular plate in the xy-plane with graded mesh densit
 
 **Grading factor guide:**
 
-| `grading_factor` | Edge-to-center density ratio | Use case |
-|-------------------|------------------------------|----------|
-| `1.0` | ~1.5:1 (nearly uniform) | Mild refinement near edges |
-| `3.0` (default) | ~5:1 | Standard edge clustering |
-| `5.0` | ~10:1 | Strong edge clustering |
+The table gives the edge-to-center density ratio, the largest cell width divided
+by the smallest. It grows with the number of cells and approaches
+`cosh(grading_factor)^2`.
 
-Values above 6 may create highly skewed center elements.
+| `grading_factor` | 12 cells | 40 cells | Many cells |
+|-------------------|----------|----------|------------|
+| `0.7` | 1.5:1 | 1.5:1 | 1.6:1 |
+| `1.0` | 2.1:1 | 2.3:1 | 2.4:1 |
+| `1.4` | 3.7:1 | 4.3:1 | 4.6:1 |
+| `1.8` | 7.0:1 | 8.8:1 | 9.7:1 |
+| `3.0` (default) | 55:1 | 86:1 | 101:1 |
+| `5.0` | 1750:1 | 4158:1 | 5507:1 |
+
+The triangles at the middle of an edge are longer than wide by the same ratio,
+and the center is coarser than on a uniform plate. The default is therefore a
+strong grading; up to a factor of 2 the ratio stays below 15:1. Check the longest
+edge with `mesh_resolution_report`.
 
 **Example:**
 ```julia
-mesh = make_rect_plate_graded(0.1, 0.1, 12, 12; grading_factor=3.0)
+mesh = make_rect_plate_graded(0.1, 0.1, 12, 12; grading_factor=1.4)
 rwg = build_rwg(mesh)
 ```
 

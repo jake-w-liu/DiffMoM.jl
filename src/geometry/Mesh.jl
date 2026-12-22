@@ -689,8 +689,8 @@ end
 Map `N+1` uniform grid indices to graded physical coordinates on `[-L/2, L/2]`.
 Uses tanh-based grading that clusters points near the edges.
 
-`grading_factor > 0`: larger values → more clustering near edges.
-When `grading_factor → 0`, the mapping degenerates; use `grading_factor ≥ 0.1`.
+`grading_factor > 0`: larger values → more clustering near edges. The spacing
+becomes uniform when `grading_factor → 0`.
 """
 function _grade_1d(N::Int, L::Real, grading_factor::Real)
     coords = Vector{Float64}(undef, N + 1)
@@ -718,13 +718,14 @@ Generate a triangulated rectangular plate in the xy-plane with graded mesh
 density near the edges.  Same topology as `make_rect_plate` but vertex
 positions are redistributed using a tanh grading function.
 
-`grading_factor` controls edge clustering:
-- `1.0`: nearly uniform
-- `3.0` (default): ~5:1 edge-to-center density ratio
-- `5.0`: ~10:1 ratio
+`grading_factor` controls edge clustering. The edge-to-center density ratio
+approaches `cosh(grading_factor)^2` with many cells. With 12 cells it is
+- `0.7`: 1.5:1
+- `1.4`: 3.7:1
+- `1.8`: 7:1
+- `3.0` (default): 55:1
 
-Practical range: 1.0–5.0.  Values above 6 may create highly skewed
-center elements.
+The triangles at the middle of an edge are longer than wide by the same ratio.
 
 Output resource limits are checked before coordinate-vector or mesh-matrix
 allocation.
