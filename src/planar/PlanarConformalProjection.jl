@@ -135,17 +135,13 @@ function _planar_projection_charge_mul!(out,D,X,error)
     out
 end
 
+# Integrals of 1, x and y times exp(i*(kx*x+ky*y)) over a triangle, where the
+# factors x and y count from its first vertex.
 function _planar_pulse_and_first_moments(v,kx,ky)
-    factor,weights=_planar_triangle_fourier_weights(v,kx,ky)
-    constant=0.0im;x=0.0im;y=0.0im
-    for j in 1:3
-        moment=factor*weights[j]
-        constant+=moment;x+=(v[1,j]-v[1,1])*moment;y+=(v[2,j]-v[2,1])*moment
-    end
-    xv=ntuple(j->v[1,j]-v[1,1],Val(3));yv=ntuple(j->v[2,j]-v[2,1],Val(3))
-    series_pair=_planar_triangle_series_pair(v,xv,yv,kx,ky)
-    series_pair===nothing || ((x,y)=series_pair)
-    constant,x,y
+    center,offsets=_planar_triangle_offsets(v)
+    twicearea=abs(_planar_orient2d(v[1,1],v[2,1],v[1,2],v[2,2],v[1,3],v[2,3]))
+    constant,x,y=_planar_triangle_centroid_moments(center,offsets,twicearea,kx,ky)
+    constant,x-offsets[1][1]*constant,y-offsets[1][2]*constant
 end
 
 struct _PlanarConformalProjection{PF,PB} <: AbstractMatrix{ComplexF64}
