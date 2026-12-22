@@ -120,8 +120,9 @@ end
 """Read GDSII boundaries, boxes, paths, SREF/AREF hierarchy and annotations.
 `topcell` is required for libraries with multiple unreferenced roots. Reflection,
 rotation and magnification are propagated through hierarchy. Absolute transform
-flags reject explicitly. Paths of width zero have no area and are kept as
-annotations of the kind `:path`. Curved caps use an SI sagitta tolerance;
+flags reject explicitly. The points of several XY records in one element are
+joined. Paths of width zero have no area and are kept as annotations of the
+kind `:path`. Curved caps use an SI sagitta tolerance;
 the default is half the declared database lattice spacing. `max_bytes`
 defaults to OS-reported available memory and limits the input file and each
 generated curve's raw coordinate payload. It does not reserve memory or bound
@@ -177,7 +178,9 @@ function read_gdsii(path::AbstractString;topcell=nothing,curve_tolerance=nothing
         elseif kind==16
             current===nothing && throw(ArgumentError("GDSII XY outside element"))
             dtype==3 && length(b)%8==0 || throw(ArgumentError("invalid GDSII XY"))
-            current[:xy]=reshape([Float64(_layout_i32(b,j)) for j in 1:4:length(b)],2,:)
+            # Layout editors split elements of more than 8190 points into several records.
+            xy=reshape([Float64(_layout_i32(b,j)) for j in 1:4:length(b)],2,:)
+            current[:xy]=haskey(current,:xy) ? hcat(current[:xy],xy) : xy
         elseif kind in (18,25)
             current===nothing && throw(ArgumentError("GDSII string outside element"))
             current[kind==18 ? :name : :text]=_gds_string(b)

@@ -197,6 +197,15 @@ end
     @test Set(wide(square[:,[1,2,3,4,1]]))==Set(wide(square))
 end
 
+@testset "GDSII boundary in several XY records" begin
+    # A circle of 10000 points, more than one record can hold.
+    points=round.(Int,1e6 .*reduce(hcat,[[cospi(k/5000),sinpi(k/5000)] for k in 0:10000]))
+    fields=[(16,3,layout_test_xy(points[:,range])) for range in (1:6000,6001:10000)]
+    circle=layout_test_element(8,points[:,10001:10001];fields)
+    polygon=only(layout_test_read(read_gdsii,layout_test_library(layout_test_cell("TOP",circle))).polygons)
+    @test polygon.vertices≈1e-9points
+end
+
 @testset "GDSII/DXF physical layout import" begin
     mktempdir() do dir
         file=layout_test_gds(joinpath(dir,"line.gds"))
