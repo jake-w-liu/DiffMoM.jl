@@ -104,6 +104,22 @@ function exercise(root,output)
                 @test P==saved
             end
         end
+        # The energy of one conjugate pair -a+ib with the residue A+iB has the
+        # sign of (aA-bB)|p|^2+w^2(aA+bB): both sums must be semidefinite.
+        budget=DiffMoM._default_max_dense_payload_bytes()
+        pair(p,R)=DiffMoM._vf_pole_pair_psd(p,R;max_bytes=budget)
+        for (a,b) in ((1.,2.),(3.,-.5),(tiny,1.),(.1,.3)),A in ([2. 0.;0. 2.],[2. -2.;-2. 2.],[1. .5;.5 3.],[1. 2.;2. 1.]),
+                B in ([1. 0.;0. 1.],[1. -1.;-1. 1.],[1. -1.;-1. nextfloat(1.)],[-.1 .3;.3 .2],[0. tiny;tiny 0.],zeros(2,2)),size in (1,2)
+            R=complex.(A,B)[1:size,1:size];p=complex(-a,b)
+            exactA=X(a)*X.(A[1:size,1:size]);exactB=X(b)*X.(B[1:size,1:size])
+            expected=psd_reference(exactA+exactB) && psd_reference(exactA-exactB)
+            @test pair(p,R)==expected==pair(conj(p),conj.(R))
+        end
+        @test !pair(-1. + 1im,ComplexF64[2. 1im;0. 2.])
+        _,payload=DiffMoM._vf_psd_integer_payload(1,2*2+1,2)
+        value=fill(2. + 1im,1,1)
+        @test DiffMoM._vf_pole_pair_psd(-1. + 2im,value;max_bytes=payload)
+        @test_throws ArgumentError DiffMoM._vf_pole_pair_psd(-1. + 2im,value;max_bytes=payload-1)
         # Caller MPFR state is irrelevant to directed Frobenius bounds
         # and exact-integer storage checks, including concurrent callers.
         for bits in (precision(Float64),2precision(Float64)),mode in (RoundNearest,RoundDown,RoundUp)

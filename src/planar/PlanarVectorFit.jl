@@ -10,8 +10,9 @@ export planar_rational_certificate
 Complex poles/residues occur in conjugate pairs. `sampled_passive` and
 `passivity_margin` describe the checked frequency grid. `globally_passive`
 records the positive-real certificate and `passivity_method` identifies
-it. `rms_error` and `relative_rms_error` include conductance loading and
-the recorded `capacitance_adjustment` used in passivity repair."""
+it. `rms_error` and `relative_rms_error` include every change made by the
+passivity repair: residues, added conductance `passivity_shift` and
+`capacitance_adjustment`."""
 struct PlanarRationalModel
     poles::Vector{ComplexF64}
     residues::Vector{Matrix{ComplexF64}}
@@ -555,6 +556,9 @@ function _vf_psd_integer_workspace(A;hermitian::Bool=false,diagonal_shift::Float
     terms=hermitian ? 2 : 1
     !iszero(diagonal_shift) && (terms+=hermitian ? 2 : 1)
     terms>1 && (entrybits+=ndigits(terms-1;base=2))
+    return denbits,_vf_psd_integer_payload(n,entrybits,0)...
+end
+function _vf_psd_integer_payload(n,entrybits,scalars)
     minorbits=BigInt(n)*(entrybits+ndigits(n;base=2))
     minorlimbs=cld(minorbits,_vf_gmp_limb_bits)
     limbs=2minorlimbs+1 # two minor products and one subtraction carry
@@ -563,9 +567,9 @@ function _vf_psd_integer_workspace(A;hermitian::Bool=false,diagonal_shift::Float
     roles=(:prior_pivot,:left_product,:right_product,:numerator,:remainder)
     bytes=_checked_payload_sum("exact positive-semidefinite workspace",
         _checked_array_payload_bytes(Ptr{Cvoid},n,n),
-        _checked_array_payload_bytes(UInt8,entries+length(roles),
+        _checked_array_payload_bytes(UInt8,entries+length(roles)+scalars,
             sizeof(BigInt)+Int(limbs)*_vf_gmp_limb_bytes))
-    return denbits,bits,bytes
+    return bits,bytes
 end
 @inline function _vf_set_dyadic!(value,x,denbits)
     mantissa,power=frexp(x)
@@ -617,6 +621,36 @@ function _vf_psd(A,tol;hermitian::Bool=false,diagonal_shift::Float64=0.0,max_byt
         integers[i,j]=integers[j,i]=value
     end
     return _vf_psd_integer!(integers,previous,left,right,numerator,remainder)
+end
+
+# For the symmetric residue R=A+iB of the pole p=-a+ib the conjugate pair
+# has the Hermitian energy 2[(aA-bB)|p|^2+w^2(aA+bB)]/|(iw-p)(iw-conj(p))|^2.
+# It is nonnegative at every w iff aA+bB and aA-bB are both semidefinite.
+# Their entries are sums of two products, exact in the integer lattice.
+function _vf_pole_pair_psd(p,R;max_bytes,retained_bytes::Integer=0)
+    all(x->iszero(imag(x)),R) && return _vf_psd(R,0.;max_bytes,retained_bytes)
+    R==transpose(R) || return false
+    values=Iterators.flatten((R,(p,)))
+    denbits=maximum(x->max(_spice_dyadic_denbits(real(x)),_spice_dyadic_denbits(imag(x))),values)
+    inputbits=maximum(x->max(iszero(real(x)) ? 0 : exponent(real(x))+1+denbits,
+        iszero(imag(x)) ? 0 : exponent(imag(x))+1+denbits),values)
+    n=size(R,1)
+    bits,bytes=_vf_psd_integer_payload(n,2BigInt(inputbits)+1,2)
+    _enforce_payload_limit(_checked_payload_sum("exact positive-semidefinite workspace",bytes,retained_bytes),
+        max_bytes,"exact positive-semidefinite workspace","max_bytes")
+    previous,left,right,numerator,remainder,decay,frequency=ntuple(_->BigInt(;nbits=bits),7)
+    _vf_set_dyadic!(decay,-real(p),denbits);_vf_set_dyadic!(frequency,imag(p),denbits)
+    integers=Matrix{BigInt}(undef,n,n)
+    for combine! in (_vf_mpz_add!,_vf_mpz_sub!)
+        for i in 1:n,j in i:n
+            value=BigInt(;nbits=bits)
+            _vf_set_dyadic!(numerator,real(R[i,j]),denbits);_vf_mpz_mul!(left,decay,numerator)
+            _vf_set_dyadic!(numerator,imag(R[i,j]),denbits);_vf_mpz_mul!(right,frequency,numerator)
+            integers[i,j]=integers[j,i]=combine!(value,left,right)
+        end
+        _vf_psd_integer!(integers,previous,left,right,numerator,remainder) || return false
+    end
+    return true
 end
 
 # Frobenius norm bounds spectral norm. Every square and sum is exact in
@@ -861,8 +895,10 @@ function _vf_storage_witness(model,ci,H,balancing,admittance_scale,frequency_sca
 end
 
 """Numerical positive-real certificate over all frequencies. A symmetric
-positive-semidefinite affine term is required. Sufficient positive-residue
-and uniform norm bounds also cover semidefinite feedthrough. Otherwise a
+positive-semidefinite affine term is required. Pole terms that are positive
+real one by one (`:positive_residues`: a real pole with a semidefinite
+residue, or a conjugate pair ``p=-a+jb`` with ``R=A+jB`` and semidefinite
+``aA\\pm bB``) and uniform norm bounds also cover semidefinite feedthrough. Otherwise a
 balanced real Hamiltonian locates every potential imaginary-axis zero of
 the Hermitian admittance, and an exact positive-real storage inequality must also verify the
 original stored model before the proper response is certified. `certified=false` is not proof
@@ -900,10 +936,11 @@ function planar_rational_certificate(model::PlanarRationalModel;
     # Feedthrough Hermitian PSD is necessary at infinite frequency.
     reciprocal=model.d==transpose(model.d)
     _vf_psd(model.d,tol;hermitian=!reciprocal,max_bytes,retained_bytes=_checked_array_payload_bytes(Int,length(ci))) || return no
-    # A stable pole with real PSD residue has nonnegative Hermitian energy.
+    # A stable real pole with PSD residue has nonnegative Hermitian energy,
+    # and so has a conjugate pair with a residue in the matching cone.
     # Exact conjugate partners keep the complete model a real transfer.
-    if (reciprocal || !isempty(model.poles)) && all(k ->
-            _vf_psd(model.residues[k],tol;max_bytes,retained_bytes=_checked_array_payload_bytes(Int,length(ci))),eachindex(model.poles))
+    if (reciprocal || !isempty(model.poles)) && all(k -> ci[k]==2 || _vf_pole_pair_psd(model.poles[k],
+            model.residues[k];max_bytes,retained_bytes=_checked_array_payload_bytes(Int,length(ci))),eachindex(model.poles))
         return (certified=true,method=:positive_residues,crossings_hz=Float64[])
     end
     # Constant real feedthrough can be nonreciprocal: only its Hermitian
@@ -980,17 +1017,96 @@ function planar_rational_certificate(model::PlanarRationalModel;
     all(isfinite,values) || return no
     crossings = sort!(unique([_vf_certificate_product_ratio(abs(imag(value)),frequency_scale,2pi) for value in values
         if abs(real(value)) <= tol*abs(imag(value))]))
-    verified=isempty(crossings) && _vf_storage_witness(model,ci,H,balancing,admittance_scale,frequency_scale;max_bytes,retained_bytes=dense_payload)
+    verified=isempty(crossings) && try
+        _vf_storage_witness(model,ci,H,balancing,admittance_scale,frequency_scale;max_bytes,retained_bytes=dense_payload)
+    catch error
+        # No storage matrix within the resolution of the dense solvers, as
+        # for resonances with almost no loss: the proof is inconclusive.
+        error isa LinearAlgebra.LAPACKException || rethrow()
+        false
+    end
     return (certified=verified,method=:hamiltonian,crossings_hz=crossings)
+end
+
+# Residues of a nearby model whose pole terms are positive real one by one:
+# A keeps its nonnegative eigenvalues and B is limited to |bB|<=aA. Both stay
+# off the boundary, so that rounding here cannot decide the exact test.
+function _vf_passive_residues(poles,residues)
+    passive=[zeros(ComplexF64,size(R)) for R in residues]
+    ci=_vf_pair_indices(poles)
+    for k in eachindex(poles)
+        ci[k]==2 && continue
+        R=(residues[k]+transpose(residues[k]))/2
+        values,vectors=eigen(LinearAlgebra.Symmetric(real.(R)))
+        largest=last(values)
+        largest>0 || continue
+        roots=sqrt.(max.(values,0.0).+1e-10largest)
+        factor=vectors*Diagonal(roots)
+        A=factor*transpose(factor);B=zero(A)
+        if ci[k]==1
+            weight=Diagonal(inv.(roots))*transpose(vectors)
+            values,vectors=eigen(LinearAlgebra.Symmetric(weight*imag.(R)*transpose(weight)))
+            limit=0.999abs(real(poles[k])/imag(poles[k]))
+            factor*=vectors
+            B=factor*Diagonal(clamp.(values,-limit,limit))*transpose(factor)
+        end
+        passive[k].=complex.((A+transpose(A))/2,(B+transpose(B))/2)
+        ci[k]==1 && (passive[k+1].=conj.(passive[k]))
+    end
+    return passive
+end
+
+# Passive model for a fit without a certificate: the closer one to the data
+# of two. The first has positive real pole terms and a semidefinite
+# conductance. The second keeps the residues and gets more conductance until
+# the certificate holds.
+function _vf_passive_model(model,Ys,margin,tol;max_bytes)
+    n=size(model.d,1);fs=model.frequencies
+    workspace=_checked_payload_sum("vector fit repair",_vf_sample_workspace(n),
+        _checked_array_payload_bytes(ComplexF64,length(model.poles),n,n),
+        _checked_array_payload_bytes(Float64,3,n,n))
+    _enforce_payload_limit(workspace,max_bytes,"vector fit repair","max_bytes")
+    limit=max_bytes-workspace
+    variant(residues,d)=PlanarRationalModel(model.poles,residues,d,model.e,fs,NaN,NaN,
+        false,false,:none,NaN,0.0,model.capacitance_adjustment)
+    deviation(candidate)=first(_vf_fit_errors(candidate,fs,Ys;max_bytes=limit))
+    d=(model.d+transpose(model.d))/2
+    values=eigvals(LinearAlgebra.Symmetric(d))
+    shift=max(0.0,32eps(Float64)*maximum(abs,values)-first(values))
+    best=variant(_vf_passive_residues(model.poles,model.residues),d+shift*I)
+    certificate=planar_rational_certificate(best;max_bytes=limit)
+    smallest=certificate.certified ? deviation(best) : Inf
+    fitted=deviation(model)
+    extra=max(-margin,0.0)+max(tol,1e-12maximum(Y->maximum(abs,Y),Ys))
+    # The added conductance alone has the rms value extra/sqrt(n).
+    while isfinite(extra) && extra/sqrt(n)-fitted<smallest
+        trial=variant(model.residues,model.d+extra*I)
+        proof=planar_rational_certificate(trial;max_bytes=limit)
+        if proof.certified
+            deviation(trial)<smallest && ((best,certificate,shift)=(trial,proof,extra))
+            break
+        end
+        # The energy is negative between crossings; what lacks there is needed.
+        crossings=proof.crossings_hz
+        middle=[(crossings[k]+crossings[k+1])/2 for k in 1:length(crossings)-1]
+        lack=isempty(middle) ? 0.0 : -_vf_sampled_passivity(trial,middle;tol,max_bytes=limit).margin
+        extra=max(2extra,extra+lack)
+    end
+    return best,certificate,shift
 end
 
 """Fit a real stable shared-pole N-port model from finite Y matrices
 (`format=:y`, default) or S matrices (`format=:s`, reference `z0`). The
-affine term models capacitance. `enforce_passivity=true` projects the
-affine term to PSD, adds conductance when needed to obtain a global
-positive-real certificate, records both adjustments, and recomputes fit
-error. The global norm-bound fallback can reduce fit accuracy; the model
-reports that cost. Native MNA S blocks are preferable for ideal
+affine term models capacitance. Poles that lossless data put on the
+imaginary axis get the smallest decay that Float64 resolves in the band.
+
+`enforce_passivity=true` projects the affine term to PSD. If the fit then
+has no global positive-real certificate, the closer one to the data of two
+passive models is returned: the fitted residues with added conductance, or
+residues whose pole terms are positive real one by one. The model records
+the conductance and capacitance changes and the resulting fit error. A
+warning tells when it is far above the error of the fit alone; another
+`order` can then help. Native MNA S blocks are preferable for ideal
 shorts/thrus whose Y conversion is singular. `max_bytes` bounds fit
 workspace before converting input data or allocating fit matrices."""
 function planar_fit_rational(series::AbstractVector{<:AbstractMatrix},
@@ -1050,6 +1166,7 @@ function planar_fit_rational(series::AbstractVector{<:AbstractMatrix},
     for _ in 1:iterations
         poles = _vf_shared_relocate(s,Ys,poles)
     end
+    poles = ComplexF64[iszero(real(p)) ? complex(-eps(Float64),imag(p)) : p for p in poles]
     all(p->isfinite(p) && real(p)<0,poles) || throw(ArgumentError(
         "vector fit does not determine finite strictly decaying poles"))
     basis = _vf_basis(s,poles)
@@ -1095,36 +1212,29 @@ function planar_fit_rational(series::AbstractVector{<:AbstractMatrix},
         (_subdivision_retained_payload(array,seen) for array in (fs,Ys,poles,residues,d,e))...)
     grid = collect(range(0.0,last(fs);length=n_passivity))
     check = _vf_sampled_passivity(provisional,grid;tol=passivity_tol,max_bytes=max_bytes-retained)
+    margin,shift = check.margin,0.0
+    check=nothing
     retained=_checked_payload_sum("retained vector fit sampling",retained,
-        _subdivision_retained_payload(grid,seen),_subdivision_retained_payload(check.frequencies,seen))
-    shift = enforce_passivity && check.margin < -passivity_tol ?
-        -check.margin+passivity_tol : 0.0
-    for p in 1:n
-        d[p,p] += shift
-    end
+        _subdivision_retained_payload(grid,seen))
     certificate = planar_rational_certificate(provisional;max_bytes=max_bytes-retained)
-    if enforce_passivity && !certificate.certified
-        # A global norm bound is conservative but exact: each Hermitian
-        # residue contribution is bounded below by -||R||/|Re(p)|.
-        retained=_checked_payload_sum("retained vector fit certificate",retained,
-            _subdivision_retained_payload(certificate.crossings_hz,seen))
-        bound = _vf_frobenius_bound(provisional;max_bytes,retained_bytes=retained)
-        _enforce_payload_limit(_checked_payload_sum("vector fit repair",retained,_vf_sample_workspace(n)),
-            max_bytes,"vector fit repair","max_bytes")
-        smallest_d = minimum(eigvals(LinearAlgebra.Symmetric((d+transpose(d))/2)))
-        extra = max(bound-smallest_d,0)+max(passivity_tol,1e-12*max(bound,1.0))
-        for p in 1:n
-            d[p,p] += extra
-        end
-        shift += extra
-        certificate = planar_rational_certificate(provisional;max_bytes=max_bytes-retained)
-    end
     retained=_checked_payload_sum("retained vector fit certificate",retained,
         _subdivision_retained_payload(certificate.crossings_hz,seen))
     rms,relative = _vf_fit_errors(provisional,fs,Ys;max_bytes=max_bytes-retained)
-    margin = check.margin+shift
+    if enforce_passivity && !certificate.certified
+        model,certificate,shift = _vf_passive_model(provisional,Ys,margin,passivity_tol;max_bytes=max_bytes-retained)
+        residues,d = model.residues,model.d
+        retained=_checked_payload_sum("retained passive model",retained,
+            _subdivision_retained_payload(residues,seen),_subdivision_retained_payload(d,seen))
+        margin = _vf_sampled_passivity(model,grid;tol=passivity_tol,max_bytes=max_bytes-retained).margin
+        fit_error = relative
+        rms,relative = _vf_fit_errors(model,fs,Ys;max_bytes=max_bytes-retained)
+        relative > max(1e-2,10fit_error) && @warn "The passive model deviates from the data by " *
+            "$(round(relative;sigdigits=2)) (relative rms), the fit alone by $(round(fit_error;sigdigits=2)). " *
+            "Try another order; data that are not passive cannot be fitted better."
+    end
+    # The certificate covers all frequencies; sampling can only add rounding.
     return PlanarRationalModel(poles,residues,d,e,fs,rms,
-        relative,margin>=-passivity_tol,
+        relative,certificate.certified || margin>=-passivity_tol,
         certificate.certified,certificate.method,margin,shift,capacitance_adjustment)
 end
 

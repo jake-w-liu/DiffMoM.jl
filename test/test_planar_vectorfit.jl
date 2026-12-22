@@ -74,6 +74,51 @@ include(joinpath(@__DIR__, "helpers", "workflow_spice_y.jl"))
     end
 end
 
+@testset "planar vector fit: passivity repair keeps the accuracy of the fit" begin
+    fs = collect(range(1e8,2e10;length=100));w(f) = 2im*pi*f
+    # Lowest eigenvalue of the real part, relative to the response, in an own
+    # evaluation far below and above the band and at every resonance.
+    function lowest_energy(model)
+        resonances = [abs(imag(p))/2pi for p in model.poles]
+        minimum(vcat(0.0,10 .^ range(6,12;length=400),resonances)) do f
+            Y = model.d+w(f)*model.e+sum(R/(w(f)-p) for (p,R) in zip(model.poles,model.residues))
+            minimum(eigvals(Hermitian(Y+Y')))/maximum(abs,Y)
+        end
+    end
+    line(f,length,loss) = (g=(loss+w(f)/3e8)*length;[coth(g) -csch(g);-csch(g) coth(g)]/50)
+    cases = [
+        # Exact fits of rank-one residues: inductor pi and series resonator.
+        ([[1 -1;-1 1]/(2+w(f)*1e-9)+w(f)*[1e-14 0;0 2e-14] for f in fs],2,1e-8),
+        ([[1 -1;-1 1]/(w(f)*1e-9+1/(w(f)*1e-13)) for f in fs],2,1e-8),
+        # Lossless and lossy lines, also with more poles than resonances.
+        ([line(f,2.5e-3,0.0) for f in fs],4,1e-4),([line(f,1e-2,0.0) for f in fs],8,1e-5),
+        ([line(f,1e-2,0.0) for f in fs],12,1e-3),([line(f,2e-2,2.0) for f in fs],14,1e-3)]
+    # Coupled resonators of one to four ports and any quality factor.
+    for ports in (1,2,4),Q in (30.0,1e3,1e6,Inf)
+        shapes = ([cospi(0.3p*k+0.1k) for p in 1:ports] for k in 1:2)
+        push!(cases,([sum(v*v'*w(f)*2e7/(w(f)^2+w(f)*2pi*f0/Q+(2pi*f0)^2) for (v,f0) in zip(shapes,(4.3e9,1.37e10)))+
+            w(f)*1e-13*I for f in fs],4,1e-5))
+    end
+    for (Y,order,accuracy) in cases
+        model = @test_logs min_level=Base.CoreLogging.Warn planar_fit_rational(Y,fs;order)
+        @test model.globally_passive && model.sampled_passive
+        @test planar_rational_certificate(model).certified
+        @test lowest_energy(model) > -1e-12
+        @test model.relative_rms_error < accuracy
+        error = sqrt(sum(norm(planar_rational_eval(model,f)-y)^2 for (y,f) in zip(Y,fs))/sum(norm(y)^2 for y in Y))
+        @test model.relative_rms_error ≈ error rtol=1e-6 atol=1e-13
+    end
+    # Real gain cannot be fitted by a passive model; this is reported.
+    amplifier = [ComplexF64[1e-3 0;0.1/(1+w(f)*2e-11) 2e-3] for f in fs]
+    model = @test_logs (:warn,r"passive model deviates") planar_fit_rational(amplifier,fs;order=1)
+    @test model.globally_passive && lowest_energy(model) > -1e-12
+    # A resonance without measurable loss leaves the certificate open.
+    p = complex(-1e-15,1.0)*2pi*16e9
+    lossless = PlanarRationalModel([p,conj(p)],[fill(5e8*complex(1,1e-12),1,1),fill(5e8*complex(1,-1e-12),1,1)],
+        fill(1e-14,1,1),fill(1e-14,1,1),fs,NaN,NaN,false,false,:none,NaN,0.0,0.0)
+    @test planar_rational_certificate(lossless).certified isa Bool
+end
+
 @testset "planar vector fit: global positive-real certification" begin
     function planted(poles,residues,d,e)
         return PlanarRationalModel(poles,residues,d,e,[0.1,10.0],

@@ -10,8 +10,14 @@ for native network and circuit APIs.
 `planar_rational_certificate` checks sufficient global positive-real
 conditions and, when needed, verifies a storage-energy inequality for
 the original stored coefficients. A returned false certificate can
-mean that the proof is inconclusive. Passivity repair records its
-conductance and capacitance changes and recomputes fitting error.
+mean that the proof is inconclusive.
+
+`planar_fit_rational` repairs a fit without a certificate. It compares two
+passive models and returns the one closer to the data: the fitted residues
+with added conductance, or residues whose pole terms are positive real one
+by one. The second keeps the accuracy of high-Q and lossless responses. The
+model records the conductance and capacitance changes and the resulting fit
+error, and a warning tells when the repair costs much more than the fit.
 
 The storage inequality follows the positive-real lemma in
 [Boyd et al., section 2.7.2](https://stanford.edu/~boyd/lmibook/lmibook.pdf).
