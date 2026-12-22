@@ -279,8 +279,8 @@ Vector-font T records
 load from `font_directory`; enclosing products resolve their own fonts.
 `text_context` supplies explicit dynamic variables; layer and SI placement
 coordinates populate LAYER/X/Y/X_MM/Y_MM. `default_unit_m` implements the
-enclosing product's unit fallback. Unknown symbols, barcodes and unsupported
-resize records reject explicitly. Input is snapshotted before symbol/font
+enclosing product's unit fallback. UPC39 barcodes are drawn; unknown symbols
+and resize records reject explicitly. Input is snapshotted before symbol/font
 callbacks; later changes to the source file do not alter that read.
 Composite symbol lines preserve local ordered holes; `max_stroke_boundaries`
 bounds their primitive work. Unsupported analytic leaves reject explicitly.
@@ -629,8 +629,8 @@ Plain, gzip and UNIX-compress (`.Z`) entities and tar/tar.gz/tgz/tar.Z archives
 are supported. Decompressed entities and extracted archives obey `max_bytes`;
 `max_entities` bounds archive entries. Links, special files and duplicate or
 escaping archive paths reject. Temporary decompression/extraction is scoped
-to the call. Barcodes, dimensional resize and remaining unsupported symbol
-families reject. Vendor font rendering compatibility requires separate validation."""
+to the call. Dimensional resize and unsupported symbol families reject.
+Vendor font rendering compatibility requires separate validation."""
 function read_odb(path::AbstractString;step=nothing,layers=nothing,
         max_objects::Integer=1_000_000,max_bytes::Integer=_default_max_dense_payload_bytes(),
         max_entities::Integer=100_000,max_stroke_boundaries::Integer=256,text_context=nothing,flip_layer_map=nothing)

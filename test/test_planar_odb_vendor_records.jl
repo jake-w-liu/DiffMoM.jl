@@ -19,6 +19,11 @@ function ref_moire(x,y,rw,rg,nr,lw,ll,la)
     (abs(fx)<=ll/2 && abs(fy)<=lw/2) || (abs(fx)<=lw/2 && abs(fy)<=ll/2)
 end
 
+# The cross point in percent of the sides, measured from the lower left corner.
+percent(p,side)=(p-50)*side/100
+# Metal added in an inside corner (cx,cy) that opens towards (sx,sy).
+ref_fillet(x,y,cx,cy,sx,sy,ra)=(u=sx*(x-cx);v=sy*(y-cy);0<=u<=ra && 0<=v<=ra && hypot(u-ra,v-ra)>=ra)
+
 ref_cross_s(x,y,w,h,hs,vs,hc,vc)=
     (abs(x)<=w/2 && abs(y-vc)<=hs/2) || (abs(y)<=h/2 && abs(x-hc)<=vs/2)
 
@@ -27,7 +32,10 @@ capsule(x,y,ax,ay,bx,by,r)=hypot(x-clamp(x,min(ax,bx),max(ax,bx)),
 
 ref_cross_r(x,y,w,h,hs,vs,hc,vc)=
     capsule(x,y,-(w-hs)/2,vc,(w-hs)/2,vc,hs/2) ||
-    capsule(x,y,hc,-(h-vs)/2,hc,(h-vs)/2,vs/2)
+    capsule(x,y,hc,-(h-vs)/2,hc,(h-vs)/2,vs/2) ||
+    # no indentation between a round end and the other bar
+    (abs(y-vc)<=hs/2 && (w-hs)/2<=x*sign(hc)<=abs(hc)) ||
+    (abs(x-hc)<=vs/2 && (h-vs)/2<=y*sign(vc)<=abs(vc))
 
 function ref_dogbone(x,y,w,h,hs,vs,hc,round_ends)
     yoff=(h-hs)/2
@@ -88,22 +96,27 @@ end
 
 @testset "ODB cross and dogbone stencil symbols" begin
     u=1e-3
-    for (w,h,hs,vs,hc,vc) in ((10.,6.,2.,1.,0.,0.),(10.,6.,2.,1.,1.,0.5),(8.,5.,1.5,.8,-1.2,-.6))
+    for (w,h,hs,vs,hc,vc) in ((10.,6.,2.,1.,50.,50.),(10.,6.,2.,1.,60.,58.),(8.,5.,1.5,.8,35.,38.),
+            (10.,6.,3.,1.,92.,50.),(8.,5.,1.5,.8,50.,5.))
         for (style,ref) in (("s",ref_cross_s),("r",ref_cross_r))
             sh=D._odb_standard_symbol("cross$(w)x$(h)x$(hs)x$(vs)x$(hc)x$(vc)x$style",u)
             checked=0
             for i in 0:30,j in 0:30
                 x=(-w/2-1.2hs)*u+(w+2.4hs)*u*i/30
                 y=(-h/2-1.2vs)*u+(h+2.4vs)*u*j/30
-                D._artwork_contains(sh,x,y)==ref(x,y,w*u,h*u,hs*u,vs*u,hc*u,vc*u) && (checked+=1)
+                D._artwork_contains(sh,x,y)==ref(x,y,w*u,h*u,hs*u,vs*u,percent(hc,w)*u,percent(vc,h)*u) && (checked+=1)
             end
             @test checked==31*31
         end
         @test_throws ArgumentError D._odb_standard_symbol("cross$(w)x$(h)x$(h)x$(vs)x$(hc)x$(vc)xs",u)
         @test_throws ArgumentError D._odb_standard_symbol("cross$(w)x$(h)x$(hs)x$(w)x$(hc)x$(vc)xs",u)
+        @test_throws ArgumentError D._odb_standard_symbol("cross$(w)x$(h)x$(hs)x$(vs)x101x$(vc)xs",u)
     end
+    # The examples in the figures of the specification fill their own box.
+    @test all(isapprox.(D._artwork_bounds(D._odb_standard_symbol("cross3x3x1x1x50x50xrxra0.3",u)),u.*(-1.5,1.5,-1.5,1.5)))
+    @test all(isapprox.(D._artwork_bounds(D._odb_standard_symbol("dogbone50x50x10x15x50xsxra3",u)),u.*(-25,25,-25,25)))
     for style in ("s","r")
-        sh=D._odb_standard_symbol("dogbone10x6x1.5x1x2x$style",u)
+        sh=D._odb_standard_symbol("dogbone10x6x1.5x1x70x$style",u)
         checked=0
         for i in 0:30,j in 0:30
             x=-6u+12u*i/30;y=-4.5u+9u*j/30
@@ -111,22 +124,20 @@ end
         end
         @test checked==31*31
     end
-    @test_throws ArgumentError D._odb_standard_symbol("dogbone10x6x3.5x1x2xs",u)
-    @test_throws ArgumentError D._odb_standard_symbol("dogbone10x6x1.5x10x2xs",u)
-    # inside-corner fillets: all four cross notches dark only with ra
-    shf=D._odb_standard_symbol("cross10x6x2x1x0x0xsx0.4",u)
-    sh0=D._odb_standard_symbol("cross10x6x2x1x0x0xs",u)
-    for (x,y) in ((0.7,1.2),(0.7,-1.2),(-0.7,1.2),(-0.7,-1.2))
-        @test D._artwork_contains(shf,x*u,y*u)
-        @test !D._artwork_contains(sh0,x*u,y*u)
-    end
-    # dogbone notches open toward the mid-plane on both sides of the connector
-    dbf=D._odb_standard_symbol("dogbone10x6x1.5x1x2xsx0.5",u)
-    db0=D._odb_standard_symbol("dogbone10x6x1.5x1x2xs",u)
-    for (x,y) in ((2.7,1.3),(2.7,-1.3),(1.3,1.3),(1.3,-1.3))
-        @test D._artwork_contains(dbf,x*u,y*u)
-        @test !D._artwork_contains(db0,x*u,y*u)
-    end
+    @test_throws ArgumentError D._odb_standard_symbol("dogbone10x6x3.5x1x70xs",u)
+    @test_throws ArgumentError D._odb_standard_symbol("dogbone10x6x1.5x10x70xs",u)
+    @test_throws ArgumentError D._odb_standard_symbol("dogbone10x6x1.5x1x-1xs",u)
+    # Inside corners with radius ra, four in the cross. Those of the dogbone
+    # open toward the mid-plane on both sides of the connector.
+    cross=D._odb_standard_symbol("cross10x6x2x1x50x50xsx0.4",u)
+    dogbone=D._odb_standard_symbol("dogbone10x6x1.5x1x70xsx0.5",u)
+    signs=((1,1),(1,-1),(-1,1),(-1,-1));p=-2+.01:.02:2
+    metal=[D._artwork_contains(cross,x*u,y*u) for x in p,y in p]
+    @test metal==[ref_cross_s(x,y,10,6,2,1,0,0) || any(s->ref_fillet(x,y,.5s[1],1s[2],s...,.4),signs) for x in p,y in p]
+    # window 4 x 4: bars 4*2+4*1-2*1 and four corners of ra^2*(1-pi/4)
+    @test count(metal)*.02^2≈10+4*.4^2*(1-pi/4) atol=.02
+    @test [D._artwork_contains(dogbone,(2+x)*u,y*u) for x in p,y in p]==[ref_dogbone(2+x,y,10,6,1.5,1,2,false) ||
+        any(s->ref_fillet(2+x,y,2+.5s[1],-1.5s[2],s...,.5),signs) for x in p,y in p]
 end
 
 @testset "ODB UPC39 barcode records" begin

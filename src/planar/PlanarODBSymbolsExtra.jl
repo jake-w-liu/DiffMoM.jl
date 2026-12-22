@@ -311,10 +311,10 @@ function _odb_extra_standard_symbol(name::AbstractString,unit)
     end
     # Update 3 p210-211: cross and dogbone are unions of orthogonal
     # constant-width strokes clipped to the declared w x h extent. The
-    # cross point (hc[,vc]) shifts the vertical bar skeleton (and the
-    # horizontal bar for cross) relative to the symbol origin. Style r
-    # gives round stroke caps, s square ends; ra rounds the inside
-    # (re-entrant) corners where the bars meet.
+    # cross point (hc[,vc]) is given in percent of w and h from the lower
+    # left corner, 50 is the middle; it places the vertical bar (and the
+    # horizontal bar for cross). Style r gives round stroke caps, s square
+    # ends; ra rounds the inside (re-entrant) corners where the bars meet.
     function stroke_bar(a,b,t,round_ends)
         round_ends && return _ArtworkRoundLine(a,b,t/2)
         ux,uy=b[1]-a[1],b[2]-a[2];l=hypot(ux,uy)
@@ -326,24 +326,32 @@ function _odb_extra_standard_symbol(name::AbstractString,unit)
             _ArtworkRoundLine((b[1]-nx,b[2]-ny),(a[1]-nx,a[2]-ny),0.),
             _ArtworkRoundLine((a[1]-nx,a[2]-ny),(a[1]+nx,a[2]+ny),0.)])
     end
+    # Metal between the corner (cx,cy) and the arc that touches both bars.
     function inside_fillet(cx,cy,sx,sy,ra)
         t1=(cx+sx*ra,cy);t2=(cx,cy+sy*ra);c=(cx+sx*ra,cy+sy*ra)
         _ArtworkRegion(Union{_ArtworkRoundLine,_ArtworkRoundArc}[
-            _ArtworkRoundLine(c,t1,0.),
+            _ArtworkRoundLine((cx,cy),t1,0.),
             _ArtworkRoundArc(t1,t2,c,sx*sy>0,0.),
-            _ArtworkRoundLine(t2,c,0.)])
+            _ArtworkRoundLine(t2,(cx,cy),0.)])
     end
     m=match(Regex("^cross"*number*"x"*number*"x"*number*"x"*number*"x"*number*"x"*number*
-        "x([rs])(?:x"*number*")?"*raw"$"),name)
+        "x([rs])(?:x(?:ra)?"*number*")?"*raw"$"),name)
     if m!==nothing
-        w,h,hs,vs,hc,vc=parse.(Float64,m.captures[1:6]).*unit
+        w,h,hs,vs=parse.(Float64,m.captures[1:4]).*unit
+        hc,vc=(parse.(Float64,m.captures[5:6])./100 .-.5).*(w,h)
         ra=m[8]===nothing ? 0. : parse(Float64,m[8])*unit
         all(isfinite,(w,h,hs,vs,hc,vc,ra)) && w>0 && h>0 && 0<hs<h && 0<vs<w &&
-            ra>=0 || throw(ArgumentError("invalid ODB cross parameters"))
+            abs(hc)<=w/2 && abs(vc)<=h/2 && ra>=0 || throw(ArgumentError("invalid ODB cross parameters"))
         bars=Tuple{Bool,_ArtworkShape}[]
         span_h,span_v=(m[7]=="r" ? (w-hs,h-vs) : (w,h))
         push!(bars,(true,stroke_bar((-span_h/2,vc),(span_h/2,vc),hs,m[7]=="r")))
         push!(bars,(true,stroke_bar((hc,-span_v/2),(hc,span_v/2),vs,m[7]=="r")))
+        # A cross point in a round cap leaves no indentation beside the other
+        # bar: the full width reaches the cross point.
+        if m[7]=="r"
+            abs(hc)>span_h/2 && push!(bars,(true,stroke_bar((copysign(span_h/2,hc),vc),(hc,vc),hs,false)))
+            abs(vc)>span_v/2 && push!(bars,(true,stroke_bar((hc,copysign(span_v/2,vc)),(hc,vc),vs,false)))
+        end
         if ra>0
             for sy in (-1.,1.),sx in (-1.,1.)
                 abs(hc+sx*vs/2)<w/2 && abs(vc+sy*hs/2)<h/2 &&
@@ -353,12 +361,13 @@ function _odb_extra_standard_symbol(name::AbstractString,unit)
         return _ArtworkComposite(bars)
     end
     m=match(Regex("^dogbone"*number*"x"*number*"x"*number*"x"*number*"x"*number*
-        "x([rs])(?:x"*number*")?"*raw"$"),name)
+        "x([rs])(?:x(?:ra)?"*number*")?"*raw"$"),name)
     if m!==nothing
-        w,h,hs,vs,hc=parse.(Float64,m.captures[1:5]).*unit
+        w,h,hs,vs=parse.(Float64,m.captures[1:4]).*unit
+        hc=w*(parse(Float64,m[5])/100-.5)
         ra=m[7]===nothing ? 0. : parse(Float64,m[7])*unit
         all(isfinite,(w,h,hs,vs,hc,ra)) && w>0 && h>0 && 0<hs<h/2 && 0<vs<w &&
-            ra>=0 || throw(ArgumentError("invalid ODB dogbone parameters"))
+            abs(hc)<=w/2 && ra>=0 || throw(ArgumentError("invalid ODB dogbone parameters"))
         bars=Tuple{Bool,_ArtworkShape}[]
         yoff=(h-hs)/2;span_h=m[6]=="r" ? w-hs : w
         push!(bars,(true,stroke_bar((-span_h/2,yoff),(span_h/2,yoff),hs,m[6]=="r")))

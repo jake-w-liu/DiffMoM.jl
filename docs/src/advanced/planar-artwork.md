@@ -116,6 +116,10 @@ inverted and flat home plates (`hplate`, `rhplate`, `fhplate`). Home-plate
 corner fillets preserve convex and concave circular boundaries and enforce
 the primary strict adjacent-corner limit. Ordered numeric optional radii in
 the tables and named `ra`/`ro` tokens in the figures are both accepted.
+Square and rectangular donuts may have rounded corners. The cross point of
+`cross` and `dogbone` is read in percent of the sides from the lower left
+corner, as in the figures (`cross3x3x1x1x50x50xr` is symmetric), and `ra`
+rounds the inside corners.
 D-Pack grids (`dpack`) retain straight or rounded individual pads without
 allocating an object per pad. `hn` counts pads along the horizontal side
 and `vn` along the vertical side, following the primary diagram and the
@@ -165,11 +169,10 @@ orientation and hierarchy. Vendor standard-font rendering, diagonal square
 stroke compatibility and native dynamic-coordinate formatting remain
 unverified; these tests do not establish pixel-identical vendor rendering.
 
-Open-corner and further rounded thermal families, rounded annuli, further
-radiused stencil/cross/dogbone/moire symbols, extreme half-oval
-dimensions, barcodes,
-dimensional pad resizing
-remain implementation work. These records currently raise explicit errors.
+Open-corner thermals (`s_tho`, `rc_tho`), square and rectangular thermals
+with rounded corners, `oblong_ths`, the radiused home plates `radhplate` and
+`dshape`, extreme half-oval dimensions and dimensional pad resizing are not
+implemented. These records raise explicit errors.
 Missing feature files and ambiguous plain/compressed variants reject.
 Entity names and resolved paths are restricted to the
 selected product directory, and circular symbol/step references reject.
