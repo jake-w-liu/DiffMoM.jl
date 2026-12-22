@@ -1090,8 +1090,9 @@ end
 
         # Scattered-field evaluation streams Green-function values and should
         # allocate only its returned vector. The Jacobian needs its returned
-        # G_obs/J matrices, one N×M transposed-sensitivity workspace, and the
-        # O(N) LAPACK reciprocal-condition work vectors.
+        # G_obs/J matrices, one N×M transposed-sensitivity workspace, the O(N)
+        # LAPACK reciprocal-condition work vectors, and the workspace that
+        # checks the solutions.
         scattered_field_2d(vr, r_obs)
         jacobian_scattered_field_2d(vr, r_obs)
         scattered_alloc = @allocated scattered_field_2d(vr, r_obs)
@@ -1103,8 +1104,11 @@ end
             _complex_vector_allocation_2d(2 * mesh.ncells) +
             _real_vector_allocation_2d(2 * mesh.ncells)
         @test scattered_alloc <= vector_output_alloc + 128
+        check_workspace_alloc = DiffMoM._direct_check_work_bytes(
+            mesh.ncells, length(r_obs), ComplexF64)
         @test jacobian_alloc <=
-              3 * rectangular_output_alloc + condition_workspace_alloc + 512
+              3 * rectangular_output_alloc + condition_workspace_alloc +
+              check_workspace_alloc + 1024
 
         # Verify 5 random cells against finite differences
         delta = 1e-7

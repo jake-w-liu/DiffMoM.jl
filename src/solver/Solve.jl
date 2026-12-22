@@ -1028,34 +1028,45 @@ end
 @inline _direct_zero_solution_error(rhs::AbstractVecOrMat, column::Int) =
     all(row -> iszero(@inbounds rhs[row, column]), axes(rhs, 1)) ? 0.0 : 1.0
 
-# Rows and right-hand sides of one block of the check. Its sums stay on the
-# stack, so that the check of a few solutions needs no heap memory.
-const _DIRECT_CHECK_ROWS = 256
+# Rows and right-hand sides of one block of the check. All blocks share one
+# workspace, which fits into the cache and does not grow with the matrix.
+const _DIRECT_CHECK_ROWS = 1024
 const _DIRECT_CHECK_COLUMNS = 4
+
+# Columns of the workspace: the real parts, imaginary parts, sizes and row sums
+# of a block of rows, then the real sums, imaginary sums and term sums of each
+# right-hand side.
+_direct_block_shape(N::Int, rhs_count::Int) =
+    (min(N, _DIRECT_CHECK_ROWS), 4 + 3min(rhs_count, _DIRECT_CHECK_COLUMNS))
+_direct_block_workspace(
+        ::AbstractMatrix, N::Int, rhs_count::Int, ::Type{R}) where {R<:Real} =
+    Matrix{R}(undef, _direct_block_shape(N, rhs_count)...)
+_direct_block_workspace(
+        ::Union{Adjoint,Transpose}, ::Int, ::Int, ::Type{<:Real}) = nothing
 
 function _direct_block_error(
         matrix::AbstractMatrix, solution::AbstractVecOrMat,
         rhs::AbstractVecOrMat, columns::UnitRange{Int},
-        ::Type{T}) where {T<:Number}
-    R = real(T)
+        ::Type{T}, workspace::Matrix{R}) where {T<:Number,R<:Real}
     N = size(matrix, 1)
     slots = eachindex(columns)
     maximum_error = 0.0
-    largest = MVector{_DIRECT_CHECK_COLUMNS,R}(undef)
-    @inbounds for slot in slots
-        largest[slot] = _direct_largest_unknown(solution, columns[slot], T)
+    largest = ntuple(slot -> slot in slots ?
+        _direct_largest_unknown(solution, columns[slot], T) : zero(R),
+        Val(_DIRECT_CHECK_COLUMNS))
+    for slot in slots
         iszero(largest[slot]) && (maximum_error = max(
             maximum_error, _direct_zero_solution_error(rhs, columns[slot])))
     end
     # Separate real and imaginary parts let the compiler use vector
     # instructions for the products.
-    real_parts = MVector{_DIRECT_CHECK_ROWS,R}(undef)
-    imaginary_parts = MVector{_DIRECT_CHECK_ROWS,R}(undef)
-    sizes = MVector{_DIRECT_CHECK_ROWS,R}(undef)
-    row_sums = MVector{_DIRECT_CHECK_ROWS,R}(undef)
-    real_sums = MMatrix{_DIRECT_CHECK_ROWS,_DIRECT_CHECK_COLUMNS,R}(undef)
-    imaginary_sums = MMatrix{_DIRECT_CHECK_ROWS,_DIRECT_CHECK_COLUMNS,R}(undef)
-    terms = MMatrix{_DIRECT_CHECK_ROWS,_DIRECT_CHECK_COLUMNS,R}(undef)
+    block(first_column, count) = @view(
+        workspace[:, first_column:first_column + count - 1])
+    real_parts, imaginary_parts, sizes, row_sums =
+        ntuple(column -> @view(workspace[:, column]), Val(4))
+    width = (size(workspace, 2) - 4) ÷ 3
+    real_sums, imaginary_sums, terms =
+        ntuple(part -> block(5 + (part - 1) * width, width), Val(3))
     @inbounds for offset in 0:_DIRECT_CHECK_ROWS:(N - 1)
         rows = 1:min(_DIRECT_CHECK_ROWS, N - offset)
         for row in rows
@@ -1113,7 +1124,7 @@ end
 function _direct_block_error(
         matrix::Union{Adjoint,Transpose}, solution::AbstractVecOrMat,
         rhs::AbstractVecOrMat, columns::UnitRange{Int},
-        ::Type{T}) where {T<:Number}
+        ::Type{T}, ::Nothing) where {T<:Number}
     R = real(T)
     N = size(matrix, 1)
     maximum_error = 0.0
@@ -1154,12 +1165,14 @@ _direct_check_uses_tiles(N::Int, rhs_count::Int) =
 """
     _direct_check_work_bytes(N, rhs_count, T)
 
-Heap memory that the check of `rhs_count` dense solutions of an `N`×`N` system
-needs. It is zero for a few right-hand sides and never exceeds 1.4 MB.
+Memory that the check of `rhs_count` dense solutions of an `N`×`N` system
+needs. It stops growing with the system at 0.14 MB for a few right-hand sides
+and at 1.4 MB for many.
 """
 function _direct_check_work_bytes(
         N::Int, rhs_count::Int, ::Type{T}) where {T<:Number}
-    _direct_check_uses_tiles(N, rhs_count) || return 0
+    _direct_check_uses_tiles(N, rhs_count) ||
+        return sizeof(real(T)) * prod(_direct_block_shape(N, rhs_count))
     rows = min(N, _DIRECT_TILE_ROWS)
     columns = min(N, _DIRECT_TILE_COLUMNS)
     width = min(rhs_count, _DIRECT_TILE_RHS)
@@ -1275,11 +1288,13 @@ function _direct_backward_error(
     _direct_check_uses_tiles(size(rhs, 1), rhs_count) &&
         return _direct_tiled_error(matrix, solution, rhs, T)
     maximum_error = 0.0
+    workspace = _direct_block_workspace(
+        matrix, size(rhs, 1), rhs_count, real(T))
     for first_column in 1:_DIRECT_CHECK_COLUMNS:rhs_count
         columns = first_column:min(
             first_column + _DIRECT_CHECK_COLUMNS - 1, rhs_count)
         maximum_error = max(maximum_error, _direct_block_error(
-            matrix, solution, rhs, columns, T))
+            matrix, solution, rhs, columns, T, workspace))
     end
     return maximum_error
 end

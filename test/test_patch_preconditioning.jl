@@ -193,8 +193,8 @@ end
     @test row_error(matrix, zero_column, zero_rhs, ComplexF64) < 1e-13
     @test row_error(1e-200 .* matrix, 1e200 .* solution, rhs, ComplexF64) < 1e-13
 
-    # A few solutions are checked without heap memory. The memory for many does
-    # not grow with the matrix and is what the documented limits count.
+    # The memory of the check does not grow with the matrix and is what the
+    # documented limits count.
     allocated(system, values, right) =
         @allocated row_error(system, values, right, ComplexF64)
     for count in (1, 12, columns)
@@ -204,7 +204,9 @@ end
         @test check_bytes(N, count, ComplexF64) <= used <=
               check_bytes(N, count, ComplexF64) + 4096
     end
-    @test check_bytes(N, 12, ComplexF64) == 0
+    # Up to seven solutions share one small block, more are checked in tiles.
+    @test check_bytes(100_000, 1, ComplexF64) < 60_000
+    @test check_bytes(100_000, 7, ComplexF64) == 131_072
     @test check_bytes(N, columns, ComplexF64) ==
           check_bytes(100_000, 100_000, ComplexF64) < 1.4e6
     conditioning(; options...) = @allocated prepare_conditioned_system(
