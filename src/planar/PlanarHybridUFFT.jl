@@ -295,7 +295,9 @@ function solve_planar_hybrid_ufft(prob::PlanarHybridProblem,freq::Number;
                 reorthogonalization=true,M=D,N)
             x.+=correction;count+=correctstats.niter
         end
-        isfinite(relative) && relative<=rtol || throw(ErrorException("hybrid FFT port $p failed full voltage residual $relative > $rtol after $count iterations"))
+        isfinite(relative) && relative<=rtol || throw(ErrorException(
+            "hybrid FFT port $p failed full voltage residual $relative > $rtol after $count iterations; " *
+            "use method=:dense, or larger memory or maxiter"))
         X[:,p].=x;iterations[p]=count;residuals[p]=relative
         for b in 1:n
             q=ports[b];q==0 || (Y[q,p]+=signs[b]*weights[b]*x[b])
