@@ -402,7 +402,7 @@ grid 16x16  ncells=256  rel-err vs Mie = 0.02153
 free-space check (χ=0 ⟹ E_total=E_inc): OK
 reciprocity check (D = Dᵀ): OK
 self-cell integral D_self = 2.718e-5 - 1.405e-5im  (a_eq = 0.004231)
-Jacobian FD spot-check (cell 3) rel-err = 5.826e-7
+Jacobian FD spot-check (cell 3) rel-err = 6.515e-7
 DONE
 ```
 
@@ -432,7 +432,7 @@ from the operator class alone.
   longer side of a cell decides the accuracy: more cells in the other direction
   alone do not improve it.
 - **Real contrast only.** `chi` is `Vector{Float64}`; the VIE path models lossless real-$\varepsilon_r$ dielectrics. No lossy or PEC support in the VIE itself (PEC is only in the Mie oracle).
-- **Exterior observation/sources.** Observation points and line sources must lie outside the domain; coincidence with a cell center makes the midpoint Green's evaluation singular.
+- **Exterior observation/sources.** Observation points and line sources must lie outside the domain; coincidence with a cell center makes the midpoint Green's evaluation singular. The scattered field takes one point per cell. Down to half the longer side of a cell above the surface, this added no visible error in three test bodies. At a quarter of it, the error of a slab with cells ten times as long as wide rose from 0.5 % to 1.4 %.
 - **Mie truncation.** The oracle uses finite order $N$; boundary conditions and coefficient symmetries hold only to truncation accuracy.
 
 **Validation lives in** `test/test_mom2d.jl`:
