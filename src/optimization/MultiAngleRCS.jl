@@ -852,8 +852,8 @@ Uses `ImpedanceLoadedOperator` internally to build Z(θ) = Z_base + Z_imp(θ).
   objectives, such as values computed for a PEC reference
 - `smooth_beta`: sharpness parameter for `:smoothmax_log`
 - `max_workspace_bytes`: aggregate raw-payload ceiling for the dense
-  optimizer's matrices, accepted/trial factors and pivots, per-angle fields,
-  objective buffers, parameter work vectors, and conditional exact path
+  optimizer's matrices, factors and pivots, per-angle fields, objective
+  buffers, parameter work vectors, and conditional exact path
 - `verbose`: print progress
 
 # Returns
@@ -1083,8 +1083,8 @@ function optimize_multiangle_rcs(Z_base::AbstractMatrix{ComplexF64},
     trace = Vector{NamedTuple{(:iter, :J, :gnorm, :n_fwd, :n_adj), Tuple{Int,Float64,Float64,Int,Int}}}()
 
     # Solve counters — track every forward and adjoint solve including line search
-    n_fwd_solves = 0
-    n_adj_solves = 0
+    n_fwd_solves = Ref(0)
+    n_adj_solves = Ref(0)
 
     theta_old = copy(theta)
     g_old = zeros(P)
@@ -1092,23 +1092,31 @@ function optimize_multiangle_rcs(Z_base::AbstractMatrix{ComplexF64},
     # Pre-allocate Z buffer for in-place assembly (dense LU path)
     Z_buf = use_dense_lu ? Matrix{ComplexF64}(undef, size(Z_base)...) : Matrix{ComplexF64}(undef, 0, 0)
 
-    for iter in 1:evaluation_limit
-        # ── 1. Build system matrix Z(θ) ──────────────────────────
+    # The operator, the factors, and the fields of the last solved design. A line search
+    # ends with the trial that it accepts, which is the next iterate, and the gradient
+    # uses them again. Only the two functions below touch them, because the frame of the
+    # loop could keep old factors alive.
+    solved = Ref{Union{Nothing,NamedTuple}}(nothing)
+
+    # Solve all angles for one design and evaluate the objective.
+    function solve_design(parameters::Vector{Float64}, design_preconditioner)
+        solved[] = nothing
         if use_dense_lu
-            assemble_full_Z!(Z_buf, Z_base, Mp, theta; reactive=reactive)
+            assemble_full_Z!(Z_buf, Z_base, Mp, parameters; reactive=reactive)
             Z_full = Z_buf
             Z_factor = _factor_dense_linear_system(
                 Z_full, ComplexF64,
                 "multi-angle direct factorization";
                 exact_fallback_check=enforce_exact_workspace)
         else
-            Z_full = ImpedanceLoadedOperator(Z_base, Mp, theta, reactive)
+            Z_full = ImpedanceLoadedOperator(
+                Z_base, Mp, copy(parameters), reactive)
             Z_factor = nothing
         end
-        P_iter = active_preconditioner(theta)
 
-        # ── 2. Forward solves: I_a = Z(θ)⁻¹ v_a ────────────────
         I_all = Vector{Vector{ComplexF64}}(undef, M)
+        QI_all = Vector{Vector{ComplexF64}}(undef, M)
+        J_angles = zeros(Float64, M)
         for a in 1:M
             I_all[a] = if use_dense_lu
                 _solve_factored_linear_system(
@@ -1118,7 +1126,7 @@ function optimize_multiangle_rcs(Z_base::AbstractMatrix{ComplexF64},
             else
                 solve_forward(Z_full, configs[a].v;
                               solver=solver,
-                              preconditioner=P_iter,
+                              preconditioner=design_preconditioner,
                               gmres_precond_side=gmres_precond_side,
                               gmres_tol=gmres_tol,
                               gmres_maxiter=gmres_maxiter,
@@ -1126,35 +1134,34 @@ function optimize_multiangle_rcs(Z_base::AbstractMatrix{ComplexF64},
                               check_true_residual=check_gmres_true_residual,
                               true_residual_factor=gmres_true_residual_factor)
             end
-            n_fwd_solves += 1
-        end
-
-        # ── 3. Objective and scalarization weights ───────────────
-        QI_all = Vector{Vector{ComplexF64}}(undef, M)
-        J_angles = zeros(Float64, M)
-        for a in 1:M
+            n_fwd_solves[] += 1
             QI_all[a], J_angles[a] = _multiangle_q_product_and_objective(
                 configs[a].Q, I_all[a], "multi-angle Q product")
         end
-        J_val, objective_scales = _multiangle_objective_scales(
+        J, objective_scales = _multiangle_objective_scales(
             J_angles, weights, objective, refs, smooth_beta;
             exact_fallback_check=exact_fallback_check)
+        solved[] = (; Z_full, Z_factor, I_all, QI_all, objective_scales)
+        return J
+    end
 
-        # ── 4. Adjoint solves: Z(θ)† λ_a = Q_a I_a ────────────
+    # Gradient at the last solved design.
+    function solved_gradient(design_preconditioner)
+        (; Z_full, Z_factor, I_all, QI_all, objective_scales) = solved[]
+        # Adjoint solves: Z(θ)† λ_a = Q_a I_a
         lambda_all = Vector{Vector{ComplexF64}}(undef, M)
         for a in 1:M
             rhs_a = QI_all[a]
             lambda_all[a] = if use_dense_lu
-                adjoint_Z = adjoint(Z_full)
                 _solve_factored_linear_system(
-                    adjoint(Z_factor), adjoint_Z,
+                    adjoint(Z_factor), adjoint(Z_full),
                     rhs_a,
                     "multi-angle direct adjoint solution";
                     exact_fallback_check=enforce_exact_workspace)
             else
                 solve_adjoint_rhs(Z_full, rhs_a;
                                   solver=solver,
-                                  preconditioner=P_iter,
+                                  preconditioner=design_preconditioner,
                                   gmres_precond_side=gmres_precond_side,
                                   gmres_tol=gmres_tol,
                                   gmres_maxiter=gmres_maxiter,
@@ -1162,36 +1169,49 @@ function optimize_multiangle_rcs(Z_base::AbstractMatrix{ComplexF64},
                                   check_true_residual=check_gmres_true_residual,
                                   true_residual_factor=gmres_true_residual_factor)
             end
-            n_adj_solves += 1
+            n_adj_solves[] += 1
         end
 
-        # ── 5. Gradient: g[p] = Σ_a scalar_a · ∂J_a/∂θ_p ───────
+        # Gradient: g[p] = Σ_a scalar_a · ∂J_a/∂θ_p
         g = zeros(P)
         gradient_finite = !_multiangle_gradient_requires_exact(
             Mp, I_all, lambda_all, objective_scales)
         for a in 1:M
             gradient_finite || break
-            g_a = gradient_impedance(Mp, I_all[a], lambda_all[a]; reactive=reactive)
+            g_a = gradient_impedance(
+                Mp, I_all[a], lambda_all[a]; reactive=reactive)
             if _ieee_bilinear_values_require_fallback(g_a, Float64)
                 gradient_finite = false
                 break
             end
-            gradient_finite = _multiangle_gradient_add!(g, objective_scales[a], g_a)
+            gradient_finite = _multiangle_gradient_add!(
+                g, objective_scales[a], g_a)
         end
         if !gradient_finite
             g = _multiangle_gradient_bigfloat(
-                Mp, I_all, lambda_all, objective_scales, reactive,
-                exact_fallback_check)
+                Mp, I_all, lambda_all, objective_scales,
+                reactive, exact_fallback_check)
         end
+        return g
+    end
+
+    J_accepted = NaN
+    for iter in 1:evaluation_limit
+        # ── 1. Objective; the line search solved every later iterate ──
+        P_iter = active_preconditioner(theta)
+        J_val = iter == 1 ? solve_design(theta, P_iter) : J_accepted
+
+        # ── 2. Adjoint solves and gradient ───────────────────────
+        g = solved_gradient(P_iter)
         _assert_finite_optimizer_vector(g, "multi-angle objective gradient")
         gnorm = _optimizer_projected_gradient_norm(g, theta, lb, ub)
         isfinite(gnorm) ||
             error(
                 "multi-angle projected gradient norm is non-finite at iteration $iter")
 
-        push!(trace, (iter=iter, J=J_val, gnorm=gnorm, n_fwd=n_fwd_solves, n_adj=n_adj_solves))
+        push!(trace, (iter=iter, J=J_val, gnorm=gnorm, n_fwd=n_fwd_solves[], n_adj=n_adj_solves[]))
         if verbose
-            println("  iter=$iter  J=$(round(J_val, sigdigits=6))  |g|=$(round(gnorm, sigdigits=4))  solves(fwd=$n_fwd_solves, adj=$n_adj_solves)")
+            println("  iter=$iter  J=$(round(J_val, sigdigits=6))  |g|=$(round(gnorm, sigdigits=4))  solves(fwd=$(n_fwd_solves[]), adj=$(n_adj_solves[]))")
         end
 
         iter > maxiter && break
@@ -1214,7 +1234,7 @@ function optimize_multiangle_rcs(Z_base::AbstractMatrix{ComplexF64},
             end
         end
 
-        # ── 6. L-BFGS curvature pair update ─────────────────────
+        # ── 3. L-BFGS curvature pair update ─────────────────────
         if iter > 1
             s_k = theta - theta_old
             y_k = g - g_old
@@ -1229,22 +1249,49 @@ function optimize_multiangle_rcs(Z_base::AbstractMatrix{ComplexF64},
             end
         end
 
-        # ── 7. Descent direction ─────────────────────────────────
+        # ── 4. Descent direction ─────────────────────────────────
         step_scale = _optimizer_step_scale(alpha0, g, theta, lb, ub)
         d = _optimizer_descent_direction!(
             s_list, y_list, g, theta, lb, ub, step_scale)
 
-        # ── 8. Projected line search ─────────────────────────────
-        alpha_ls = 1.0
+        # ── 5. Projected line search ─────────────────────────────
         copyto!(theta_old, theta)
         copyto!(g_old, g)
 
-        ls_success = false
-
         theta_trial = similar(theta)
-        J_trial_angles = Vector{Float64}(undef, M)
         use_current_trial_preconditioner =
             trial_preconditioner_mode in (:current, :current_then_rebuild)
+        # The objective at theta_trial, or nothing if its systems have no solution.
+        function solve_trial(label::String, ls::Int)
+            trial_modes = if trial_preconditioner_mode == :current_then_rebuild
+                use_current_trial_preconditioner ? (:current, :rebuild) : (:rebuild,)
+            else
+                (trial_preconditioner_mode,)
+            end
+            trial_error = nothing
+            for trial_mode in trial_modes
+                try
+                    P_trial = trial_mode == :current ? P_iter :
+                        active_preconditioner(theta_trial)
+                    # A failed exploratory trial is not an accepted iterate.
+                    # In adaptive mode, first distinguish stale-preconditioner
+                    # failure from a bad step.
+                    return solve_design(theta_trial, P_trial)
+                catch err
+                    _recoverable_optimizer_trial_error(err) || rethrow()
+                    trial_error = err
+                    if trial_preconditioner_mode == :current_then_rebuild &&
+                       trial_mode == :current
+                        use_current_trial_preconditioner = false
+                        verbose && println("$label trial $ls current-preconditioner solve failed at iteration $iter; retrying with rebuilt preconditioner ($err)")
+                    end
+                end
+            end
+            verbose && println("$label trial $ls failed at iteration $iter; reducing step ($trial_error)")
+            return nothing
+        end
+
+        # The objective of the accepted trial, or nothing.
         function try_projected_line_search!(direction::Vector{Float64},
                                             label::String,
                                             max_line_search::Int)
@@ -1263,113 +1310,40 @@ function optimize_multiangle_rcs(Z_base::AbstractMatrix{ComplexF64},
                     alpha_try *= 0.5
                     continue
                 end
-                trial_valid = true
-                J_trial = Inf
-                trial_modes = if trial_preconditioner_mode == :current_then_rebuild
-                    use_current_trial_preconditioner ? (:current, :rebuild) : (:rebuild,)
-                else
-                    (trial_preconditioner_mode,)
-                end
-                trial_error = nothing
-                for trial_mode in trial_modes
-                    try
-                        if use_dense_lu
-                            assemble_full_Z!(Z_buf, Z_base, Mp, theta_trial; reactive=reactive)
-                            Z_trial = Z_buf
-                            Z_trial_factor = _factor_dense_linear_system(
-                                Z_trial,
-                                ComplexF64,
-                                "multi-angle trial direct factorization";
-                                exact_fallback_check=
-                                    enforce_exact_workspace,
-                            )
-                        else
-                            Z_trial = ImpedanceLoadedOperator(Z_base, Mp, theta_trial, reactive)
-                            Z_trial_factor = nothing
-                        end
-                        P_trial = trial_mode == :current ? P_iter :
-                            active_preconditioner(theta_trial)
-
-                        # Evaluate trial objective. A failed exploratory trial is
-                        # not an accepted iterate. In adaptive mode, first
-                        # distinguish stale-preconditioner failure from a bad step.
-                        for a in 1:M
-                            I_trial = if use_dense_lu
-                                _solve_factored_linear_system(
-                                    Z_trial_factor, Z_trial, configs[a].v,
-                                    "multi-angle trial direct solution";
-                                    exact_fallback_check=
-                                        enforce_exact_workspace)
-                            else
-                                solve_forward(Z_trial, configs[a].v;
-                                              solver=solver,
-                                              preconditioner=P_trial,
-                                              gmres_precond_side=gmres_precond_side,
-                                              gmres_tol=gmres_tol,
-                                              gmres_maxiter=gmres_maxiter,
-                                              gmres_memory=gmres_memory,
-                                              check_true_residual=check_gmres_true_residual,
-                                              true_residual_factor=gmres_true_residual_factor)
-                            end
-                            n_fwd_solves += 1
-                            _, J_trial_angles[a] =
-                                _multiangle_q_product_and_objective(
-                                    configs[a].Q, I_trial,
-                                    "multi-angle trial Q product")
-                        end
-                        J_trial, _ = _multiangle_objective_scales(
-                            J_trial_angles, weights, objective, refs,
-                            smooth_beta;
-                            exact_fallback_check=exact_fallback_check)
-                        trial_valid = true
-                        break
-                    catch err
-                        _recoverable_optimizer_trial_error(err) || rethrow()
-                        trial_valid = false
-                        trial_error = err
-                        if trial_preconditioner_mode == :current_then_rebuild &&
-                           trial_mode == :current
-                            use_current_trial_preconditioner = false
-                            verbose && println("$label trial $ls current-preconditioner solve failed at iteration $iter; retrying with rebuilt preconditioner ($err)")
-                            continue
-                        end
-                    end
-                end
-                if !trial_valid
-                    verbose && println("$label trial $ls failed at iteration $iter; reducing step ($trial_error)")
-                end
+                J_trial = solve_trial(label, ls)
 
                 # Armijo condition
-                if trial_valid &&
+                if J_trial !== nothing &&
                    J_trial <= J_val + 1e-4 * projected_gd
                     theta .= theta_trial
-                    return true
+                    return J_trial
                 end
                 alpha_try *= 0.5
             end
-            return false
+            return nothing
         end
 
-        ls_success = try_projected_line_search!(
+        J_next = try_projected_line_search!(
             d, "Line-search", lbfgs_line_search_maxiter)
-        if !ls_success && fallback_to_steepest && !isempty(s_list)
+        if J_next === nothing && fallback_to_steepest && !isempty(s_list)
             empty!(s_list)
             empty!(y_list)
             copyto!(d, g)
             rmul!(d, -step_scale)
             verbose && println("L-BFGS line search failed at iteration $iter; retrying projected steepest descent")
-            ls_success = try_projected_line_search!(
+            J_next = try_projected_line_search!(
                 d, "Steepest-descent line-search",
                 steepest_line_search_maxiter)
         end
 
-        if !ls_success
+        if J_next === nothing
             theta .= theta_old
             empty!(s_list)
             empty!(y_list)
             verbose && println("Line search failed at iteration $iter; stopping without accepting trial step")
             break
         end
+        J_accepted = J_next
     end
 
     return theta, trace

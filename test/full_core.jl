@@ -5059,7 +5059,7 @@ theta_backtracked_guard, trace_backtracked_guard = optimize_lbfgs(
 @test theta_backtracked_guard ≈ [0.5]
 @test length(trace_backtracked_guard) == 2
 @test last(trace_backtracked_guard).J == 4.0
-@test last(trace_backtracked_guard).n_fwd == 3
+@test last(trace_backtracked_guard).n_fwd == 2
 @test last(trace_backtracked_guard).n_adj == 2
 @test all(isfinite, theta_backtracked_guard)
 
@@ -14503,7 +14503,7 @@ multiangle_line_theta, multiangle_line_trace = optimize_multiangle_rcs(
 @test multiangle_line_theta == [0.5]
 @test length(multiangle_line_trace) == 2
 @test last(multiangle_line_trace).J == -2.0
-@test last(multiangle_line_trace).n_fwd == 3
+@test last(multiangle_line_trace).n_fwd == 2
 @test last(multiangle_line_trace).n_adj == 2
 
 multiangle_tiny_matrix = reshape(ComplexF64[nextfloat(0.0)], 1, 1)
@@ -14620,7 +14620,7 @@ multiangle_trial_theta, multiangle_trial_trace = optimize_multiangle_rcs(
 )
 @test multiangle_trial_theta == [multiangle_trial_alpha]
 @test length(multiangle_trial_trace) == 2
-@test last(multiangle_trial_trace).n_fwd == 3
+@test last(multiangle_trial_trace).n_fwd == 2
 @test last(multiangle_trial_trace).n_adj == 2
 println("  35c: PASS")
 

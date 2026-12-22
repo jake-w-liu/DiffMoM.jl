@@ -65,10 +65,11 @@ where $Z(\theta)^\dagger \lambda_a = Q_a I_a$.
 
 | Component | Operations | Scaling |
 |-----------|-----------|---------|
-| Forward solves | M GMRES solves with composite operator | M * (cost of Z * x) * (GMRES iters) |
-| Adjoint solves | M GMRES solves with adjoint operator | Same as forward |
+| Line search | M GMRES solves with composite operator per trial step | M * (cost of Z * x) * (GMRES iters) per trial |
+| Adjoint solves | M GMRES solves with adjoint operator | Same as one trial |
 | Gradient | P inner products per angle | M * P * O(N) |
-| Line search | M forward solves per trial step | One or more trials; inspect the trace and diagnostics for the actual count |
+
+The accepted trial is the next iterate and is not solved again. The trace shows the number of trials.
 
 For MLFMA with O(N log N) matvec cost, the total per-iteration cost is O(M * N log N * GMRES_iters).
 
@@ -215,11 +216,11 @@ Minimize total weighted backscatter RCS using projected L-BFGS with adjoint grad
 | `preconditioner` | `AbstractPreconditionerData` or `nothing` | `nothing` | GMRES preconditioner; compare iteration count and true residual for the target system. |
 | `gmres_tol` | `Float64` | `1e-6` | GMRES relative tolerance. |
 | `gmres_maxiter` | `Int` | `300` | Maximum GMRES iterations per solve. |
-| `max_workspace_bytes` | `Integer` | `Sys.free_memory()` | Aggregate raw-payload ceiling for dense optimization, including accepted/trial factors and pivots, per-angle fields and objective buffers, parameter work vectors, and conditional exact solves. Matrix-free ACA/MLFMA paths do not allocate this dense workspace. |
+| `max_workspace_bytes` | `Integer` | `Sys.free_memory()` | Aggregate raw-payload ceiling for dense optimization, including factors and pivots, per-angle fields and objective buffers, parameter work vectors, and conditional exact solves. Matrix-free ACA/MLFMA paths do not allocate this dense workspace. |
 
 **Returns:** Tuple `(theta_opt, trace)` where:
 - `theta_opt::Vector{Float64}`: Optimized impedance parameters.
-- `trace::Vector{NamedTuple}`: Evaluated accepted states with fields `(iter, J, gnorm, n_fwd, n_adj)`. The last record represents the returned parameters, uses the box-projected gradient norm, and includes cumulative final-state solves.
+- `trace::Vector{NamedTuple}`: Evaluated accepted states with fields `(iter, J, gnorm, n_fwd, n_adj)`. The last record represents the returned parameters, and `gnorm` is the box-projected gradient norm. `n_fwd` and `n_adj` count all solves up to that record, including those of rejected line-search trials.
 
 The run ends when the gradient norm reaches `tol`, after `maxiter` steps, when no
 step improves the objective, or when the last ten steps have changed the RCS by
@@ -247,6 +248,8 @@ Each iteration of `optimize_multiangle_rcs` performs:
 7. Projected line search:       backtracking Armijo with M forward solves per trial
 8. Update theta:                theta = project(theta + alpha * d)
 ```
+
+After the first iteration, steps 1 to 3 are those of the accepted trial.
 
 ---
 

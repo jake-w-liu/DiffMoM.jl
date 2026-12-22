@@ -154,6 +154,56 @@ end
     @test renewals[] == 2
 end
 
+# The trial that a line search accepts is the next iterate. Its solutions also
+# give the gradient there, so a design needs one solve for every angle.
+@testset "Every design of a search is solved once" begin
+    mesh = make_rect_plate(1.0, 1.0, 3, 3)
+    rwg = build_rwg(mesh)
+    k = 2pi
+    base = Matrix{ComplexF64}(assemble_Z_efie(mesh, rwg, k))
+    masses = precompute_patch_mass(mesh, rwg, PatchPartition(mod1.(1:ntriangles(mesh), 3), 3))
+    system(theta) = base - im * sum(theta[p] * Matrix(masses[p]) for p in 1:3)
+    v = assemble_v_plane_wave(mesh, rwg, Vec3(0, 0, -k), 1.0, Vec3(1, 0, 0))
+    grid = make_sph_grid(6, 8)
+    radiation = radiation_vectors(mesh, rwg, grid, k)
+    total = build_Q(radiation, grid, pol_linear_x(grid)) + build_Q(radiation, grid, pol_linear_y(grid))
+    back = build_Q(radiation, grid, pol_linear_x(grid); mask=cap_mask(grid; theta_max=pi/3))
+    power(theta, Q, rhs=v) = (I = system(theta) \ rhs; real(dot(I, Q * I)))
+    function check_last_record(objective, theta, trace)
+        gradient = map(1:3) do p
+            step = 0.01 * (1:3 .== p)
+            (objective(theta + step) - objective(theta - step)) / 0.02
+        end
+        @test last(trace).J ≈ objective(theta) rtol=1e-6
+        @test last(trace).gnorm ≈ norm(gradient) rtol=1e-4
+    end
+    initial = fill(200.0, 3)
+    options = (reactive=true, maxiter=4, verbose=false)
+    for variant in ((;), (solver=:gmres,), (preconditioning=:on,))
+        theta, trace = optimize_lbfgs(base, masses, v, back, initial; options..., variant...)
+        check_last_record(theta -> power(theta, back), theta, trace)
+        theta, trace = optimize_directivity(base, masses, v, back, total, initial; options..., variant...)
+        check_last_record(theta -> power(theta, back) / power(theta, total), theta, trace)
+    end
+    slanted = v .* cis.((1:rwg.nedges) ./ 5)
+    configs = [AngleConfig(Vec3(0, 0, -k), Vec3(1, 0, 0), rhs, back, 1.0) for rhs in (v, slanted)]
+    both(theta) = power(theta, back) + power(theta, back, slanted)
+    theta, trace = optimize_multiangle_rcs(base, masses, configs, initial; options...)
+    check_last_record(both, theta, trace)
+    designs = Vector{Float64}[]
+    function renew(theta)
+        push!(designs, copy(theta))
+        return build_nearfield_preconditioner(sparse(system(theta)))
+    end
+    theta, trace = optimize_multiangle_rcs(sparse(base), masses, configs, initial;
+        preconditioner_builder=renew, alpha0=1e5, options...)
+    check_last_record(both, theta, trace)
+    # Some trials were rejected.
+    @test length(trace) < length(designs)
+    @test allunique(designs)
+    @test last(trace).n_fwd == 2 * length(designs)
+end
+
 # The direction of the grid next to the pole is 5.6 degrees away from it. An empty
 # cone gives Q = 0, and its angle would drop out of the design unnoticed.
 @testset "A backscatter cone without a grid direction is refused" begin

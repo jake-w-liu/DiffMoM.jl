@@ -180,7 +180,7 @@ Projected L-BFGS optimization for a single quadratic objective `J = Re(I' Q I)`.
 | `maximize` | `Bool` | `false` | If `true`, maximize `J` instead of minimizing. Internally minimizes `-J`. |
 | `lb` | real scalar, real vector, or `nothing` | `nothing` | Lower bounds applied by projection. A scalar applies to every parameter; `nothing` means no lower bound. |
 | `ub` | real scalar, real vector, or `nothing` | `nothing` | Upper bounds on `theta`. A scalar applies to every parameter; `nothing` means no upper bound. |
-| `maxiter` | `Int` | `100` | Maximum accepted L-BFGS update steps. If the final step is accepted, one additional state evaluation records the returned parameters. |
+| `maxiter` | `Int` | `100` | Maximum accepted L-BFGS update steps. If the final step is accepted, its gradient is evaluated as well for the last record. |
 | `tol` | `Float64` or `nothing` | `nothing` | Norm of the box-projected gradient that ends the run, in units of the objective per ohm. With no bounds this is the ordinary gradient norm. The default is `1e-7` of the first norm in the trace, so it suits every wavelength and field strength. |
 | `m_lbfgs` | `Int` | `10` | Number of past gradient pairs retained. Larger values use more storage and can change convergence; compare traces on the target objective. |
 | `alpha0` | `Float64` or `nothing` | `nothing` | Factor of the gradient in steps without curvature information. By default such a step changes the parameter with the largest slope by a tenth of the largest parameter, and by at least 10 Ω. Each backtracking search starts with step length 1. |
@@ -195,7 +195,7 @@ Projected L-BFGS optimization for a single quadratic objective `J = Re(I' Q I)`.
 | `gmres_tol` | `Float64` | `1e-8` | GMRES relative tolerance. |
 | `gmres_maxiter` | `Int` | `200` | Maximum GMRES iterations per solve. |
 | `gmres_memory` | `Int` | `20` | Krylov restart/memory parameter for GMRES. |
-| `max_workspace_bytes` | `Integer` | `Sys.free_memory()` | Aggregate raw-payload ceiling for optimizer-owned matrices, accepted/trial factors and pivots, field and objective buffers, parameter work vectors, and conditional exact direct solves. |
+| `max_workspace_bytes` | `Integer` | `Sys.free_memory()` | Aggregate raw-payload ceiling for optimizer-owned matrices, factors and pivots, field and objective buffers, parameter work vectors, and conditional exact direct solves. |
 
 **Mass-based conditioning options (advanced):**
 
@@ -216,7 +216,7 @@ target problem.
 
 **Returns:** Tuple `(theta_opt, trace)` where:
 - `theta_opt::Vector{Float64}`: Optimized parameter vector.
-- `trace::Vector{NamedTuple}`: Evaluated accepted states with fields `(iter, J, gnorm, n_fwd, n_adj)`. The last record represents `theta_opt`; it includes all line-search and final-state solves. A run that accepts all `maxiter` updates has `maxiter + 1` records.
+- `trace::Vector{NamedTuple}`: Evaluated accepted states with fields `(iter, J, gnorm, n_fwd, n_adj)`. The last record represents `theta_opt`. `n_fwd` and `n_adj` count all solves up to that record, including those of rejected line-search trials. A run that accepts all `maxiter` updates has `maxiter + 1` records.
 
 ---
 
@@ -283,7 +283,7 @@ matrix-free far-field Q builders satisfy this contract.
 
 | Option | Type | Default | Description |
 |--------|------|---------|-------------|
-| `maxiter` | `Int` | `100` | Maximum accepted L-BFGS update steps. If the final step is accepted, one additional state evaluation records the returned parameters. |
+| `maxiter` | `Int` | `100` | Maximum accepted L-BFGS update steps. If the final step is accepted, its gradient is evaluated as well for the last record. |
 | `tol` | `Float64` or `nothing` | `nothing` | Norm of the box-projected gradient that ends the run. The default is `1e-7` of the first norm in the trace, as in `optimize_lbfgs`. |
 | `m_lbfgs` | `Int` | `10` | L-BFGS memory length. |
 | `alpha0` | `Float64` or `nothing` | `nothing` | Factor of the gradient in steps without curvature information, chosen as in `optimize_lbfgs` by default. |
@@ -306,15 +306,15 @@ matrix-free far-field Q builders satisfy this contract.
 | `objective` | `Symbol` | `:linear` | Scalarization: `:linear` (Σ w_a J_a), `:sum_log` (Σ w_a log(J_a/J_ref,a)), or `:smoothmax_log` (smooth worst-angle normalized log). |
 | `reference_objectives` | `Vector{Float64}` or `nothing` | `nothing` | Positive per-angle reference values for normalized objectives, such as values computed for a PEC reference. |
 | `smooth_beta` | `Float64` | `8.0` | Sharpness parameter for `:smoothmax_log`. |
-| `max_workspace_bytes` | `Integer` | `Sys.free_memory()` | Aggregate raw-payload ceiling for dense optimization, including accepted/trial factors and pivots, per-angle fields and objective buffers, parameter work vectors, and conditional exact solves. Matrix-free ACA/MLFMA paths do not allocate this dense workspace. |
+| `max_workspace_bytes` | `Integer` | `Sys.free_memory()` | Aggregate raw-payload ceiling for dense optimization, including factors and pivots, per-angle fields and objective buffers, parameter work vectors, and conditional exact solves. Matrix-free ACA/MLFMA paths do not allocate this dense workspace. |
 
 **Returns:** Tuple `(theta_opt, trace)` where:
 - `theta_opt::Vector{Float64}`: Optimized parameter vector.
-- `trace::Vector{NamedTuple}`: Evaluated accepted states with fields `(iter, J, gnorm, n_fwd, n_adj)`. The last record represents `theta_opt`, includes the final-state solves, and can be record `maxiter + 1` after the last permitted update.
+- `trace::Vector{NamedTuple}`: Evaluated accepted states with fields `(iter, J, gnorm, n_fwd, n_adj)`. The last record represents `theta_opt` and can be record `maxiter + 1` after the last permitted update. `n_fwd` and `n_adj` count all solves up to that record, including those of rejected line-search trials.
 
 **End of the run:** The gradient norm reaches `tol`, `maxiter` steps are done, no step improves the objective, or the last ten steps have changed the RCS by less than 0.1 % (for the logarithmic objectives, the power ratio inside the logarithm).
 
-**Per-iteration cost:** M forward solves + M adjoint solves + line-search forward solves (M per trial step). When `Z_base` is a dense `Matrix{ComplexF64}`, one verified dense factorization is reused for all solves; for matrix-free operators (MLFMA, ACA) the composite `ImpedanceLoadedOperator` is solved with GMRES.
+**Per-iteration cost:** M adjoint solves + M forward solves per line-search trial. The accepted trial is the next iterate and is not solved again. When `Z_base` is a dense `Matrix{ComplexF64}`, one verified dense factorization per design serves all of its solves; for matrix-free operators (MLFMA, ACA) the composite `ImpedanceLoadedOperator` is solved with GMRES.
 
 **Objective (default `:linear`):** `J(theta) = sum_a w_a * Re(I_a' Q_a I_a)` where `I_a = Z(theta)^{-1} v_a`. The `:sum_log` and `:smoothmax_log` objectives reweight the per-angle terms `J_a`.
 

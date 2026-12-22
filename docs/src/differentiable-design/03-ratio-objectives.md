@@ -302,8 +302,9 @@ component that cannot be represented as `Float64` is rejected with an
 ### 3.4 Solve Count
 
 The ordinary ratio path uses one forward solve and two adjoint solves per
-accepted iteration, independent of the parameter count $P$. Backtracking adds
-forward trial solves. The high-precision overflow path replaces the two
+accepted iteration, independent of the parameter count $P$. The forward solve is
+that of the accepted line-search trial, and every rejected trial adds one. The
+high-precision overflow path replaces the two
 Float64 adjoint solves for that gradient evaluation with one `BigFloat` solve.
 
 ---
@@ -376,6 +377,8 @@ For each L‑BFGS iteration $k$, `optimize_directivity` performs:
 4. **Adjoint solves** $\mathbf{Z}^{(k)\dagger} \boldsymbol{\lambda}_f = \mathbf{Q}_t \mathbf{I}^{(k)}$ and $\mathbf{Z}^{(k)\dagger} \boldsymbol{\lambda}_g = \mathbf{Q}_{\mathrm{tot}} \mathbf{I}^{(k)}$.
 5. **Gradient assembly** using $\eqref{eq:quotient_rule}$ and the formulas in Section 2.3.
 6. **L‑BFGS update** with projection onto $[\mathtt{lb}, \mathtt{ub}]$.
+
+After the first iteration, steps 1 to 3 are those of the trial that the line search accepted.
 
 ### 4.3 Box Constraints and Projection
 

@@ -46,9 +46,9 @@ The inverse‑design pipeline in `DiffMoM.jl` follows a standard projected L‑B
     7. Check stopping criteria → continue or exit
 ```
 
-Each gradient evaluation requires one forward solve and one adjoint solve for a
-quadratic objective, or two adjoint solves for a ratio objective. Backtracking
-can add multiple forward trial solves before a step is accepted.
+Each iteration requires one forward solve and one adjoint solve for a quadratic
+objective, or two adjoint solves for a ratio objective. The forward solve is that
+of the accepted line-search trial, and every rejected trial adds one.
 
 ### 1.2 Two Optimizer Entry Points
 
