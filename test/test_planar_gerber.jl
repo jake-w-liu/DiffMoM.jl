@@ -187,3 +187,31 @@ end
         @test [s.stop for s in read_form("I",steps)]==[s.stop for s in read_form("A",corners)]
     end
 end
+
+@testset "Gerber objects and primitives without area" begin
+    # Outline, arc and marks of diameter zero lie on cell centers of the grid.
+    grid=CellGrid(4e-3,4e-3,41,41);offset=20.5 .*(grid.dx,grid.dy)
+    cells(body)=artwork_cell_masks(_test_gerber_text(body*"M02*"),grid;offset)["metal"]
+    pad="D11*X0Y0D03*";apertures="%ADD10C,0*%%ADD11C,1*%"
+    marks="D10*X0Y0D03*X-1000000Y0D02*X1000000Y0D01*Y1000000D01*G75*G03*X0Y1000000I-500000J0D01*G01*"
+    disc=cells(apertures*pad)
+    @test count(disc)==count(hypot(i-21,j-21)<=.5*41/4 for i in 1:41,j in 1:41)
+    @test cells(apertures*marks*pad)==disc && cells(apertures*pad*"%LPC*%"*marks)==disc
+    @test !any(cells(apertures*marks))
+    @test length(_test_gerber_text(apertures*marks*"M02*").objects)==4
+    @test !any(cells("%SFA2B1*%"*apertures*marks))
+    # Rounded rectangle with a corner radius of half its height: two of the
+    # four edges between the corner centers have the length zero.
+    macros(edges)="%AMRR*4,1,4,-0.5,-0.5,0.5,-0.5,0.5,0.5,-0.5,0.5,-0.5,-0.5,0*1,1,1,-0.5,0*1,1,1,0.5,0*"*edges*"%"
+    edges="20,1,1,-0.5,0,0.5,0,0*20,1,1,0.5,0,0.5,0,0*20,1,1,-0.5,0,-0.5,0,0*21,1,1,0,0,0,0*"
+    member(doc)=[_gerber_member(doc,x,y) for x in -1.05:.1:1.05,y in -.55:.1:.55]
+    rounded=member(_test_gerber_text(macros(edges)*"%ADD10RR*%D10*X0Y0D03*M02*"))
+    @test rounded==[hypot(max(abs(x)-.5,0),y)<=.5 for x in -1.05:.1:1.05,y in -.55:.1:.55]
+    # Clear primitives without area take nothing away; a moire may have
+    # rings of thickness zero, only its cross hair is copper.
+    blank=raw"%AMB*1,1,1,0,0*1,0,0,0,0*21,0,1,0,0,0,0*20,0,0,-1,0,1,0,0*%%ADD10B*%D10*X0Y0D03*"
+    @test cells(blank)==disc
+    cross=cells("%AMM*6,0,0,2,0,0.2,3,0.3,2,0*%%ADD10M*%D10*X0Y0D03*")
+    @test cross==[min(abs(i-21),abs(j-21))<=.15*41/4 && max(abs(i-21),abs(j-21))<=41/4 for i in 1:41,j in 1:41]
+    @test_throws ArgumentError cells("%ADD10C,-1*%D10*X0Y0D03*")
+end

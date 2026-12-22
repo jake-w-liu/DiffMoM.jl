@@ -290,6 +290,14 @@ function _artwork_object!(objects,layer,shape,dark,attributes,max_objects)
         Dict(String(k)=>String.(v) for (k,v) in attributes)))
 end
 
+# A flash or stroke without area marks a place, for example a fiducial or
+# the board outline. It keeps its geometry and attributes but is no copper.
+_artwork_zero_size(shape)=false
+_artwork_zero_size(::_ArtworkEmpty)=true
+_artwork_zero_size(s::Union{_ArtworkCircle,_ArtworkRoundLine,_ArtworkRoundArc})=iszero(s.radius)
+_artwork_zero_size(s::_ArtworkPolygon)=any(allequal,eachrow(s.vertices))
+_artwork_zero_size(s::_ArtworkTransform)=_artwork_zero_size(s.shape)
+
 # Resolve one object's shape type once, outside its cell loop. This avoids
 # boxing x/y for dynamic dispatch at every raster sample. The exact geometric
 # predicate is unchanged and the output mask owns the only grid-sized payload.
@@ -319,6 +327,7 @@ function artwork_cell_masks(doc::PlanarArtwork,grid::CellGrid;offset=(0.,0.),
     xs=[(i-.5)*grid.dx-offset[1] for i in 1:grid.nx]
     ys=[(j-.5)*grid.dy-offset[2] for j in 1:grid.ny]
     for object in doc.objects
+        _artwork_zero_size(object.shape) && continue
         _artwork_mask_object!(masks[object.layer],object.shape,xs,ys,object.bounds,object.dark)
     end
     for layer in doc.negative_layers

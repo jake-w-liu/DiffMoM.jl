@@ -17,6 +17,7 @@ masks = artwork_cell_masks(artwork, grid; offset=(0.0, 0.0))
 
 The current reader supports C/R/O/P apertures, arithmetic aperture macros,
 nested aperture blocks, circular drawing, closed linear/circular regions,
+marks drawn with a circle of diameter zero (kept as objects, never copper),
 step and repeat, dark/clear image polarity, aperture mirror/rotation/scale,
 attributes, inch/mm units, leading/trailing zero suppression and legacy
 incremental coordinates. Macro and standard aperture holes are transparent:

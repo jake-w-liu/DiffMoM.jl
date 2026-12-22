@@ -19,6 +19,7 @@ struct _ArtworkCircleAffineArc <: _ArtworkShape
     path::_ArtworkAffineArc
     radius::Float64
 end
+_artwork_zero_size(s::_ArtworkCircleAffineArc)=iszero(s.radius)
 struct _ArtworkPolygonAffineArc <: _ArtworkShape
     path::_ArtworkAffineArc
     aperture::_ArtworkPolygon

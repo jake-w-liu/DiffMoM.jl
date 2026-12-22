@@ -14,7 +14,7 @@ _artwork_rectangle(w,h;center=(0.,0.))=_artwork_polygon([(center[1]+x,center[2]+
     (x,y) in ((-w/2,-h/2),(w/2,-h/2),(w/2,h/2),(-w/2,h/2))])
 function _artwork_butt_line(a,b,width)
     width>=0 || throw(ArgumentError("negative primitive width"))
-    d=hypot(b[1]-a[1],b[2]-a[2]);d>0 || throw(ArgumentError("zero length vector primitive"))
+    d=hypot(b[1]-a[1],b[2]-a[2]);d>0 && width>0 || return _ArtworkEmpty()
     nx,ny=width*(a[2]-b[2])/(2d),width*(b[1]-a[1])/(2d)
     return _artwork_polygon([(a[1]+nx,a[2]+ny),(b[1]+nx,b[2]+ny),
         (b[1]-nx,b[2]-ny),(a[1]-nx,a[2]-ny)])
@@ -97,7 +97,7 @@ function _gerber_macro(lines,parameters,unit)
         elseif code==6
             length(p)==9 || throw(ArgumentError("invalid legacy moire primitive"))
             center=(p[1]*unit,p[2]*unit);outer=p[3]*unit;thick=p[4]*unit;gap=p[5]*unit
-            n=Int(p[6]);outer>0 && thick>0 && gap>=0 && 0<=n<=5000 && p[7]>=0 && p[8]>=0 ||
+            n=Int(p[6]);outer>=0 && thick>=0 && gap>=0 && 0<=n<=5000 && p[7]>=0 && p[8]>=0 ||
                 throw(ArgumentError("invalid moire dimensions"))
             rings=Tuple{Bool,_ArtworkShape}[]
             for k in 0:n-1
@@ -114,7 +114,7 @@ function _gerber_macro(lines,parameters,unit)
             throw(ArgumentError("unknown Gerber macro primitive $code"))
         end
         code in (1,2,4,5,20,21,22) && !(p[1] in (0,1)) && throw(ArgumentError("macro exposure must be zero or one"))
-        push!(parts,(dark,_artwork_transform(shape;rotation)))
+        _artwork_zero_size(shape) || push!(parts,(dark,_artwork_transform(shape;rotation)))
     end
     return _ArtworkComposite(parts)
 end
@@ -125,7 +125,7 @@ function _gerber_aperture(template,parameters,macros,unit)
     end
     p=parameters;shape::_ArtworkShape=_ArtworkEmpty();holes=0
     if template=="C"
-        1<=length(p)<=3 && p[1]>0 || throw(ArgumentError("invalid circle aperture"))
+        1<=length(p)<=3 && p[1]>=0 || throw(ArgumentError("invalid circle aperture"))
         shape=_ArtworkCircle((0.,0.),p[1]*unit/2);holes=1
     elseif template in ("R","O")
         2<=length(p)<=4 && all(>(0),p[1:2]) || throw(ArgumentError("invalid rectangle/obround aperture"))
