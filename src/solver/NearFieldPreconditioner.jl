@@ -68,7 +68,9 @@ end
     ILUPreconditionerData <: AbstractPreconditionerData
 
 Stores an incomplete LU (ILU) factorization of the near-field sparse matrix.
-Uses IncompleteLU.jl's Crout ILU with drop tolerance τ.
+Uses IncompleteLU.jl's Crout ILU with drop tolerance τ. An entry (i, j) is
+dropped when its magnitude is below τ*sqrt(|Z[i,i]*Z[j,j]|), so the pattern does
+not depend on the length unit or the frequency scale.
 
 Compared to full sparse LU (`NearFieldPreconditionerData`):
 - Drops entries according to τ instead of retaining a full sparse LU
@@ -184,7 +186,34 @@ function _validate_nearfield_matrix_values(values::Vector{ComplexF64})
     return nothing
 end
 
-function _checked_nearfield_ilu(Z::SparseMatrixCSC, tau::Float64)
+# Square roots of the diagonal magnitudes. A vanishing or tiny diagonal entry falls back
+# to the largest entry of its column, so that the scaled matrix stays finite.
+function _nearfield_ilu_scales(Z::SparseMatrixCSC)
+    rows, values = rowvals(Z), nonzeros(Z)
+    scales = Vector{Float64}(undef, size(Z, 2))
+    @inbounds for column in axes(Z, 2)
+        diagonal = largest = 0.0
+        for position in nzrange(Z, column)
+            magnitude = Float64(abs(values[position]))
+            largest = max(largest, magnitude)
+            rows[position] == column && (diagonal = magnitude)
+        end
+        reference = max(diagonal, eps(Float64) * largest)
+        scales[column] = iszero(reference) ? 1.0 : sqrt(reference)
+    end
+    return scales
+end
+
+# IncompleteLU drops every entry below an absolute magnitude. The entries of a moment
+# matrix change with the length unit, the frequency and the normalization of the basis
+# functions. The factorization therefore runs on S*Z*S with S = diag(1/sqrt(|Z[j,j]|)),
+# which turns `tau` into a fraction of the diagonal entries, and is scaled back at the end.
+_checked_nearfield_ilu(Z::SparseMatrixCSC, tau::Float64) =
+    _checked_nearfield_ilu!(
+        SparseMatrixCSC(size(Z)..., Z.colptr, rowvals(Z), copy(nonzeros(Z))), tau)
+
+# Overwrites the values of `Z`.
+function _checked_nearfield_ilu!(Z::SparseMatrixCSC, tau::Float64)
     # IncompleteLU's row reader dereferences the first entry of each column,
     # and its accumulator reads the pivot even when it was never inserted.
     # Preserve structural zeros so elimination can still create a valid pivot.
@@ -204,7 +233,24 @@ function _checked_nearfield_ilu(Z::SparseMatrixCSC, tau::Float64)
         end
         Z = sparse(rows, cols, values, size(Z)...)
     end
+    scales = _nearfield_ilu_scales(Z)
+    rows, values = rowvals(Z), nonzeros(Z)
+    @inbounds for column in axes(Z, 2), position in nzrange(Z, column)
+        values[position] = values[position] / scales[rows[position]] / scales[column]
+    end
     factor = IncompleteLU.ilu(Z, τ=tau)
+    # L has a unit diagonal and U is stored by rows.
+    @inbounds for column in axes(Z, 2)
+        for position in nzrange(factor.L, column)
+            nonzeros(factor.L)[position] *=
+                scales[rowvals(factor.L)[position]] / scales[column]
+        end
+        for position in nzrange(factor.U, column)
+            nonzeros(factor.U)[position] =
+                nonzeros(factor.U)[position] * scales[rowvals(factor.U)[position]] *
+                scales[column]
+        end
+    end
     # The forward and adjoint substitutions both access U's first stored
     # entry as the pivot without a bounds check. U is stored by rows.
     U = factor.U
@@ -667,7 +713,7 @@ function _build_nearfield_preconditioner_from_entries(mesh::TriMesh, rwg::RWGDat
     nnz_ratio = (Float64(nnz(Z_nf)) / Float64(N)) / Float64(N)
 
     if factorization == :ilu
-        ilu_fac = _checked_nearfield_ilu(Z_nf, ilu_tau)
+        ilu_fac = _checked_nearfield_ilu!(Z_nf, ilu_tau)
         return ILUPreconditionerData(ilu_fac, cutoff, nnz_ratio, ilu_tau)
     else
         Z_nf_fac = lu(Z_nf)
@@ -834,7 +880,7 @@ function build_nearfield_preconditioner(A::MatrixFreeEFIEOperator, cutoff::Float
     nnz_ratio = (Float64(nnz(Z_nf)) / Float64(N)) / Float64(N)
 
     if factorization == :ilu
-        ilu_fac = _checked_nearfield_ilu(Z_nf, ilu_tau)
+        ilu_fac = _checked_nearfield_ilu!(Z_nf, ilu_tau)
         return ILUPreconditionerData(ilu_fac, cutoff, nnz_ratio, ilu_tau)
     else
         Z_nf_fac = lu(Z_nf)
@@ -1864,7 +1910,7 @@ function _build_mlfma_preconditioner_from_nearfield(A_mlfma,
 
     if factorization == :ilu
         println("  Running ILU(τ=$(ilu_tau)) on reordered matrix ($(nnz(Z_perm)) nnz)...")
-        t = @elapsed ilu_fac = _checked_nearfield_ilu(Z_perm, ilu_tau)
+        t = @elapsed ilu_fac = _checked_nearfield_ilu!(Z_perm, ilu_tau)
         inner = ILUPreconditionerData(ilu_fac, Inf, nnz_ratio, ilu_tau)
         println("  ILU done in $(round(t, digits=1))s")
     elseif factorization == :lu
