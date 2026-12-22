@@ -270,6 +270,7 @@ const FULL_REFERENCE_AFTER_CORE = [
     "test_planar_sonnet_retained_calibration_budget.jl",
     "test_conditioning_collection_budget.jl",
     "test_mlfma_preconditioner_collection.jl",
+    "test_mlfma_products.jl",
     "test_dda_wide_scratch_resources.jl",
     "test_residual_workspace.jl",
     "test_planar_retained_wide_budget.jl",

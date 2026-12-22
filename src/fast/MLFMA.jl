@@ -253,12 +253,16 @@ function _estimated_mlfma_setup_bytes(
         # theta matrix per azimuthal mode.
         total += BigInt(16) * modes * parent_ntheta * child_ntheta
 
-        # Two reusable DisaggFilterScratch instances per level transition.
+        # Two reusable DisaggFilterScratch instances per level transition, with
+        # their cosine and sine tables.
         total += BigInt(256) * modes *
                  (parent_ntheta + child_ntheta)
+        total += BigInt(32) * modes * (nphi[index] + nphi[index + 1])
 
-        # Interpolation, shifted, and filter-result ComplexF64 buffers.
+        # Interpolation, shifted, and filter-result ComplexF64 buffers, and the
+        # phase shifts of the eight child positions.
         total += BigInt(64) * (2 * parent_npts + child_npts)
+        total += BigInt(128) * parent_npts
     end
 
     # Account for Julia array/dictionary headers, alignment, and bounded setup
@@ -1346,109 +1350,20 @@ function _build_disagg_filters_all_m(parent_samp::SphereSampling,
 end
 
 """
-Apply disaggregation spectral filter using per-m θ filters.
-Decomposes data into φ Fourier modes, applies P_l^m band-limiting for each m,
-then reconstructs at child φ points. Correctly handles all m modes.
-
-data: (4, npts_parent) → result: (4, npts_child)
-"""
-function _apply_disagg_filter(data::Matrix{ComplexF64},
-                               filters_m::Vector{Matrix{Float64}},
-                               parent_samp::SphereSampling,
-                               child_samp::SphereSampling)
-    nθp, nφp = parent_samp.ntheta, parent_samp.nphi
-    nθc, nφc = child_samp.ntheta, child_samp.nphi
-    M_eff = length(filters_m) - 1  # max m index
-
-    # φ values (uniform grid with half-sample offset)
-    parent_phi = [(j - 0.5) * 2π / nφp for j in 1:nφp]
-    child_phi  = [(j - 0.5) * 2π / nφc for j in 1:nφc]
-
-    # Step 1: DFT analysis in φ at parent sampling
-    # For each θ_s and component c, compute Fourier coefficients a_m, b_m
-    # a_0 = (1/nφ) Σ_j f(φ_j)
-    # a_m = (2/nφ) Σ_j f(φ_j) cos(mφ_j)  for m > 0
-    # b_m = (2/nφ) Σ_j f(φ_j) sin(mφ_j)  for m > 0
-    a_coeff = zeros(ComplexF64, 4, nθp, M_eff + 1)  # a_m[c, θ, m+1]
-    b_coeff = zeros(ComplexF64, 4, nθp, M_eff + 1)  # b_m[c, θ, m+1]
-
-    for it in 1:nθp
-        for ip in 1:nφp
-            q = (it - 1) * nφp + ip
-            φ = parent_phi[ip]
-            @inbounds for c in 1:4
-                dval = data[c, q]
-                a_coeff[c, it, 1] += dval  # m=0
-                for m in 1:M_eff
-                    a_coeff[c, it, m + 1] += dval * cos(m * φ)
-                    b_coeff[c, it, m + 1] += dval * sin(m * φ)
-                end
-            end
-        end
-        # Normalize
-        @inbounds for c in 1:4
-            a_coeff[c, it, 1] /= nφp
-            for m in 1:M_eff
-                a_coeff[c, it, m + 1] *= 2.0 / nφp
-                b_coeff[c, it, m + 1] *= 2.0 / nφp
-            end
-        end
-    end
-
-    # Step 2: Apply per-m θ filters
-    a_out = zeros(ComplexF64, 4, nθc, M_eff + 1)
-    b_out = zeros(ComplexF64, 4, nθc, M_eff + 1)
-
-    for m in 0:M_eff
-        Ft = filters_m[m + 1]  # (nθc, nθp)
-        for it_t in 1:nθc
-            @inbounds for c in 1:4
-                va = zero(ComplexF64)
-                vb = zero(ComplexF64)
-                for it_s in 1:nθp
-                    w = Ft[it_t, it_s]
-                    va += w * a_coeff[c, it_s, m + 1]
-                    if m > 0
-                        vb += w * b_coeff[c, it_s, m + 1]
-                    end
-                end
-                a_out[c, it_t, m + 1] = va
-                b_out[c, it_t, m + 1] = vb
-            end
-        end
-    end
-
-    # Step 3: IDFT synthesis at child φ points
-    result = zeros(ComplexF64, 4, nθc * nφc)
-    for it in 1:nθc
-        for ip in 1:nφc
-            q = (it - 1) * nφc + ip
-            φ = child_phi[ip]
-            @inbounds for c in 1:4
-                val = a_out[c, it, 1]  # m=0
-                for m in 1:M_eff
-                    val += a_out[c, it, m + 1] * cos(m * φ) +
-                           b_out[c, it, m + 1] * sin(m * φ)
-                end
-                result[c, q] = val
-            end
-        end
-    end
-
-    return result
-end
-
-"""
-Pre-allocated scratch arrays for `_apply_disagg_filter!`, sized for a
-specific parent↔child level transition.
+Tables and scratch arrays of `_apply_disagg_filter!` for one parent↔child level
+transition. The tables hold `cos(mφ)` and `sin(mφ)` of the azimuthal modes
+`m = 0, …, M_eff` at the φ samples. Those of the parent sampling include the
+weights of the Fourier analysis.
 """
 struct DisaggFilterScratch
     a_coeff::Array{ComplexF64,3}   # (4, nθ_parent, M_eff+1)
     b_coeff::Array{ComplexF64,3}   # (4, nθ_parent, M_eff+1)
     a_out::Array{ComplexF64,3}     # (4, nθ_child,  M_eff+1)
     b_out::Array{ComplexF64,3}     # (4, nθ_child,  M_eff+1)
-    parent_phi::Vector{Float64}    # uniform φ grid at parent sampling
-    child_phi::Vector{Float64}     # uniform φ grid at child sampling
+    parent_cos::Matrix{Float64}    # (M_eff+1, nφ_parent)
+    parent_sin::Matrix{Float64}
+    child_cos::Matrix{Float64}     # (M_eff+1, nφ_child)
+    child_sin::Matrix{Float64}
 end
 
 function DisaggFilterScratch(parent_samp::SphereSampling,
@@ -1456,185 +1371,105 @@ function DisaggFilterScratch(parent_samp::SphereSampling,
                               M_eff::Int)
     nθp, nφp = parent_samp.ntheta, parent_samp.nphi
     nθc, nφc = child_samp.ntheta, child_samp.nphi
+    weight(m) = (m == 0 ? 1.0 : 2.0) / nφp
     return DisaggFilterScratch(
         zeros(ComplexF64, 4, nθp, M_eff + 1),
         zeros(ComplexF64, 4, nθp, M_eff + 1),
         zeros(ComplexF64, 4, nθc, M_eff + 1),
         zeros(ComplexF64, 4, nθc, M_eff + 1),
-        [(j - 0.5) * 2π / nφp for j in 1:nφp],
-        [(j - 0.5) * 2π / nφc for j in 1:nφc],
+        [weight(m) * cos(m * (j - 0.5) * 2π / nφp) for m in 0:M_eff, j in 1:nφp],
+        [weight(m) * sin(m * (j - 0.5) * 2π / nφp) for m in 0:M_eff, j in 1:nφp],
+        [cos(m * (j - 0.5) * 2π / nφc) for m in 0:M_eff, j in 1:nφc],
+        [sin(m * (j - 0.5) * 2π / nφc) for m in 0:M_eff, j in 1:nφc],
     )
 end
 
+# a[c, θ, m] = Σ_φ cosines[m, φ] data[c, (θ, φ)], and b with the sines.
+function _phi_samples_to_modes!(a::Array{ComplexF64,3}, b::Array{ComplexF64,3},
+                                data::Matrix{ComplexF64},
+                                cosines::Matrix{Float64}, sines::Matrix{Float64})
+    fill!(a, zero(ComplexF64))
+    fill!(b, zero(ComplexF64))
+    nmodes, nφ = size(cosines)
+    @inbounds for it in axes(a, 2), ip in 1:nφ
+        q = (it - 1) * nφ + ip
+        for m in 1:nmodes
+            wc, ws = cosines[m, ip], sines[m, ip]
+            @simd ivdep for c in 1:4
+                a[c, it, m] += wc * data[c, q]
+                b[c, it, m] += ws * data[c, q]
+            end
+        end
+    end
+    return nothing
+end
+
+# data[c, (θ, φ)] = Σ_m cosines[m, φ] a[c, θ, m] + sines[m, φ] b[c, θ, m].
+function _modes_to_phi_samples!(data::Matrix{ComplexF64},
+                                a::Array{ComplexF64,3}, b::Array{ComplexF64,3},
+                                cosines::Matrix{Float64}, sines::Matrix{Float64})
+    fill!(data, zero(ComplexF64))
+    nmodes, nφ = size(cosines)
+    @inbounds for it in axes(a, 2), ip in 1:nφ
+        q = (it - 1) * nφ + ip
+        for m in 1:nmodes
+            wc, ws = cosines[m, ip], sines[m, ip]
+            @simd ivdep for c in 1:4
+                data[c, q] += wc * a[c, it, m] + ws * b[c, it, m]
+            end
+        end
+    end
+    return data
+end
+
+# target[:, θt, m] = Σ_θs op(F_m)[θt, θs] source[:, θs, m]
+function _filter_theta_modes!(target::Array{ComplexF64,3}, source::Array{ComplexF64,3},
+                              filters_m::Vector{Matrix{Float64}}, op::F) where {F}
+    fill!(target, zero(ComplexF64))
+    for m in eachindex(filters_m)
+        filter = op(filters_m[m])
+        @inbounds for is in axes(source, 2), it in axes(target, 2)
+            w = filter[it, is]
+            @simd ivdep for c in 1:4
+                target[c, it, m] += w * source[c, is, m]
+            end
+        end
+    end
+    return nothing
+end
+
 """
-In-place variant of `_apply_disagg_filter` that writes into pre-allocated
-`result` (4, nθc*nφc) and uses `scratch` buffers to avoid heap allocations.
+Apply the spectral filter of a level transition with per-m θ filters.
+Decomposes `data` (4, npts_parent) into φ Fourier modes, applies P_l^m
+band-limiting for each m, then reconstructs `result` (4, npts_child) at the
+child φ points.
 """
 function _apply_disagg_filter!(result::Matrix{ComplexF64},
                                 data::Matrix{ComplexF64},
                                 filters_m::Vector{Matrix{Float64}},
-                                parent_samp::SphereSampling,
-                                child_samp::SphereSampling,
                                 scratch::DisaggFilterScratch)
-    nθp, nφp = parent_samp.ntheta, parent_samp.nphi
-    nθc, nφc = child_samp.ntheta, child_samp.nphi
-    M_eff = length(filters_m) - 1
-
-    a_coeff = scratch.a_coeff
-    b_coeff = scratch.b_coeff
-    a_out   = scratch.a_out
-    b_out   = scratch.b_out
-
-    fill!(a_coeff, zero(ComplexF64))
-    fill!(b_coeff, zero(ComplexF64))
-    fill!(a_out, zero(ComplexF64))
-    fill!(b_out, zero(ComplexF64))
-    fill!(result, zero(ComplexF64))
-
-    # Step 1: DFT analysis in φ at parent sampling
-    for it in 1:nθp
-        for ip in 1:nφp
-            q = (it - 1) * nφp + ip
-            φ = scratch.parent_phi[ip]
-            @inbounds for c in 1:4
-                dval = data[c, q]
-                a_coeff[c, it, 1] += dval
-                for m in 1:M_eff
-                    a_coeff[c, it, m + 1] += dval * cos(m * φ)
-                    b_coeff[c, it, m + 1] += dval * sin(m * φ)
-                end
-            end
-        end
-        @inbounds for c in 1:4
-            a_coeff[c, it, 1] /= nφp
-            for m in 1:M_eff
-                a_coeff[c, it, m + 1] *= 2.0 / nφp
-                b_coeff[c, it, m + 1] *= 2.0 / nφp
-            end
-        end
-    end
-
-    # Step 2: Apply per-m θ filters
-    for m in 0:M_eff
-        Ft = filters_m[m + 1]
-        for it_t in 1:nθc
-            @inbounds for c in 1:4
-                va = zero(ComplexF64)
-                vb = zero(ComplexF64)
-                for it_s in 1:nθp
-                    w = Ft[it_t, it_s]
-                    va += w * a_coeff[c, it_s, m + 1]
-                    if m > 0
-                        vb += w * b_coeff[c, it_s, m + 1]
-                    end
-                end
-                a_out[c, it_t, m + 1] = va
-                b_out[c, it_t, m + 1] = vb
-            end
-        end
-    end
-
-    # Step 3: IDFT synthesis at child φ points
-    for it in 1:nθc
-        for ip in 1:nφc
-            q = (it - 1) * nφc + ip
-            φ = scratch.child_phi[ip]
-            @inbounds for c in 1:4
-                val = a_out[c, it, 1]
-                for m in 1:M_eff
-                    val += a_out[c, it, m + 1] * cos(m * φ) +
-                           b_out[c, it, m + 1] * sin(m * φ)
-                end
-                result[c, q] = val
-            end
-        end
-    end
-
-    return result
+    _phi_samples_to_modes!(scratch.a_coeff, scratch.b_coeff, data,
+                           scratch.parent_cos, scratch.parent_sin)
+    _filter_theta_modes!(scratch.a_out, scratch.a_coeff, filters_m, identity)
+    _filter_theta_modes!(scratch.b_out, scratch.b_coeff, filters_m, identity)
+    return _modes_to_phi_samples!(result, scratch.a_out, scratch.b_out,
+                                  scratch.child_cos, scratch.child_sin)
 end
 
 """
-Adjoint of `_apply_disagg_filter!`.
-
-The forward filter maps data from `parent_samp` to `child_samp`. This routine
-maps a cotangent on the child grid back to the parent grid by reversing the
-Fourier synthesis, per-mode theta filtering, and Fourier analysis steps.
+Adjoint of `_apply_disagg_filter!`: maps a cotangent on the child grid back to
+the parent grid by reversing the three steps.
 """
 function _apply_disagg_filter_adjoint!(result::Matrix{ComplexF64},
                                        data::Matrix{ComplexF64},
                                        filters_m::Vector{Matrix{Float64}},
-                                       parent_samp::SphereSampling,
-                                       child_samp::SphereSampling,
                                        scratch::DisaggFilterScratch)
-    nθp, nφp = parent_samp.ntheta, parent_samp.nphi
-    nθc, nφc = child_samp.ntheta, child_samp.nphi
-    M_eff = length(filters_m) - 1
-
-    a_coeff = scratch.a_coeff
-    b_coeff = scratch.b_coeff
-    a_out   = scratch.a_out
-    b_out   = scratch.b_out
-
-    fill!(a_coeff, zero(ComplexF64))
-    fill!(b_coeff, zero(ComplexF64))
-    fill!(a_out, zero(ComplexF64))
-    fill!(b_out, zero(ComplexF64))
-    fill!(result, zero(ComplexF64))
-
-    # Reverse of IDFT synthesis at child phi points.
-    for it in 1:nθc
-        for ip in 1:nφc
-            q = (it - 1) * nφc + ip
-            φ = scratch.child_phi[ip]
-            @inbounds for c in 1:4
-                dval = data[c, q]
-                a_out[c, it, 1] += dval
-                for m in 1:M_eff
-                    a_out[c, it, m + 1] += dval * cos(m * φ)
-                    b_out[c, it, m + 1] += dval * sin(m * φ)
-                end
-            end
-        end
-    end
-
-    # Reverse of per-m theta filtering.
-    for m in 0:M_eff
-        Ft = filters_m[m + 1]
-        for it_p in 1:nθp
-            @inbounds for c in 1:4
-                va = zero(ComplexF64)
-                vb = zero(ComplexF64)
-                for it_c in 1:nθc
-                    w = Ft[it_c, it_p]
-                    va += w * a_out[c, it_c, m + 1]
-                    if m > 0
-                        vb += w * b_out[c, it_c, m + 1]
-                    end
-                end
-                a_coeff[c, it_p, m + 1] = va
-                b_coeff[c, it_p, m + 1] = vb
-            end
-        end
-    end
-
-    # Reverse of DFT analysis at parent phi points.
-    for it in 1:nθp
-        for ip in 1:nφp
-            q = (it - 1) * nφp + ip
-            φ = scratch.parent_phi[ip]
-            @inbounds for c in 1:4
-                val = a_coeff[c, it, 1] / nφp
-                for m in 1:M_eff
-                    val += (2.0 / nφp) *
-                           (a_coeff[c, it, m + 1] * cos(m * φ) +
-                            b_coeff[c, it, m + 1] * sin(m * φ))
-                end
-                result[c, q] = val
-            end
-        end
-    end
-
-    return result
+    _phi_samples_to_modes!(scratch.a_out, scratch.b_out, data,
+                           scratch.child_cos, scratch.child_sin)
+    _filter_theta_modes!(scratch.a_coeff, scratch.a_out, filters_m, transpose)
+    _filter_theta_modes!(scratch.b_coeff, scratch.b_out, filters_m, transpose)
+    return _modes_to_phi_samples!(result, scratch.a_coeff, scratch.b_coeff,
+                                  scratch.parent_cos, scratch.parent_sin)
 end
 
 # ─── Workspace structs for allocation-free mul! ────────────────
@@ -1660,6 +1495,8 @@ mutable struct MLFMAWorkspace
     shifted_buf::Vector{Matrix{ComplexF64}}
     # Per-level-transition scratch: filter result (4, child_npts) for disaggregation
     filter_result::Vector{Matrix{ComplexF64}}
+    # Per-level-transition phases of the shift child → parent center (parent_npts, 8)
+    shift_phases::Vector{Matrix{ComplexF64}}
     # Input snapshot used only when x and y overlap.
     input_copy::Vector{ComplexF64}
     # Lazily sized unscaled-product buffer, also used by scalar indexing.
@@ -1676,14 +1513,32 @@ MLFMAWorkspace(
     interp_result::Vector{Matrix{ComplexF64}},
     shifted_buf::Vector{Matrix{ComplexF64}},
     filter_result::Vector{Matrix{ComplexF64}},
+    shift_phases::Vector{Matrix{ComplexF64}},
     input_copy::Vector{ComplexF64},
 ) = MLFMAWorkspace(
     agg, incoming, agg_disagg_scratch, disagg_disagg_scratch,
-    interp_result, shifted_buf, filter_result, input_copy,
+    interp_result, shifted_buf, filter_result, shift_phases, input_copy,
     ComplexF64[], ReentrantLock(),
 )
 
-function _build_mlfma_workspace(octree::Octree,
+# Position 1–8 of a box in its parent, the column of `shift_phases`.
+@inline _child_position(box) =
+    1 + (box.ijk[1] & 1) + 2 * (box.ijk[2] & 1) + 4 * (box.ijk[3] & 1)
+
+# exp(jk k̂·d) with d from the parent center to the center of each child position.
+function _child_shift_phases(sampling::SphereSampling, k::Float64, child_edge::Float64)
+    phases = Matrix{ComplexF64}(undef, sampling.npts, 8)
+    for position in 1:8
+        d = child_edge * Vec3(ntuple(axis -> (((position - 1) >> (axis - 1)) & 1) - 0.5, 3))
+        for q in 1:sampling.npts
+            kh = Vec3(sampling.khat[1, q], sampling.khat[2, q], sampling.khat[3, q])
+            phases[q, position] = cis(k * dot(kh, d))
+        end
+    end
+    return phases
+end
+
+function _build_mlfma_workspace(octree::Octree, k::Float64,
                                  samplings::Vector{SphereSampling},
                                  agg_filters::Vector{Vector{Matrix{Float64}}},
                                  disagg_filters::Vector{Vector{Matrix{Float64}}})
@@ -1707,6 +1562,7 @@ function _build_mlfma_workspace(octree::Octree,
     interp_result_vec = Vector{Matrix{ComplexF64}}(undef, n_transitions)
     shifted_buf_vec = Vector{Matrix{ComplexF64}}(undef, n_transitions)
     filter_result_vec = Vector{Matrix{ComplexF64}}(undef, n_transitions)
+    shift_phases = Vector{Matrix{ComplexF64}}(undef, n_transitions)
 
     for i in 1:n_transitions
         # interp_idx = i corresponds to l-1 where l goes from 2 to nL-1
@@ -1736,12 +1592,14 @@ function _build_mlfma_workspace(octree::Octree,
         shifted_buf_vec[i] = zeros(ComplexF64, 4, parent_samp.npts)
         # Filter result: (4, child_npts) for disaggregation
         filter_result_vec[i] = zeros(ComplexF64, 4, child_samp.npts)
+        shift_phases[i] = _child_shift_phases(
+            parent_samp, k, octree.levels[i + 2].edge_length)
     end
 
     return MLFMAWorkspace(agg, incoming,
                            agg_disagg_scratch, disagg_disagg_scratch,
                            interp_result_vec, shifted_buf_vec, filter_result_vec,
-                           zeros(ComplexF64, length(octree.perm)))
+                           shift_phases, zeros(ComplexF64, length(octree.perm)))
 end
 
 # ─── MLFMAOperator ──────────────────────────────────────────────
@@ -2092,7 +1950,7 @@ function build_mlfma_operator(mesh::TriMesh, rwg::RWGData, k::Float64;
 
     prefactor = -k^2 * eta0 / (16π^2)
 
-    workspace = _build_mlfma_workspace(octree, samplings, agg_filters, disagg_filters)
+    workspace = _build_mlfma_workspace(octree, k, samplings, agg_filters, disagg_filters)
 
     return MLFMAOperator(octree, Z_near, k, eta0, prefactor,
                           samplings, trans_factors, trans_plans, bf_patterns,
@@ -2101,21 +1959,27 @@ function build_mlfma_operator(mesh::TriMesh, rwg::RWGData, k::Float64;
                           max_exact_combine_work, rx_patterns, formulation)
 end
 
-# ─── Phase shift helper ─────────────────────────────────────────
+# ─── Level helpers of the matvec ────────────────────────────────
 
 """
-Apply phase shift exp(±jk k̂·d) to a 4×npts aggregation/incoming array.
-`sign` should be +1.0 for aggregation (sending) or -1.0 for disaggregation.
+Apply the phases of the shift from the box centers at `position` in their parent to
+the parent center to a 4×npts array. The conjugate phases shift back.
 """
-function _apply_phase_shift!(data::Matrix{ComplexF64}, sampling::SphereSampling,
-                              k::Float64, d::Vec3, sign::Float64)
-    for q in 1:sampling.npts
-        kh = Vec3(sampling.khat[1, q], sampling.khat[2, q], sampling.khat[3, q])
-        phase = exp(im * sign * k * dot(kh, d))
-        @inbounds for c in 1:4
+function _apply_phase_shift!(data::Matrix{ComplexF64}, phases::Matrix{ComplexF64},
+                              position::Int, conjugate::Bool)
+    @inbounds for q in axes(data, 2)
+        phase = phases[q, position]
+        conjugate && (phase = conj(phase))
+        for c in 1:4
             data[c, q] *= phase
         end
     end
+end
+
+# Levels above the coarsest translation transfer nothing between boxes.
+function _coarsest_translation_level(A::MLFMAOperator)
+    index = findfirst(plan -> !isempty(plan.src_idx), A.trans_plans)
+    return index === nothing ? A.octree.nLevels + 1 : index + 1
 end
 
 # ─── Forward matvec ─────────────────────────────────────────────
@@ -2628,6 +2492,9 @@ function _mlfma_forward_product!(
     mul!(product, A.Z_near, x,
          one(ComplexF64), zero(ComplexF64))
 
+    coarsest = _coarsest_translation_level(A)
+    coarsest <= nL || return product
+
     # 2. Aggregation at leaf level
     leaf_level = A.octree.levels[nL]
     leaf_samp = A.samplings[nL - 1]
@@ -2650,11 +2517,9 @@ function _mlfma_forward_product!(
     end
 
     # Bottom-up aggregation: spectral filter, then phase shift
-    for l in (nL - 1):-1:2
+    for l in (nL - 1):-1:coarsest
         parent_level = A.octree.levels[l]
         child_level = A.octree.levels[l + 1]
-        parent_samp = A.samplings[l - 1]
-        child_samp = A.samplings[l]
         nboxes_p = length(parent_level.boxes)
         interp_idx = l - 1
 
@@ -2666,29 +2531,27 @@ function _mlfma_forward_product!(
         for (ci, cbox) in enumerate(child_level.boxes)
             pid = cbox.parent
             pid > 0 || continue
-            pbox = parent_level.boxes[pid]
-            d = cbox.center - pbox.center
 
             # Step 1: Spectral interpolation from child to parent sampling
             interp_buf = ws.interp_result[interp_idx]
             if !isempty(A.agg_filters) && interp_idx <= length(A.agg_filters)
                 _apply_disagg_filter!(interp_buf, agg[l][ci],
                                        A.agg_filters[interp_idx],
-                                       child_samp, parent_samp,
                                        ws.agg_disagg_scratch[interp_idx])
             else
                 copyto!(interp_buf, agg[l][ci])
             end
 
             # Step 2: Phase shift child → parent center (at parent sampling)
-            _apply_phase_shift!(interp_buf, parent_samp, A.k, d, 1.0)
+            _apply_phase_shift!(interp_buf, ws.shift_phases[interp_idx],
+                                _child_position(cbox), false)
 
             agg[l - 1][pid] .+= interp_buf
         end
     end
 
     # 3. Translation at each level
-    for l in 2:nL
+    for l in coarsest:nL
         level = A.octree.levels[l]
         samp = A.samplings[l - 1]
         nboxes = length(level.boxes)
@@ -2717,30 +2580,25 @@ function _mlfma_forward_product!(
     end
 
     # 4. Disaggregation (top-down): phase shift first, then spectral filter
-    for l in 2:nL-1
-        parent_level = A.octree.levels[l]
+    for l in coarsest:nL-1
         child_level = A.octree.levels[l + 1]
-        parent_samp = A.samplings[l - 1]
         interp_idx = l - 1
 
         for (ci, cbox) in enumerate(child_level.boxes)
             pid = cbox.parent
             pid > 0 || continue
-            pbox = parent_level.boxes[pid]
-            d = cbox.center - pbox.center
 
             # Step 1: Phase shift parent → child center (at parent sampling)
             shifted = ws.shifted_buf[interp_idx]
             copyto!(shifted, incoming[l - 1][pid])
-            _apply_phase_shift!(shifted, parent_samp, A.k, d, -1.0)
+            _apply_phase_shift!(shifted, ws.shift_phases[interp_idx],
+                                _child_position(cbox), true)
 
             # Step 2: Spectral filter from parent to child sampling (band-limiting)
             if !isempty(A.disagg_filters) && interp_idx <= length(A.disagg_filters)
-                child_samp = A.samplings[l]
                 filtered = ws.filter_result[interp_idx]
                 _apply_disagg_filter!(filtered, shifted,
                                        A.disagg_filters[interp_idx],
-                                       parent_samp, child_samp,
                                        ws.disagg_disagg_scratch[interp_idx])
             else
                 filtered = shifted
@@ -2902,11 +2760,14 @@ function _mlfma_adjoint_product!(
     mul!(product, adjoint(A.op.Z_near), x,
          one(ComplexF64), zero(ComplexF64))
 
+    coarsest = _coarsest_translation_level(A.op)
+    coarsest <= nL || return product
+
     leaf_level = A.op.octree.levels[nL]
     leaf_samp = A.op.samplings[nL - 1]
 
     # Clear all far-field adjoint buffers before accumulating cotangents.
-    for idx in 1:(nL - 1)
+    for idx in (coarsest - 1):(nL - 1)
         for bi in eachindex(agg[idx])
             fill!(agg[idx][bi], zero(ComplexF64))
         end
@@ -2935,30 +2796,25 @@ function _mlfma_adjoint_product!(
 
     # Reverse of top-down disaggregation: child incoming cotangents accumulate
     # into parent incoming cotangents.
-    for l in (nL - 1):-1:2
-        parent_level = A.op.octree.levels[l]
+    for l in (nL - 1):-1:coarsest
         child_level = A.op.octree.levels[l + 1]
-        parent_samp = A.op.samplings[l - 1]
-        child_samp = A.op.samplings[l]
         interp_idx = l - 1
 
         for (ci, cbox) in enumerate(child_level.boxes)
             pid = cbox.parent
             pid > 0 || continue
-            pbox = parent_level.boxes[pid]
-            d = cbox.center - pbox.center
 
             shifted = ws.shifted_buf[interp_idx]
             if !isempty(A.op.disagg_filters) && interp_idx <= length(A.op.disagg_filters)
                 _apply_disagg_filter_adjoint!(shifted, incoming[l][ci],
                                               A.op.disagg_filters[interp_idx],
-                                              parent_samp, child_samp,
                                               ws.disagg_disagg_scratch[interp_idx])
             else
                 copyto!(shifted, incoming[l][ci])
             end
 
-            _apply_phase_shift!(shifted, parent_samp, A.op.k, d, 1.0)
+            _apply_phase_shift!(shifted, ws.shift_phases[interp_idx],
+                                _child_position(cbox), false)
 
             incoming[l - 1][pid] .+= shifted
         end
@@ -2966,7 +2822,7 @@ function _mlfma_adjoint_product!(
 
     # Reverse of translation: destination incoming cotangents accumulate into
     # source aggregation cotangents.
-    for l in 2:nL
+    for l in coarsest:nL
         level = A.op.octree.levels[l]
         samp = A.op.samplings[l - 1]
         nboxes = length(level.boxes)
@@ -2991,28 +2847,23 @@ function _mlfma_adjoint_product!(
 
     # Reverse of bottom-up aggregation: parent aggregation cotangents accumulate
     # into child aggregation cotangents.
-    for l in 2:nL-1
-        parent_level = A.op.octree.levels[l]
+    for l in coarsest:nL-1
         child_level = A.op.octree.levels[l + 1]
-        parent_samp = A.op.samplings[l - 1]
-        child_samp = A.op.samplings[l]
         interp_idx = l - 1
 
         for (ci, cbox) in enumerate(child_level.boxes)
             pid = cbox.parent
             pid > 0 || continue
-            pbox = parent_level.boxes[pid]
-            d = cbox.center - pbox.center
 
             shifted = ws.shifted_buf[interp_idx]
             copyto!(shifted, agg[l - 1][pid])
-            _apply_phase_shift!(shifted, parent_samp, A.op.k, d, -1.0)
+            _apply_phase_shift!(shifted, ws.shift_phases[interp_idx],
+                                _child_position(cbox), true)
 
             if !isempty(A.op.agg_filters) && interp_idx <= length(A.op.agg_filters)
                 filtered = ws.filter_result[interp_idx]
                 _apply_disagg_filter_adjoint!(filtered, shifted,
                                               A.op.agg_filters[interp_idx],
-                                              child_samp, parent_samp,
                                               ws.agg_disagg_scratch[interp_idx])
             else
                 filtered = shifted

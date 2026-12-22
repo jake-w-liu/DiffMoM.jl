@@ -150,7 +150,8 @@ Lagrange interpolation on GL nodes assumes polynomial structure, causing errors 
 
 ### 5.2 The Correct Approach: DFT → Per-$m$ Filter → IDFT
 
-The `_apply_disagg_filter` function implements the rigorous approach:
+The `_apply_disagg_filter!` function implements the rigorous approach. The cosines and
+sines of both $\phi$ grids are tabulated once for each level transition:
 
 1. **DFT analysis in $\phi$**: Decompose data into Fourier modes $a_m, b_m$
 2. **Per-$m$ θ filter**: Apply associated Legendre $P_l^m$ filter for each $m$:
@@ -318,7 +319,7 @@ Because performance is highly geometry- and parameter-dependent, use a reproduci
 | MLFMA operator | `src/fast/MLFMA.jl` | `build_mlfma_operator`, `MLFMAOperator` |
 | Radiation patterns | `src/fast/MLFMA.jl` | `compute_bf_radiation_patterns` |
 | Translation factors | `src/fast/MLFMA.jl` | `compute_translation_factor` |
-| Per-$m$ spectral filters | `src/fast/MLFMA.jl` | `_apply_disagg_filter`, `_build_theta_filter_m` |
+| Per-$m$ spectral filters | `src/fast/MLFMA.jl` | `_apply_disagg_filter!`, `_build_theta_filter_m` |
 | Spherical sampling | `src/fast/MLFMA.jl` | `make_sphere_sampling`, `SphereSampling` |
 | Matvec | `src/fast/MLFMA.jl` | `mul!(y, A::MLFMAOperator, x)` |
 | Workflow preconditioner path | `src/solver/NearFieldPreconditioner.jl` | `build_nearfield_preconditioner(A_mlfma.Z_near; ...)` |
