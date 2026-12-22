@@ -14,7 +14,10 @@ export compute_nearfield, compute_nearfield_h, compute_total_field
 const _DEFAULT_MAX_NEARFIELD_WORK_BYTES = 512 * 1024 * 1024
 const _DEFAULT_MAX_NEARFIELD_INTERACTION_TERMS = 200_000_000
 const _DEFAULT_MAX_NEARFIELD_EXACT_WORK = 20_000_000
+# Bits that keep every digit of a sum over the whole range of Float64, and bits for a
+# finite sum that only cancels, as on a symmetry axis.
 const _NEARFIELD_EXACT_PRECISION = 8704
+const _NEARFIELD_CANCELLATION_PRECISION = 256
 const _NEARFIELD_TOTAL_CANCELLATION_THRESHOLD = sqrt(eps(Float64))
 # Triangles closer than this many triangle sizes have their static kernels
 # integrated in closed form. Beyond it the product rule is accurate.
@@ -1497,7 +1500,8 @@ function _compute_nearfield_matrix(mesh::TriMesh, rwg::RWGData,
                 k,
                 eta0,
                 quad_order,
-                i,
+                i;
+                precision=_nearfield_retry_precision(exact_required[i]),
             )
         end
     end
@@ -1588,6 +1592,9 @@ end
            offset, distance
 end
 
+_nearfield_retry_precision(overflows::Bool) =
+    overflows ? _NEARFIELD_EXACT_PRECISION : _NEARFIELD_CANCELLATION_PRECISION
+
 @noinline function _compute_total_field_point_exact(
         mesh::TriMesh,
         rwg::RWGData,
@@ -1598,8 +1605,9 @@ end
         k,
         eta0::Float64,
         quad_order::Int,
-        observation_index::Int)
-    return setprecision(BigFloat, _NEARFIELD_EXACT_PRECISION) do
+        observation_index::Int;
+        precision::Int=_NEARFIELD_EXACT_PRECISION)
+    return setprecision(BigFloat, precision) do
         complex_big = Complex{BigFloat}
         observation_big = SVector{3,BigFloat}(
             BigFloat(observation[1]),
@@ -1847,7 +1855,8 @@ function _compute_total_field_matrix(mesh::TriMesh, rwg::RWGData,
         _compute_total_field_point_exact(
             mesh, rwg, I_coeffs, excitation,
             observation_points[i], incident_field(i), k, eta0,
-            quad_order, i)
+            quad_order, i;
+            precision=_nearfield_retry_precision(exact_required[i]))
     end
     all(isfinite, E_total) ||
         error("compute_total_field produced non-finite field values.")
