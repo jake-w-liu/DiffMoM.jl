@@ -110,3 +110,19 @@ end
     @test DiffMoM._planar_hybrid_conformal_owned_payload(bounded)<oldcoeffbytes-1
     @test_throws ArgumentError planar_conformal_ufft_operator(prob,2e9;nx,ny,mx,my,max_bytes=oldcoeffbytes÷2-1)
 end
+
+@testset "conformal FFT solve continues until the voltage residual is small" begin
+    # Below resonance the reaction of a loop current is a small difference of
+    # charge reactions. One GMRES solve stopped here at 7e-9 for 1 GHz and at
+    # 1e-6 for 100 MHz.
+    coarse,nx,ny=conformal_ufft_fixture()
+    prob=PlanarConformalProblem(coarse.stack,planar_refine_conformal_uniform(coarse.mesh,1),coarse.ports)
+    for frequency in (1e9,1e8)
+        dense=solve_planar_conformal(prob,frequency;mx=4nx,my=4ny)
+        fast=solve_planar_conformal(prob,frequency;method=:ufft,nx=2nx,ny=2ny)
+        @test maximum(fast.relative_residuals)<=1e-9
+        @test fast.y≈dense.y rtol=1e-8
+        @test all(<=(8length(prob.basis.width)),fast.iterations)
+    end
+    @test_throws ErrorException solve_planar_conformal(prob,1e9;method=:ufft,nx=2nx,ny=2ny,maxiter=20)
+end

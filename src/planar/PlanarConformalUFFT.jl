@@ -282,7 +282,12 @@ PlanarConformalUFFTResult(prob::PlanarConformalProblem,freq,omega,A,X,Y,S,iterat
 
 """Solve genuine lattice triangles by bounded restarted GMRES. The exact
 FFT diagonal supplies a trace-normalized Jacobi preconditioner. `rtol` gates
-an independently recomputed complete operator residual in voltage units.
+an independently recomputed complete operator residual in voltage units;
+while it is above `rtol`, GMRES is applied again to what is left. `maxiter`
+bounds all iterations of a port together (0: eight per unknown). At very low
+frequency, about 10 MHz for structures of a few millimeters, rounding of the
+charge reactions alone exceeds the default `rtol`; the error then gives the
+residual that was reached.
 `nx,ny` declare the physical vertex lattice; no geometry is rasterized."""
 function solve_planar_conformal_ufft(prob::PlanarConformalProblem,freq::Number;
         rtol::Real=1e-9,maxiter::Integer=0,memory::Integer=50,restart::Bool=true,
@@ -294,7 +299,7 @@ function solve_planar_conformal_ufft(prob::PlanarConformalProblem,freq::Number;
         throw(ArgumentError("conformal FFT solve needs ports and valid Krylov limits"))
     mem=restart ? min(BigInt(memory),BigInt(nb)) : max(BigInt(memory),maxiter==0 ? 2BigInt(nb) : BigInt(maxiter))
     reserve=_checked_payload_sum("conformal FFT solve",
-        _checked_array_payload_bytes(ComplexF64,nb,mem+12),_checked_array_payload_bytes(ComplexF64,mem+1,mem),
+        _checked_array_payload_bytes(ComplexF64,nb,mem+15),_checked_array_payload_bytes(ComplexF64,mem+1,mem),
         _checked_array_payload_bytes(ComplexF64,nb,np),_checked_array_payload_bytes(ComplexF64,5,np,np),
         _checked_array_payload_bytes(Float64,4,nb),_checked_array_payload_bytes(Int,16,nb),
         _checked_array_payload_bytes(Float64,2,np),_checked_array_payload_bytes(Int,np),
@@ -307,16 +312,29 @@ function solve_planar_conformal_ufft(prob::PlanarConformalProblem,freq::Number;
     N=precondition ? Diagonal(weights./d) : I
     X=Matrix{ComplexF64}(undef,nb,np);Y=zeros(ComplexF64,np,np);iterations=zeros(Int,np);residuals=zeros(Float64,np)
     rhs=zeros(ComplexF64,nb);residual=similar(rhs)
+    total_limit=maxiter==0 ? 8nb : Int(maxiter);solve_limit=maxiter==0 ? 2nb : Int(maxiter)
+    krylov(b,itmax)=Krylov.gmres(A,b;rtol=Float64(rtol)/10,atol=0.,itmax,
+        memory=min(Int(memory),nb),restart,reorthogonalization=true,M=D,N)
     for p in 1:np
         for b in 1:nb
             rhs[b]=prob.basis.port[b]==p ? -prob.basis.port_sign[b]*weights[b] : 0.0im
         end
-        x,stats=Krylov.gmres(A,rhs;rtol=Float64(rtol)/10,atol=0.,itmax=Int(maxiter),
-            memory=min(Int(memory),nb),restart,reorthogonalization=true,M=D,N)
-        mul!(residual,A,x);residual.-=rhs
-        relative=norm(residual./weights)/norm(rhs./weights)
-        isfinite(relative) && relative<=rtol || throw(ErrorException("conformal FFT port $p failed full voltage residual $relative > $rtol after $(stats.niter) iterations"))
-        X[:,p].=x;iterations[p]=stats.niter;residuals[p]=relative
+        x,stats=krylov(rhs,solve_limit)
+        count=stats.niter;rhsnorm=norm(rhs./weights);relative=Inf
+        # At low frequency the charge reactions of a loop current cancel. The
+        # residual that GMRES tracks then falls below the one of the equations.
+        # Solve for the rest as long as this at least halves it.
+        while true
+            previous=relative
+            mul!(residual,A,x);residual.-=rhs
+            relative=_planar_projection_voltage_residual(residual,weights,rhsnorm)
+            isfinite(relative) && rtol<relative<=previous/2 && count<total_limit || break
+            residual.*=-1
+            correction,stats=krylov(residual,min(solve_limit,total_limit-count))
+            x.+=correction;count+=stats.niter
+        end
+        isfinite(relative) && relative<=rtol || throw(ErrorException("conformal FFT port $p failed full voltage residual $relative > $rtol after $count iterations"))
+        X[:,p].=x;iterations[p]=count;residuals[p]=relative
         for b in 1:nb
             q=prob.basis.port[b];q==0 || (Y[q,p]+=prob.basis.port_sign[b]*weights[b]*x[b])
         end
