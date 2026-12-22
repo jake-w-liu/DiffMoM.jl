@@ -253,7 +253,11 @@ thru-standards sharing the port's wall-edge cross-section
 unique section, cached, with user modal-grid overrides rescaled as a
 density on each standard's own feed length). `-d` removes
 every wall launch even without `DRP` records (Lite de-embeds `nodrp`
-identically); `FIX` unrolls the declared length and keeps the native
+identically). Ports that share a number, or carry it with a minus sign, are
+de-embedded one by one, each with its own strip, metal and plane, and joined
+afterwards; a user `calibration`, which has one entry per number, is refused
+for them. Every strip is characterized alone, so the coupling between close
+feeds on one wall is not removed. `FIX` unrolls the declared length and keeps the native
 too-short diagnostic below five half-cells; `LINK` resolves the plane
 through a zero-based vertex of the referenced polygon (its id, or its
 position in the file when no polygon has that id)
@@ -1797,6 +1801,7 @@ ladder remain open.
 | Accepted radiation power becomes infinite or zero after conversion / numerical correctness | finite BigFloat inputs overflow/underflow Float64 storage and silently corrupt gain | finite-positive representability check before angular samples and checks for manually constructed pattern metadata; radiation and complex-reference consumer304 checks pass |
 | Bulk conductivity omitted by layout gradient / optimization correctness | a finite-conductivity 15 Ω bar solved correctly forward but the gradient's forward objective and derivative were zero | evaluate the same frequency-dependent bulk models and explicit conductivity override in both gradient paths; analytic `dR/dh=-750000 Ω/m` agrees within `1.5e-9` relative; raw/contracted callback and budget regressions |
 | Native edge vias (`EVIA1`) and component blocks without a leading `ID` row skipped by the reader / geometry | the installed `rfid_system` example carries ten edge vias; an open strip with an edge via to ground was solved as an open strip (reflection angle −21° instead of 126°), and a probe without its component changed `S21` from 0.90 to 6e-5 | a project with edge vias opens but every solve refuses it and names the record; a component block is read whatever its row order and needs exactly one `ID` |
+| Wall ports that share a number, or form a ± pair, de-embedded with the feed of the first one only / de-embedding | two equal strips between opposite walls at 6 GHz with the numbers (1,2,1,2) or (1,2,-1,-2): `S` was off by 0.065 with `-d` alone and by 0.47 with `FIX 4` planes against the same strips with four numbers joined afterwards; a line with a resistive half took the calibration of the other wall when its numbers were exchanged (8.5e-4) | every physical wall port gets the chain of its own strip, metal and plane before the numbers are joined; both routes agree to 1e-9 |
 
 ## Completion gates
 

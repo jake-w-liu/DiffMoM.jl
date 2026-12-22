@@ -3355,6 +3355,15 @@ function _sonnet_feed_standard(prob::PlanarProblem,port::PlanarPort,nfeed::Integ
         grid_s,[sh],ports)
 end
 
+# Sheet impedance along a feed's cross-section, taken at the port's box wall.
+# `edge` names another cell column: a pin's own pad edge.
+function _sonnet_feed_profile(prob,port,sheet_zs,edge=nothing)
+    sheet_zs===nothing && return nothing
+    xaxis=port.wall in (:west,:east);src=sheet_zs[port.level]
+    cell=edge!==nothing ? edge : port.wall in (:west,:south) ? 1 : size(src,xaxis ? 1 : 2)
+    return xaxis ? src[cell,:] : src[:,cell]
+end
+
 """Feed-line characterization `(yd, zc, gamma)` for a wall port's launch
 section, extracted by Rautio double-delay on two thru-standards of length
 `nfeed` and `2*nfeed` feed-direction cells. `nfeed` defaults to enough cells
@@ -3379,17 +3388,8 @@ function _sonnet_feed_params(prob::PlanarProblem,port::PlanarPort,freq;
             (;my=ceil(Int,get(solve_kw,:my,2*gr.ny)*nf/gr.ny))
     end
     # The standard's strip carries the port's launch-edge surface impedance
-    # profile, extended uniformly along the feed direction. `profile_edge`
-    # names a different source column — a pin's own pad edge rather than the
-    # box wall its feed port faces.
-    profile=nothing
-    if sheet_zs!==nothing
-        src=sheet_zs[port.level]
-        profile=profile_edge===nothing ?
-            (port.wall===:west ? src[1,:] : port.wall===:east ? src[gr.nx,:] :
-                port.wall===:south ? src[:,1] : src[:,gr.ny]) :
-            (port.wall in (:west,:east) ? src[profile_edge,:] : src[:,profile_edge])
-    end
+    # profile, extended uniformly along the feed direction.
+    profile=_sonnet_feed_profile(prob,port,sheet_zs,profile_edge)
     function solve(prob2)
         nf=port.wall in (:west,:east) ? prob2.grid.nx : prob2.grid.ny
         skw=merge((;solve_kw...),modescale(nf))
@@ -3406,7 +3406,14 @@ function _sonnet_feed_params(prob::PlanarProblem,port::PlanarPort,freq;
         max_bytes=get(solve_kw,:max_bytes,_default_max_dense_payload_bytes()))
 end
 
-"""Per-label-column ABCD de-embedding chains for a solved native model.
+# Wall ports whose number names another terminal too.
+function _sonnet_joined_wall_ports(model)
+    C=model.contraction
+    return Int[i for i in axes(C,1) if model.problem.ports[i].wall in (:west,:east,:south,:north) &&
+        any(j->!iszero(C[i,j]) && count(!iszero,view(C,:,j))>1,axes(C,2))]
+end
+
+"""ABCD de-embedding chains `(;labels,ports)` for a solved native model.
 With `deembed` (the `OPTIONS -d` stream) every wall port gets its launch
 discontinuity removed (`Md`); ports whose wall carries an active `DRP1
 FIX`/`LINK` or independent reference-plane row additionally unroll the
@@ -3414,34 +3421,41 @@ feed line of the declared length. CUP terminals carrying a pin reference
 plane only unroll their pad-edge strip — their launch junction is already
 removed by the group's co-calibration standard, and the pin plane applies
 with or without `-d` (it is part of the co-calibrated port contract).
-Ports without a characterized feed (via, gap, plain CUP) receive the
-identity chain."""
+`labels` has one chain per external port, the identity where no feed is
+characterized (via, gap, plain CUP). Wall ports that share a number each
+have their own launch and feed: `ports` has their chains, one per physical
+port, to be removed before the terminals are joined (`nothing` without them)."""
 function _sonnet_wall_feed_chains(model,freq;deembed::Bool=true,solve_kw...)
-    n=length(model.labels)
-    chains=[Matrix{ComplexF64}(I,2,2) for _ in 1:n]
-    prob=model.problem
+    unit()=Matrix{ComplexF64}(I,2,2)
+    prob=model.problem;sheet_zs=get(model,:sheet_zs,nothing)
+    labels=[unit() for _ in model.labels]
+    joined=deembed ? _sonnet_joined_wall_ports(model) : Int[]
+    ports=isempty(joined) ? nothing : [unit() for _ in prob.ports]
     cache=Dict{Any,PlanarDoubleDelayCalibration}()
-    for j in 1:n
+    # Feeds of the same strip on the same metal share their standards.
+    function calibrate(port,edge=nothing)
+        profile=_sonnet_feed_profile(prob,port,sheet_zs,edge)
+        key=(port.level,port.wall in (:west,:east),port.cells,port.z0,
+            profile===nothing ? nothing : profile[port.cells])
+        return get!(()->_sonnet_feed_params(prob,port,freq;
+            sheet_zs,profile_edge=edge,solve_kw...),cache,key)
+    end
+    function wallchain(i)
+        cal=calibrate(prob.ports[i]);spec=model.feed_drp[i]
+        (spec===nothing || spec.length<=0) && return cal.launch
+        zc,gl=_line_params_of_abcd(cal.line)
+        return cal.launch*planar_line_abcd(zc,gl*(spec.length/cal.length))
+    end
+    for i in joined;ports[i]=wallchain(i);end
+    for j in eachindex(labels)
         inds=findall(!iszero,view(model.contraction,:,j))
-        isempty(inds) && continue
-        # Terminals sharing a label must agree on their declared plane —
-        # a single per-label chain cannot express asymmetric member planes.
-        specs=[model.feed_drp[i] for i in inds
-            if i<=length(model.feed_drp) && model.feed_drp[i]!==nothing]
-        spec=isempty(specs) ? nothing : first(specs)
-        spec===nothing || all(s->s.mode==spec.mode && s.length==spec.length &&
-            get(s,:kind,:wall)==get(spec,:kind,:wall) &&
-            get(s,:padedge,nothing)==get(spec,:padedge,nothing),specs) ||
-            throw(ArgumentError("native terminals sharing a port label declare conflicting reference planes"))
-        # A CUP label also collects the terminal's return-via port — the
-        # spec declares which physical port's feed it characterizes.
-        pi=spec===nothing ? first(inds) : begin
-            k=findfirst(i->model.feed_drp[i]===spec,inds)
-            k===nothing ? first(inds) : inds[k]
-        end
-        port=prob.ports[pi]
-        if spec!==nothing && spec.kind===:pin
-            spec.mode===:fix && spec.length>0 || continue
+        specs=model.feed_drp[inds]
+        k=findfirst(s->s!==nothing && s.kind===:pin && s.mode===:fix && s.length>0,specs)
+        if k!==nothing
+            spec=specs[k];port=prob.ports[inds[k]]
+            # The chain stands for one terminal. Its return may be several ports.
+            all(s->s===spec,specs) || throw(ArgumentError(
+                "native port $(model.labels[j]) joins several terminals; a pin reference plane needs a number of its own"))
             (_is_planar_terminal(port.wall) || port.wall===:via) ||
                 throw(ArgumentError("native pin reference plane requires a CUP terminal port"))
             # Cross-section is the pad's metal extent on the terminal edge,
@@ -3449,27 +3463,15 @@ function _sonnet_wall_feed_chains(model,freq;deembed::Bool=true,solve_kw...)
             # the co-calibration standard's job, so only the line unrolls.
             # SIMPLE terminals realized as via ports keep their pad metadata
             # on the spec rather than the physical port.
-            feed=PlanarPort(spec.level,spec.xaxis ? :west : :south,
-                spec.padedge,port.z0)
-            key=(spec.level,spec.xaxis ? :x : :y,
-                first(spec.padedge),last(spec.padedge),port.z0,spec.edge)
-            cal=get!(()->_sonnet_feed_params(prob,feed,freq;
-                    sheet_zs=get(model,:sheet_zs,nothing),profile_edge=spec.edge,
-                    solve_kw...),cache,key)
+            cal=calibrate(PlanarPort(spec.level,spec.xaxis ? :west : :south,
+                spec.padedge,port.z0),spec.edge)
             zc,gl=_line_params_of_abcd(cal.line)
-            chains[j]=planar_line_abcd(zc,gl*(spec.length/cal.length))
-        elseif deembed && port.wall in (:west,:east,:south,:north)
-            key=(port.level,port.wall in (:west,:east) ? :x : :y,
-                first(port.cells),last(port.cells),port.z0)
-            cal=get!(()->_sonnet_feed_params(prob,port,freq;
-                    sheet_zs=get(model,:sheet_zs,nothing),solve_kw...),cache,key)
-            zc,gl=_line_params_of_abcd(cal.line)
-            len=spec===nothing || spec.mode===:none ? 0.0 : spec.length
-            chains[j]=len<=0 ? cal.launch :
-                cal.launch*planar_line_abcd(zc,gl*(len/cal.length))
+            labels[j]=planar_line_abcd(zc,gl*(spec.length/cal.length))
+        elseif deembed && length(inds)==1 && prob.ports[only(inds)].wall in (:west,:east,:south,:north)
+            labels[j]=wallchain(only(inds))
         end
     end
-    return chains
+    return (;labels,ports)
 end
 
 # Same positive label means a common voltage. A corresponding negative
@@ -3623,18 +3625,28 @@ function solve_sonnet_project(p::SonnetProject,freq::Real;
     :via_sigma in keys(kw) && throw(ArgumentError("native axial resistance is selected by the project; via_sigma override is unsupported"))
     model=sonnet_planar_problem(p;freq=freq,grid=grid,variables=variables,
         _materials=true,_details=true,max_bytes=limit-scalar_reserve)
+    !raw && deembed_requested && calibration!==nothing && !isempty(_sonnet_joined_wall_ports(model)) &&
+        throw(ArgumentError("native wall ports that share a number are de-embedded one by one, " *
+            "which a calibration per number cannot precede; use raw=true or separate numbers"))
     reserve=_checked_payload_sum("native raster solve workspace",scalar_reserve,
         model.payload,_sonnet_raster_response_workspace(model))
     _enforce_payload_limit(reserve,limit,"native raster solve workspace","max_bytes")
     remaining=merge((;kw...),(max_bytes=limit-reserve,))
     result=solve_planar(model.problem,freq;surface_zs=model.sheet_zs,via_sigma=model.via_sigma,remaining...)
-    terminal=_sonnet_balanced_y(result.y,model)
-    y=terminal.y;voltage_transfer=terminal.voltage_transfer
     feed_active=!raw && haskey(model,:feed_drp) && (deembed_requested ||
         any(s->s!==nothing && get(s,:kind,:wall)===:pin,model.feed_drp))
     if (!raw && !isempty(model.cup_standards)) || feed_active
         remaining=merge(remaining,(max_bytes=_sonnet_child_solve_budget(result,reserve,limit),))
     end
+    # `-d` removes every wall launch; CUP pin planes apply unconditionally
+    # (intrinsic to the co-calibrated contract).
+    feeds=feed_active ? _sonnet_wall_feed_chains(model,freq;
+        deembed=deembed_requested,remaining...) : (;labels=nothing,ports=nothing)
+    port_y=feeds.ports===nothing ? result.y : deembed_ports(result.y,feeds.ports)
+    terminal=_sonnet_balanced_y(port_y,model)
+    y=terminal.y;voltage_transfer=terminal.voltage_transfer
+    feeds.ports===nothing || (voltage_transfer=[c[1,1] for c in feeds.ports].*voltage_transfer .+
+        [c[1,2] for c in feeds.ports].*(port_y*voltage_transfer))
     if !raw && !isempty(model.cup_standards)
         # Co-calibrated groups remove their launch-junction admittance.
         # A marginal standard's junction column m is the contracted
@@ -3676,19 +3688,13 @@ function solve_sonnet_project(p::SonnetProject,freq::Real;
         A,B,_,_=_calibration_chain_blocks(calibration,length(model.labels))
         voltage_transfer=voltage_transfer*(A+B*y)
     end
-    # `-d` removes every wall launch; CUP pin planes apply unconditionally
-    # (intrinsic to the co-calibrated contract). Both compose after any
-    # user-supplied calibration — the calibration sits instrument-side of
-    # the port plane, the feed chains board-side.
-    if feed_active
-        chains=_sonnet_wall_feed_chains(model,freq;
-            deembed=deembed_requested,remaining...)
-        any(c->!isone(c),chains) || (chains=nothing)
-        if chains!==nothing
-            y=deembed_ports(y,chains)
-            A,B,_,_=_calibration_chain_blocks(chains,length(model.labels))
-            voltage_transfer=voltage_transfer*(A+B*y)
-        end
+    # The feeds compose after any user-supplied calibration — the calibration
+    # sits instrument-side of the port plane, the feed chains board-side.
+    chains=feeds.labels
+    if chains!==nothing && any(c->!isone(c),chains)
+        y=deembed_ports(y,chains)
+        A,B,_,_=_calibration_chain_blocks(chains,length(model.labels))
+        voltage_transfer=voltage_transfer*(A+B*y)
     end
     s=planar_y_to_s(y,model.z0)
     return SonnetPlanarResult(p,result,model.labels,y,s,voltage_transfer,model.z0,model.scalar_files)

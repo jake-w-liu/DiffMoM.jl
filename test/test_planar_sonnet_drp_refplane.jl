@@ -276,3 +276,39 @@ strip_port(number,polygon,edge)="POR1 BOX\nPOLY $polygon 1\n$edge\n$number 50 0 
     model=sonnet_planar_problem(example;freq=1e9,_materials=true,_details=true)
     @test model.feed_drp[1].length≈180example.length_scale
 end
+
+@testset "Every wall port is de-embedded with its own feed" begin
+    s_of(y)=(I-50y)/(I+50y)
+    mktempdir() do directory
+        # Two lines between opposite walls. Ports that share a number are the
+        # separately numbered network with equal voltages; a negative number is
+        # the return of its positive one, with a free common voltage.
+        bars=[strip_polygon(k,[(0,y),(0,y+1),(10,y+1),(10,y)]) for (k,y) in ((1,9.5),(2,29.5))]
+        ends=((1,0),(1,2),(2,0),(2,2))
+        pair(numbers,planes)=strip_project(directory,bars,
+            [strip_port(n,e...) for (n,e) in zip(numbers,ends)];planes,box="10 40 40 160")
+        for planes in ("","DRP1 LEFT FIX 4\nDRP1 RIGHT FIX 2\n")
+            four=solve_sonnet_project(pair((1,2,3,4),planes),6e9);y=four.y
+            J=[1. 0;0 1;1 0;0 1];D=[.5 0;0 .5;-.5 0;0 -.5]
+            common=-(transpose(J)*y*J)\(transpose(J)*y*D)
+            joined=solve_sonnet_project(pair((1,2,1,2),planes),6e9)
+            signed=solve_sonnet_project(pair((1,2,-1,-2),planes),6e9)
+            @test joined.s≈s_of(transpose(J)*y*J) atol=1e-9
+            @test signed.s≈s_of(transpose(D)*y*(D+J*common)) atol=1e-9
+            # Voltages at the raw ports, which are sorted by number and whose
+            # sign includes that of the number.
+            sorted=[1,3,2,4]
+            @test joined.voltage_transfer≈(four.voltage_transfer*J)[sorted,:] atol=1e-9
+            @test signed.voltage_transfer≈
+                [1,-1,1,-1].*(four.voltage_transfer*(D+J*common))[sorted,:] atol=1e-9
+        end
+        @test_throws ArgumentError solve_sonnet_project(pair((1,2,1,2),""),6e9;
+            calibration=[Matrix{ComplexF64}(I,2,2) for _ in 1:2])
+        # A line whose halves are lossless and resistive: the numbers of its
+        # ports must not decide which metal calibrates them.
+        halves=[strip_polygon(1,[(0,4),(0,5),(5,5),(5,4)]),strip_polygon(2,[(5,4),(5,5),(10,5),(10,4)];metal=0)]
+        half(a,b)=solve_sonnet_project(strip_project(directory,halves,[strip_port(a,1,0),strip_port(b,2,2)];
+            metal="MET \"Film\" 1 RES 100\n"),6e9).s
+        @test half(1,2)≈half(2,1)[2:-1:1,2:-1:1] atol=1e-9
+    end
+end

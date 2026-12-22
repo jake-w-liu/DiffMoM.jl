@@ -78,7 +78,7 @@ END GEO
         # while retaining raw. Reconstruct that control without another
         # full native solve, then verify the aggregate wrapper rejects it.
         chains=DiffMoM._sonnet_wall_feed_chains(model,frequency;
-            max_bytes=numerical,mx=8,my=8,block=8)
+            max_bytes=numerical,mx=8,my=8,block=8).labels
         expected_y=deembed_ports(raw.y,chains)
         expected_s=planar_y_to_s(expected_y,model.z0)
         error=try
