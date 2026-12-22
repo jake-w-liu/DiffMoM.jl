@@ -103,7 +103,10 @@ end
             _, plain = optimize()
             _, mass = optimize(
                 preconditioning=:on, max_workspace_bytes=budget)
-            @test length(mass) == length(plain) == 5
+            @test length(mass) == length(plain)
+            # The power has its maximum where all resistances reach the lower
+            # bound. Only such an optimum may end the search early.
+            @test length(plain) == 5 || iszero(plain[end].gnorm)
             @test [step.J for step in mass] ≈ [step.J for step in plain] rtol=1e-6
             @test [step.gnorm for step in mass] ≈
                   [step.gnorm for step in plain] rtol=1e-6
