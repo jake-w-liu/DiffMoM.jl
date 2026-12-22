@@ -86,7 +86,9 @@ Dielectrics accept separate transverse/axial permittivity, permeability,
 loss tangent and conductivity. Named custom `[materials]` provide defaults.
 Relative permittivity/permeability may be complex passive expressions,
 including relaxation models. The positive-frequency convention requires
-positive real parts and nonpositive imaginary parts. Additional loss tangent
+positive real parts and nonpositive imaginary parts. The same holds for an
+open cover, and a cover impedance needs a nonnegative real part, because
+passive walls cannot add power. Additional loss tangent
 and conductivity add to the imaginary permittivity without changing its real
 part.
 Nominal presets include air, RO4003C, silicon and GaAs. RO4003C uses the

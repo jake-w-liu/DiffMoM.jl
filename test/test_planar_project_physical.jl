@@ -32,6 +32,14 @@ end
     @test r.s≈transpose(r.s) rtol=1e-11
     p.data["stackup"]["layers"][1]["eps_r"]="=complex(2,.001)"
     @test_throws ArgumentError planar_project_layout(p)
+    # Covers follow the same rule. A negative resistance adds power.
+    for (cover,passive) in (Dict("zs"=>"=complex(5,100)")=>true,Dict("zs"=>-5.)=>false,
+            Dict("type"=>"open","eps_r"=>"=complex(2,-1)")=>true,
+            Dict("type"=>"open","eps_r"=>"=complex(2,1)")=>false,Dict("type"=>"open","mu_r"=>-1.)=>false)
+        q=_physical_project("sheet");q.data["box"]["top_cover"]=cover
+        passive ? (@test opnorm(solve_planar_project(q,20e9;mx=24,my=20).s)<=1+1e-10) :
+            @test_throws ArgumentError planar_project_layout(q;freq=20e9)
+    end
 end
 
 @testset "project physical conductor stack and source contracts" begin

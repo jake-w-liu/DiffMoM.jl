@@ -145,12 +145,14 @@ function _project_cover(project,value,freq,variables)
     kind=get(table,"type","surface")
     if kind=="surface"
         z=haskey(table,"metal") ? planar_project_metal_zs(project,table["metal"],freq;variables) :
-            planar_project_value(project,table["zs"];dimension=:resistance,freq,variables)
+            planar_project_value(project,get(table,"zs",nothing);dimension=:resistance,freq,variables)
+        isfinite(z) && real(z)>=0 || throw(ArgumentError("box cover impedance must have a nonnegative real part"))
         return PlanarTerminator{ComplexF64}(TERM_SURFACE,z,1.,1.)
     elseif kind=="open"
-        return PlanarTerminator{ComplexF64}(TERM_OPEN,0.,
-            planar_project_value(project,get(table,"eps_r",1.);freq,variables),
-            planar_project_value(project,get(table,"mu_r",1.);freq,variables))
+        relative(key,label)=_project_passive_relative(
+            planar_project_value(project,get(table,key,1.);freq,variables),label)
+        return PlanarTerminator{ComplexF64}(TERM_OPEN,0.,relative("eps_r","open cover permittivity"),
+            relative("mu_r","open cover permeability"))
     end
     throw(ArgumentError("unsupported project cover $kind"))
 end
