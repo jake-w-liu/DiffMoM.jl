@@ -93,14 +93,16 @@ where $d = \sqrt{3} \cdot \text{edge}$ (box diagonal), $e = \text{edge}$, and $p
 The radiation pattern is stored as a 4-vector $(\mathbf{F}_{vec}, F_{scl})$:
 
 ```math
-\mathbf{F}(\hat{\mathbf{k}}) = k^2 \int_S \mathbf{f}(\mathbf{r}) \, e^{-i k \hat{\mathbf{k}} \cdot \mathbf{r}} \, dS, \quad F_{scl}(\hat{\mathbf{k}}) = \frac{1}{k} \int_S (\nabla_s \cdot \mathbf{f}) \, e^{-i k \hat{\mathbf{k}} \cdot \mathbf{r}} \, dS.
+\mathbf{F}(\hat{\mathbf{k}}) = \int_S \mathbf{f}(\mathbf{r}) \, e^{i k \hat{\mathbf{k}} \cdot (\mathbf{r}-\mathbf{c})} \, dS, \quad F_{scl}(\hat{\mathbf{k}}) = \frac{1}{k} \int_S (\nabla_s \cdot \mathbf{f}) \, e^{i k \hat{\mathbf{k}} \cdot (\mathbf{r}-\mathbf{c})} \, dS,
 ```
 
-This formulation separates the vector and scalar potentials, simplifying the EFIE computation:
+where $\mathbf{c}$ is the center of the box. This formulation separates the vector and scalar potentials, simplifying the EFIE computation. A source box at the distance vector $\mathbf{d}$ from the receiving box contributes
 
 ```math
-Z \mathbf{I} \approx -\frac{k^2 \eta_0}{16\pi^2} \sum_q w_q \left[ \mathbf{F}_{\text{rx}}^*(\hat{\mathbf{k}}_q) \cdot \mathbf{F}_{\text{tx}}(\hat{\mathbf{k}}_q) - F_{\text{rx,scl}}^*(\hat{\mathbf{k}}_q) F_{\text{tx,scl}}(\hat{\mathbf{k}}_q) \right].
+(\mathbf{Z} \mathbf{I})_m \approx -\frac{k^2 \eta_0}{16\pi^2} \sum_q w_q \, T_L(\hat{\mathbf{k}}_q; \mathbf{d}) \left[ \mathbf{F}_{\text{rx}}^*(\hat{\mathbf{k}}_q) \cdot \mathbf{F}_{\text{tx}}(\hat{\mathbf{k}}_q) - F_{\text{rx,scl}}^*(\hat{\mathbf{k}}_q) F_{\text{tx,scl}}(\hat{\mathbf{k}}_q) \right].
 ```
+
+The receive pattern is that of the testing function $\mathbf{f}_m$. The transmit pattern is the sum of the patterns in the source box, each times its coefficient. $T_L$ is the translation operator of Section 4.2, and $\mathbf{d}$ points from the source box to the receiving box.
 
 ---
 
