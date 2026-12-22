@@ -694,8 +694,11 @@ const _MAX_VOXEL_EDGE_RATIO = 1000.0
 Factors `N` of `E_exc = E + N P/eps0` in a uniformly polarized lattice of point
 dipoles, one per box cell with the given edges, from an Ewald sum. They add up
 to one and are 1/3 for a cube.
+
+If the dipoles of the cells `n` vary as `cos(2pi * dot(phase, n))`, their mean field
+`E` vanishes, and the factors are those of `E_exc = N P/eps0`.
 """
-function _lattice_depolarization_3d(edges::Vec3)
+function _lattice_depolarization_3d(edges::Vec3, phase::Vec3=zero(Vec3))
     cell = edges / cbrt(prod(edges))
     # Terms beyond exp(-pi*12) = 4e-17 do not count.
     direct, reciprocal = ceil.(Int, sqrt(12) ./ cell), ceil.(Int, sqrt(12) .* cell)
@@ -708,14 +711,15 @@ function _lattice_depolarization_3d(edges::Vec3)
         gaussian = 2 * exp(-pi * r2)
         screened = erfc(sqrt(pi * r2)) / (r2 * sqrt(r2))
         radial = screened + gaussian / r2
-        total = total .+ ((3screened + gaussian * (3 / r2 + 2pi)) .* r.^2 ./ r2 .-
+        total = total .+ cospi(2 * dot(phase, (i, j, l))) .*
+                         ((3screened + gaussian * (3 / r2 + 2pi)) .* r.^2 ./ r2 .-
                           radial) ./ (4pi)
     end
     @inbounds for i in -reciprocal[1]:reciprocal[1], j in -reciprocal[2]:reciprocal[2],
                   l in -reciprocal[3]:reciprocal[3]
-        i == j == l == 0 && continue
-        g = Vec3(i, j, l) ./ cell
+        g = (Vec3(i, j, l) + phase) ./ cell
         g2 = sum(abs2, g)
+        iszero(g2) && continue
         total = total .- exp(-pi * g2) .* g.^2 ./ g2
     end
     return total .+ 1 / 3
@@ -733,6 +737,33 @@ function _voxel_depolarization_3d(grid::VoxelGrid3D)
         "voxel edges $(Tuple(edges)) differ by more than a factor of " *
         "$_MAX_VOXEL_EDGE_RATIO; use voxels with nearly equal edges."))
     return _lattice_depolarization_3d(edges)
+end
+
+# In a grid of box voxels, rows of dipoles that alternate in sign have a strong
+# coupling. Unless losses damp them, such rows resonate from a moderate material
+# constant on, although no smooth field looks like that.
+_warn_voxel_shape_3d(::VoxelGrid3D, ::Nothing, materials) = nothing
+function _warn_voxel_shape_3d(grid::VoxelGrid3D, depolarization::Vec3, materials)
+    edges = Vec3(grid.dx, grid.dy, grid.dz)
+    couplings = Vec3(ntuple(3) do axis
+        phase = Vec3(ntuple(i -> i == axis ? 0.0 : 0.5, 3))
+        _lattice_depolarization_3d(edges, phase)[axis] - depolarization[axis]
+    end)
+    resonates(constant, coupling) = real(constant) > 1 &&
+        real(inv(constant - 1)) < coupling &&
+        abs(imag(inv(constant - 1))) < 0.15coupling
+    any(materials) do material
+        scalar = material isa Number
+        any(1:(scalar ? 3 : size(material, 1))) do i
+            resonates(scalar ? material : material[i, i], couplings[mod1(i, 3)])
+        end
+    end || return nothing
+    limit = round(1 + 1 / maximum(couplings); sigdigits=2)
+    message = "Voxels with the edges $(Tuple(edges)) suit relative material " *
+              "constants up to about $limit. Beyond, the result can change strongly " *
+              "from one grid to the next; use voxels with nearly equal edges."
+    @warn message maxlog=1 _id=Symbol(message)
+    return nothing
 end
 
 """
@@ -793,8 +824,9 @@ around a voxel of a cube grid add nothing to the field of a uniform
 polarization `P` beyond `P/(3 eps0)`. In a grid of box voxels that field is
 `N_i P_i/eps0` with three different factors from a lattice sum, and the
 polarizability becomes `V (eps_r - 1)/(1 + N_i (eps_r - 1))` along axis `i`,
-a tensor even for an isotropic material. Cubic voxels are more accurate, and
-elongated voxels are rejected when they cannot represent the material.
+a tensor even for an isotropic material. Cubic voxels are more accurate.
+Elongated voxels suit small `eps_r` only: a warning appears when the result can
+change strongly with the grid, and an error when they cannot represent the material.
 """
 function dda_polarizabilities(grid::VoxelGrid3D, k0::Real, eps_r;
                               radiative_correction::Bool=false)
@@ -828,6 +860,7 @@ function _dda_polarizabilities_from_depolarization(
         alpha[j] = _voxel_polarizability_3d(
             epsv[j], grid.volumes[j], depolarization, k, radiative_correction)
     end
+    _warn_voxel_shape_3d(grid, depolarization, epsv)
     return alpha
 end
 

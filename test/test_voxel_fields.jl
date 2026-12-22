@@ -33,6 +33,43 @@ end
     end
 end
 
+# Field of rows of unit dipoles along `axis` at one of them, for rows that alternate
+# in sign. Such rows decouple fast with their distance.
+function alternating_rows(edges, axis; length=4000)
+    a, (b, c) = edges[axis], edges[setdiff(1:3, axis)]
+    total = 0.0
+    for n in -length:length, j in -6:6, l in -6:6
+        n == j == l == 0 && continue
+        along, r2 = (n * a)^2, (n * a)^2 + (j * b)^2 + (l * c)^2
+        total += (-1)^(j + l) * (3along - r2) / (4pi * r2^2 * sqrt(r2))
+    end
+    return prod(edges) * total
+end
+
+@testset "Voxel shapes with resonant rows" begin
+    for edges in ([1.0, 1.0, 1.0], [2.0, 2.0, 1.0], [1.0, 1.0, 1.5]), axis in 1:3
+        phase = Vec3((1:3 .!= axis) ./ 2)
+        @test DiffMoM._lattice_depolarization_3d(Vec3(edges), phase)[axis] ≈
+              alternating_rows(edges, axis) atol=1e-6
+    end
+    # Rows of 2:2:1 voxels resonate from a relative constant of 2.15 on.
+    flat_voxels = VoxelGrid3D((0, 1), (0, 1), (0, 1), 2, 2, 4)
+    warning = (:warn, r"up to about 2\.2\. ")
+    tensor = Matrix(Diagonal([2.5, 1.0, 1.0]))
+    magnetic = BianisotropicMaterial3D(Matrix(Diagonal(ComplexF64[1, 1, 1, 1, 2.5, 1])))
+    for eps_r in (2.5, 2.5 - 0.1im, tensor)
+        @test_logs warning dda_polarizabilities(flat_voxels, small_k, eps_r)
+    end
+    @test_logs warning em_dda_polarizabilities(flat_voxels, small_k, 1.0, 2.5)
+    @test_logs warning em_dda_polarizabilities(flat_voxels, small_k, magnetic)
+    @test_logs warning em_dda_polarizabilities(flat_voxels, small_k, fill(magnetic, 16))
+    for eps_r in (2.0, 4.0 - 3.0im, -5.0 - 0.5im)
+        @test_logs dda_polarizabilities(flat_voxels, small_k, eps_r)
+    end
+    cubes = VoxelGrid3D((0, 1), (0, 1), (0, 1), 2, 2, 2)
+    @test_logs dda_polarizabilities(cubes, small_k, 12.0)
+end
+
 # The same cube of permittivity 2 made of cubic and of flat voxels. Its static
 # polarizability is 0.760 times its volume in every direction.
 @testset "Voxels with unequal edges describe the same body" begin

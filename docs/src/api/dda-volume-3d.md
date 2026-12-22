@@ -265,9 +265,12 @@ specifications).
 Cubic voxels get the Clausius-Mossotti polarizability. For voxels with unequal
 edges the function uses `V * (eps_r - 1) / (1 + N_i * (eps_r - 1))` along axis `i`,
 with factors `N_i` from a lattice sum, and returns tensors even for an isotropic
-material. Voxels too elongated for the material raise an `ArgumentError`. Prefer
-cubic voxels: they need fewer cells and fewer iterations for the same accuracy (see
-Section 4.2 of [3D Volume Material Scattering](../formulations/02-3d-volume-dda.md)).
+material. Elongated voxels suit small `eps_r` only, for example up to about 2.2 if
+one edge is twice as long as the others. Beyond, a warning says that the result can
+change strongly with the grid, and an `ArgumentError` rejects voxels that cannot
+represent the material at all. Prefer cubic voxels: they need fewer cells and fewer
+iterations for the same accuracy (see Section 4.2 of
+[3D Volume Material Scattering](../formulations/02-3d-volume-dda.md)).
 
 **Parameters:**
 

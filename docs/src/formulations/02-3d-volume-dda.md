@@ -221,9 +221,25 @@ material is then a diagonal tensor.
 accuracy. For a cube of $\varepsilon_r = 2$, eight cubic cells per edge give the
 static polarizability within 0.1 %. Halving the number of cells along one edge
 raises the error to 3 % and 9 %, depending on the direction of the field, and
-these errors fall under refinement. GMRES also needs more iterations. An
-`ArgumentError` reports voxels too elongated for the material, which happens when
-$1 + N_i\,(\varepsilon_r - 1)$ is no longer positive for $\varepsilon_r > 1$.
+these errors fall under refinement. GMRES also needs more iterations.
+
+Elongated voxels also suit small $\varepsilon_r$ only. Rows of dipoles that
+alternate in sign from row to row couple strongly in such a grid. No smooth field
+looks like that, but above a limit of $\varepsilon_r$ that depends on the edge
+ratios alone these rows resonate:
+
+| Voxel edges | 1:1:1 | 1:1:1.25 | 1:1:1.5 | 1:1:2 | 1.2:1.2:1 | 1.5:1.5:1 | 2:2:1 |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Limit of $\varepsilon_r$ | 11.8 | 5.2 | 3.4 | 2.2 | 7.2 | 3.9 | 2.2 |
+
+Beyond the limit the result jumps from one grid to the next instead of converging.
+A cube of $\varepsilon_r = 2.5$ made of 2:2:1 voxels has a static polarizability
+between 13 % too small and 13 % too large in four successive refinements. The
+solvers warn in this case, unless losses damp the rows. In a cube grid the rows
+hardly couple to the field, and results stay smooth up to about
+$\varepsilon_r = 16$. An `ArgumentError` reports voxels that cannot represent the
+material at all, which happens when $1 + N_i\,(\varepsilon_r - 1)$ is no longer
+positive for $\varepsilon_r > 1$.
 
 ### 4.3 The Radiative Correction (Optional, Off by Default)
 
@@ -566,7 +582,7 @@ asserted by the tests.
 - **Transverse polarization.** `planewave_dda_3d` requires $|\hat{\mathbf{k}}\cdot\hat{\mathbf{p}}| \le 10^{-10}$; a non-transverse polarization errors.
 - **Clausius-Mossotti singularity.** $\varepsilon_r$ (or $\mu_r$, or $\mathsf{C}_6$) near the $-2$ resonance makes the polarizability singular and raises an error.
 - **Grid validity.** `VoxelGrid3D` requires $n_x, n_y, n_z \ge 1$ and strictly increasing ranges. The operator constructors require $k_0 > 0$.
-- **Voxel shape.** Cubic voxels are the most accurate. Elongated voxels need more cells and more iterations, and combinations of shape and material that they cannot represent raise an error (Section 4.2).
+- **Voxel shape.** Cubic voxels are the most accurate. Elongated voxels need more cells and more iterations and suit small $\varepsilon_r$ only. The solvers warn or raise an error beyond that (Section 4.2).
 - **Exciting and internal field.** `res.E_exc` contains the incident field and the field of the other voxels. The field inside the material is `total_field_dda_3d(res)`. The two differ by the factor $(\varepsilon_r + 2)/3$ in cubic voxels.
 - **Finite-voxel accuracy.** The $3V$ Clausius-Mossotti form matches the smooth-sphere Rayleigh reference only in the low-frequency limit and improves under refinement -- it is not exact at a finite voxel count.
 

@@ -311,6 +311,7 @@ function em_dda_polarizabilities(grid::VoxelGrid3D, k0::Real, eps_r, mu_r;
         end
         alpha[j] = _blockdiag_alpha6(alpha_e, alpha_m)
     end
+    foreach(materials -> _warn_voxel_shape_3d(grid, depolarization, materials), (epsv, muv))
     return alpha
 end
 
@@ -341,6 +342,7 @@ function em_dda_polarizabilities(grid::VoxelGrid3D, k0::Real,
                 material, grid.volumes[j], depolarization, k,
                 radiative_correction, eta0)
     end
+    _warn_voxel_shape_3d(grid, depolarization, (material.C6,))
     return out
 end
 
@@ -352,9 +354,11 @@ function em_dda_polarizabilities(grid::VoxelGrid3D, k0::Real,
         error("bianisotropic material length ($(length(materials))) must match nvoxels ($(grid.nvoxels)).")
     k = _finite_nonnegative_k0_3d(k0)
     depolarization = _voxel_depolarization_3d(grid)
-    return [_bianisotropic_voxel_polarizability_3d(
-                materials[j], grid.volumes[j], depolarization, k,
-                radiative_correction, eta0) for j in 1:grid.nvoxels]
+    alpha = [_bianisotropic_voxel_polarizability_3d(
+                 materials[j], grid.volumes[j], depolarization, k,
+                 radiative_correction, eta0) for j in 1:grid.nvoxels]
+    _warn_voxel_shape_3d(grid, depolarization, (material.C6 for material in materials))
+    return alpha
 end
 
 @inline function _grad_g_cross_3d(r::Vec3, rp::Vec3, k::Float64, q::CVec3)
