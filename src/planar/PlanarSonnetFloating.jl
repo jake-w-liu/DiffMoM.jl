@@ -165,7 +165,10 @@ NONE components expose their paired ports; ideal R/L/C, staged
 SPARAM/SPROJ snapshots (each declared model pin attaches as an
 independent port on the shared local ground) and explicit
 `component_response(project,records,freq)` blocks load those pairs
-through MNA. Ordinary cover-referenced ports/components can coexist,
+through MNA. A model with three or more unpaired pins cannot use such
+pairs. Its pins return through vias to a conductive cover, chosen by
+`ground_direction`, and only its common node floats.
+Ordinary cover-referenced ports/components can coexist,
 preserving their actual source modes and material losses. `bridge_zs` explicitly sets
 the added fixture's sheet impedance (default PEC). All bridge geometry
 and coupling remain in the raw solve. Native GLG effects require supplied
@@ -340,12 +343,12 @@ function sonnet_floating_model(p::SonnetProject,freq::Real;grid=nothing,
         # terminal. Verified for the native two-pin AUTO/FLOAT case,
         # where both positive pins form the single differential port.
         # Model-bearing components with three or more positive pins cannot
-        # use pairwise bridges (each pin's endpoint is a separate component
-        # gap), so each pin keeps its own open-edge port and returns
-        # through the shared local ground node — the same per-pin port
-        # structure native applies to model pins, extended to N pins.
-        # Native Lite rejects multi-pin ordinary components outright, so
-        # this branch is scoped to model-bearing components.
+        # use pairwise bridges. Each of their pins gets its own return vias
+        # to a conductive cover, as in via mode, because a port at an open
+        # pad edge without a return path carries no conduction current. Only
+        # the common node of the model floats, so its pin currents add up
+        # to zero. Native Lite rejects multi-pin ordinary components
+        # outright, so this branch is scoped to model-bearing components.
         if needscommon && length(unpaired)>=3
             sort!(unpaired;by=pin->pin.pin)
             all(pin->pin.signed_number>0,unpaired) || throw(ArgumentError(
@@ -354,27 +357,27 @@ function sonnet_floating_model(p::SonnetProject,freq::Real;grid=nothing,
             for pin in unpaired
                 pin.number in labels && throw(ArgumentError(
                     "native FLOAT label collides with an ordinary or previously defined source mode"))
-                payload=_sonnet_component_base_payload((;problem,contraction=C,
-                    floating_common=common,z0=refs,labels,sheet_zs,via_sigma))
-                reserve=_checked_payload_sum("native floating source model",payload,
-                    variable_payload,file_payload,
-                    _checked_array_payload_bytes(Float64,length(problem.ports)+1,length(labels)+1),
-                    _checked_array_payload_bytes(Float64,length(problem.ports)+1,size(common,2)),
-                    _checked_array_payload_bytes(ComplexF64,length(problem.sheets),problem.grid.nx,problem.grid.ny))
-                _enforce_payload_limit(reserve,max_bytes,"native floating source model","max_bytes")
-                problem=build_planar_problem(problem.stack,problem.grid,problem.sheets,
-                    [problem.ports...,_sonnet_float_endpoint(pin)];
-                    vias=problem.vias,vols=problem.vols)
-                pidx=length(problem.ports)
-                next=zeros(Float64,pidx,length(labels)+1)
-                next[1:pidx-1,1:length(labels)].=C;next[pidx,end]=1
-                nextcommon=zeros(Float64,pidx,size(common,2))
-                nextcommon[1:pidx-1,:].=common
-                C=next;common=nextcommon
                 push!(labels,pin.number);push!(refs,pin.z0)
-                nodes+=1;push!(pairs,(nodes,group_gnode))
+                nodes+=1;push!(pairs,(nodes,0))
                 terminals[pin.pin]=nodes
             end
+            endpoints=PlanarPort[_sonnet_float_endpoint(pin) for pin in unpaired]
+            nold=length(problem.ports)
+            nports=nold+length(problem.stack.layers)*sum(BigInt(length(e.cells)) for e in endpoints)
+            payload=_sonnet_component_base_payload((;problem,contraction=C,
+                floating_common=common,z0=refs,labels,sheet_zs,via_sigma))
+            reserve=_checked_payload_sum("native floating source model",payload,
+                variable_payload,file_payload,
+                _checked_array_payload_bytes(Float64,nports,length(labels)),
+                _checked_array_payload_bytes(Float64,nports,size(common,2)))
+            _enforce_payload_limit(reserve,max_bytes,"native floating source model","max_bytes")
+            returned=planar_terminal_returns(problem,endpoints;ground_direction,
+                max_bytes=max_bytes-reserve)
+            old=view(returned.contraction,:,1:nold)
+            C=hcat(old*C,view(returned.contraction,:,nold+1:size(returned.contraction,2)))
+            common=old*common;problem=returned.problem
+            append!(via_sigma,fill(Inf,length(problem.vias)-length(via_sigma)))
+            append!(paths,returned.paths)
         elseif length(unpaired)>=2
             sort!(unpaired;by=pin->pin.pin)
             k=findfirst(pin->pin.signed_number>0,unpaired)

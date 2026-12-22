@@ -722,8 +722,8 @@ END VARSWP
         flipmodel=sonnet_floating_model(flipped,300e6;grid=(32,40),_model_files=flipplan)
         @test count(e->e isa DiffMoM._CircuitNetwork,flipmodel.circuit.elements)==2
         # A model-bearing component with three or more unpaired positive
-        # pins cannot use pairwise bridges; each pin keeps its own
-        # open-edge port and returns through the shared local ground.
+        # pins cannot use pairwise bridges; each pin has its own return
+        # vias and the common node of the model floats.
         # Native Lite rejects multi-pin ordinary components outright, so
         # this star is scoped to model-bearing components and verified
         # bit-identically between the staged and callback routes.

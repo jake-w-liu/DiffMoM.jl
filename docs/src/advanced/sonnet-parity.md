@@ -206,12 +206,14 @@ by an Ansys Nexxim replay of the lowered circuit — EM block plus
 file-model block sharing the floating common node — agreeing to ~1e-7,
 fixture `test/fixtures/nexxim_float_attach`; the native-solve claim
 itself stays license-blocked). Model-bearing
-components with three or more unpaired positive pins attach each pin as an
-independent open-edge port on the shared local ground — the same per-pin
-star, verified bit-identical between staged and callback routes; Lite
-rejects multi-pin ordinary components outright, so the star stays scoped
-to model-bearing components. Signed file-model pins attach through the
-same floating adapter: a negative label marks the pin as the return side
+components with three or more unpaired positive pins give each pin its own
+return vias to a conductive cover, as in via mode, and only the common node
+of the model floats. A model that joins its pins therefore acts as the
+junction of the connected lines, and a model without current in its common
+node gives the same response as with `GNDREF BOX`. Without a conductive
+cover the attach rejects. Lite rejects multi-pin ordinary components
+outright, so this path stays scoped to model-bearing components.
+Signed file-model pins attach through the same floating adapter: a negative label marks the pin as the return side
 of its project differential port while its file port still lands between
 the pin's own bridge node and the component common — solved responses are
 bit-identical to the unsigned two-pin attach, and Lite ingests the signed
