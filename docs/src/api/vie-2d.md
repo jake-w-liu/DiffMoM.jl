@@ -422,8 +422,8 @@ Compute the scattered field at observation points from a solved VIE result:
 E_scat(r_obs) = k0^2 sum_n chi_n E_n G_2D(r_obs, r_n) A_n
 ```
 
-where `A_n = cell_area`, `E_n = vr.E_total`, and the Green's values come from
-`green_obs_matrix`.
+where `A_n = cell_area` and `E_n = vr.E_total`. The Green's values are those of
+`green_obs_matrix`, evaluated one by one, so that no matrix is stored.
 
 **Parameters:**
 

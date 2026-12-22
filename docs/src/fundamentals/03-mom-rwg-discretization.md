@@ -255,7 +255,7 @@ A key property of RWG functions is that they are **divergence‑conforming**: th
 
 where $\hat{\mathbf{n}}^+$ and $\hat{\mathbf{n}}^-$ are the outward unit normals of $T_n^+$ and $T_n^-$ on the edge. This ensures that no net charge accumulates on the edge, satisfying charge conservation in the discrete sense.
 
-**Proof**: The definition of $\mathbf{f}_n$ guarantees that the normal component varies linearly along the edge and matches at the endpoints; the scaling factors $\ell_n/(2A_n^\pm)$ are chosen precisely to enforce this continuity.
+**Proof**: At every point of the edge, the component of $\mathbf{r}-\mathbf{r}_{\pm,\mathrm{opp}}$ normal to the edge is the height $2A_n^\pm/\ell_n$ of the triangle $T_n^\pm$ over this edge. The scaling factors $\ell_n/(2A_n^\pm)$ turn it into the constant 1 on both sides.
 
 ### 3.3 Linear Independence and Completeness
 

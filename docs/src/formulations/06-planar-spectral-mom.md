@@ -56,8 +56,9 @@ gamma_TM^2 = (epsr/epsr_z)*kc^2 - k_l^2    (extraordinary wave)
 k_l^2      = (omega/c0)^2 * epsr * mur     (transverse product)
 ```
 
-so a layer with `epsr_z > epsr` (typical laminate anisotropy) raises the
-cutoff of TM modes but leaves TE modes unchanged when `mur_z = mur`.
+so a layer with `epsr_z < epsr` (typical of glass-reinforced laminates,
+whose permittivity is higher in the plane of the fabric) raises the cutoff
+of TM modes but leaves TE modes unchanged when `mur_z = mur`.
 
 All cascade arithmetic uses the `exp(-2*gamma*d)` transfer form so deeply
 evanescent modes cannot overflow. Analytic small-argument ABCD coefficients
