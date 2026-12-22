@@ -851,7 +851,7 @@ end
     @test res_gmres.A isa MatrixFreeDielectricSIE3D
     @test res_gmres.A_LU === nothing
     @test norm(x_gmres - x_direct) / max(norm(x_direct), eps()) < 1e-9
-    @test_throws ErrorException solve_dielectric_sie_3d(
+    @test_throws GMRESConvergenceError solve_dielectric_sie_3d(
         mesh, rwg, k0, eps_in, rhs;
         mur_in=mu_in,
         formulation=:pmchwt,

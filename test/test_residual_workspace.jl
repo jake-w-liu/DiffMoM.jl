@@ -76,7 +76,7 @@ using DiffMoM, LinearAlgebra, SparseArrays, Test
     for solve in (solve_gmres, solve_gmres_adjoint)
         x, stats = solve(d, b; preconditioner=P, check_true_residual=false)
         @test stats.solved && norm(x ./ b .- 1) / sqrt(2) > 0.7
-        @test_throws ErrorException solve(d, b; preconditioner=P)
+        @test_throws GMRESConvergenceError solve(d, b; preconditioner=P)
         for value in (big(2.0)^1100, big(2.0)^(-1090))
             @test_throws ArgumentError solve(d, [one(value), value])
         end
@@ -180,7 +180,7 @@ using DiffMoM, LinearAlgebra, SparseArrays, Test
             @test_throws ArgumentError DiffMoM._true_residual_ratio(
                 A, x, b, "budget"; max_true_residual_exact_terms=0)
         end
-        @test_throws ErrorException DiffMoM._assert_true_residual(
+        @test_throws GMRESConvergenceError DiffMoM._assert_true_residual(
             ComplexF64[1;;], b, [v], "original RHS"; tol=gap/2, factor=1.)
     end
     for v in (big(2.)^1090, big(2.)^(-1090))
@@ -258,7 +258,7 @@ end
             check_true_residual=true)
     state = DiffMoM._retain_scattering_state(mesh,rwg,A,nothing,nothing,copy(b),
         A \ b, 3e9, 299792458.0, 3, :dense_gmres, opts, 2_000_000)
-    @test_throws ErrorException solve_prepared!(state; rhs=hcat(zero(b),b))
+    @test_throws GMRESConvergenceError solve_prepared!(state; rhs=hcat(zero(b),b))
     @test iszero(state.rhs_revision) && state.rhs == b && state.last_solve === nothing
 end
 
@@ -282,7 +282,7 @@ end
     @test_throws ArgumentError DiffMoM._true_residual_ratio(d,x,x,"diagonal";
         max_true_residual_exact_terms=1)
     for solve in (solve_gmres,solve_gmres_adjoint)
-        @test_throws ErrorException solve(d,x)
+        @test_throws GMRESConvergenceError solve(d,x)
     end
     a = ComplexF64[1;;]
     for A in (a, sparse(a), Diagonal(vec(a)), LocalMassMatrix(1,[1],[1],vec(a)),
@@ -292,7 +292,7 @@ end
         large = ComplexF64[0x1p60]
         @test DiffMoM._true_residual_ratio(A,large,large,"large";
             original_rhs=[(Int64(1)<<60)+1]) == 0x1p-60
-        @test_throws ErrorException solve_gmres(A,[(1-big(1e-6))*big(nextfloat(0.))])
+        @test_throws GMRESConvergenceError solve_gmres(A,[(1-big(1e-6))*big(nextfloat(0.))])
     end
     mesh = make_rect_plate(0.08,0.06,1,1)
     rwg = build_rwg(mesh)
@@ -301,8 +301,8 @@ end
         ComplexF64[1],ComplexF64[1],3e9,299792458.0,3,:dense_gmres,opts,2_000_000)
     b = [big(1.)+0x1p-70]
     for rhs in (b,hcat(ones(1),b))
-        @test_throws ErrorException solve_prepared!(state;rhs)
-        @test_throws ErrorException solve_prepared_adjoint!(state,rhs)
+        @test_throws GMRESConvergenceError solve_prepared!(state;rhs)
+        @test_throws GMRESConvergenceError solve_prepared_adjoint!(state,rhs)
         @test iszero(state.rhs_revision) && state.last_solve === nothing
     end
 end
@@ -332,7 +332,7 @@ end
             d -> Hermitian(Diagonal(d)))
         A = assemble(ComplexF64[1.25])
         @test DiffMoM._true_residual_ratio(A,x,x,"structured") == 0.25
-        @test_throws ErrorException solve_gmres(A,x)
+        @test_throws GMRESConvergenceError solve_gmres(A,x)
         tiny = assemble(ComplexF64[1.25e-220])
         @test first(solve_gmres(tiny,ComplexF64[1e-220])) ≈ [0.8] rtol=1e-14
     end

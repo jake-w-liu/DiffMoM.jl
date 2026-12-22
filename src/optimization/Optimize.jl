@@ -868,7 +868,8 @@ end
            err isa LinearAlgebra.LAPACKException ||
            err isa LinearAlgebra.PosDefException ||
            err isa LinearAlgebra.ZeroPivotException ||
-           err isa OverflowError
+           err isa OverflowError ||
+           err isa GMRESConvergenceError
 end
 
 @inline function _projected_directional_derivative(

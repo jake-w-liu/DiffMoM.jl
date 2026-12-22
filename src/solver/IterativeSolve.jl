@@ -3,7 +3,21 @@
 # Provides iterative solve alternatives to the dense direct factorization
 # in Solve.jl, with support for near-field sparse preconditioning.
 
-export solve_gmres, solve_gmres_adjoint
+export solve_gmres, solve_gmres_adjoint, GMRESConvergenceError
+
+"""
+    GMRESConvergenceError(message)
+
+Thrown when GMRES stops before it reaches the requested tolerance, or when the
+residual of its solution in the original system is too large. The optimizers
+treat a trial step that ends with this error as failed and shorten the step.
+"""
+struct GMRESConvergenceError <: Exception
+    message::String
+end
+
+Base.showerror(io::IO, err::GMRESConvergenceError) =
+    print(io, "GMRESConvergenceError: ", err.message)
 
 const _DEFAULT_MAX_GMRES_WORKSPACE_BYTES = 512 * 1024 * 1024
 # A flagged complex matrix-vector term performs several 4352-bit operations.
@@ -70,9 +84,10 @@ function _assert_gmres_converged(stats, label::AbstractString; tol::Float64, max
     niter = hasproperty(stats, :niter) ? stats.niter : missing
     status = hasproperty(stats, :status) ? stats.status : "unknown"
     resid = _gmres_final_residual(stats)
-    error("$label GMRES did not converge consistently: niter=$niter, " *
-          "status=$status, solved=$solved, inconsistent=$inconsistent, " *
-          "final_residual=$resid, tol=$tol, maxiter=$maxiter")
+    throw(GMRESConvergenceError(
+        "$label GMRES did not converge consistently: niter=$niter, " *
+        "status=$status, solved=$solved, inconsistent=$inconsistent, " *
+        "final_residual=$resid, tol=$tol, maxiter=$maxiter"))
 end
 
 @inline function _validate_gmres_options(tol::Float64, maxiter::Int,
@@ -1293,8 +1308,9 @@ function _assert_true_residual(A::AbstractMatrix, x::AbstractVector, rhs::Abstra
     relres = _true_residual_ratio(A, x, rhs_c, label; original_rhs=source,
         max_true_residual_exact_terms=max_true_residual_exact_terms)
     isfinite(relres) && relres <= limit && return relres
-    error("$label GMRES true residual too large: relative_residual=$relres, " *
-          "limit=$limit, tol=$tol, factor=$factor")
+    throw(GMRESConvergenceError(
+        "$label GMRES true residual too large: relative_residual=$relres, " *
+        "limit=$limit, tol=$tol, factor=$factor"))
 end
 
 """

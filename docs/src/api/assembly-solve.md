@@ -446,7 +446,7 @@ For `solver=:direct`, `Z` must be a dense `Matrix` (an error is raised otherwise
 | `gmres_maxiter` | `Int` | `200` | Maximum GMRES iterations. Increase it only after inspecting convergence history, preconditioner quality, and the checked true residual. |
 | `gmres_memory` | `Int` | `20` | GMRES restart length / Krylov memory (forwarded to `solve_gmres` as `memory`). |
 | `verbose_gmres` | `Bool` | `false` | Print GMRES convergence information (iteration count, residual). |
-| `check_gmres_convergence` | `Bool` | `true` | If `true`, raise an error when GMRES returns an unconverged solve. |
+| `check_gmres_convergence` | `Bool` | `true` | If `true`, throw a `GMRESConvergenceError` when GMRES returns an unconverged solve. |
 | `check_true_residual` | `Bool` | `true` | Verify the true relative residual without an absolute denominator floor. |
 | `true_residual_factor` | `Float64` | `100.0` | Allowed true-residual multiple of `gmres_tol` (only used when `check_true_residual=true`). |
 
@@ -496,6 +496,8 @@ Solve `Z * x = rhs` using GMRES from Krylov.jl, with optional near-field precond
 | `true_residual_factor` | `Float64` | `100.0` | Maximum allowed true residual as a multiple of `tol` when `check_true_residual=true`. |
 
 **Returns:** Tuple `(x, stats)` where `x` is the verified solution and `stats` is the Krylov.jl convergence info. Access iteration count with `stats.niter`.
+
+**Errors:** Both checks throw a `GMRESConvergenceError`. The optimizers catch it for a trial step and continue with a shorter step.
 
 Stored dense and sparse systems with extreme global scale are normalized by
 exact powers of two before iteration. This prevents absolute Krylov breakdown
@@ -892,7 +894,7 @@ I, stats = solve_gmres(A, v; preconditioner=P_nf)
 | `src/assembly/SingularIntegrals.jl` | Singularity extraction (`analytical_integral_1overR`, `grad_analytical_integral_1overR`, `self_cell_contribution`, `adjacent_cell_contribution`) |
 | `src/solver/Solve.jl` | `solve_forward`, `solve_system`, `assemble_full_Z`, `assemble_full_Z!`, conditioning helpers |
 | `src/solver/NearFieldPreconditioner.jl` | `build_nearfield_preconditioner`, `build_block_diag_preconditioner`, `build_mlfma_preconditioner`, `rwg_centers`, operator wrappers |
-| `src/solver/IterativeSolve.jl` | `solve_gmres`, `solve_gmres_adjoint` |
+| `src/solver/IterativeSolve.jl` | `solve_gmres`, `solve_gmres_adjoint`, `GMRESConvergenceError` |
 
 ---
 
