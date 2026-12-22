@@ -274,7 +274,7 @@ result = solve_scattering(mesh, freq, pw;
 | Parameter | Default | Description |
 |-----------|---------|-------------|
 | `leaf_lambda` | 0.25 | Leaf box edge in wavelengths; tune by accuracy/time sweep for your problem. |
-| `precision` | 3 | Precision parameter $p$ in truncation formula |
+| `precision` | 3 | Constant $p$ in the truncation formula. It is not the number of correct digits. |
 | `quad_order` | 3 | Quadrature order for near-field and radiation patterns |
 | `max_sampling_points` | 2,100,000 | Per-level spherical-grid point limit |
 | `max_setup_bytes` | `Sys.free_memory()` | Estimated MLFMA-specific setup-storage limit |

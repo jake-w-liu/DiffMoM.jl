@@ -1712,7 +1712,9 @@ closed surface and store a second leaf-pattern array.
 # Arguments
 - `leaf_lambda=0.25`: leaf box edge length in wavelengths
 - `quad_order=3`: surface quadrature order
-- `precision=3`: translation truncation precision parameter
+- `precision=3`: constant `p` of the truncation order. A larger value reduces the
+  error, but it is not the number of correct digits. With the default leaves the
+  relative error of a product is about 1e-3 for 3 and 1e-4 for 10
 - `eta0=376.730313668`: free-space impedance
 - `max_sampling_points=2_100_000`: per-level spherical-grid resource limit
 - `max_setup_bytes=Sys.free_memory()`: estimated octree and MLFMA setup-storage limit

@@ -136,7 +136,7 @@ Build an MLFMA operator for the EFIE system. This is the main entry point for co
 | `k` | `Float64` | -- | Wavenumber (rad/m). |
 | `leaf_lambda` | `Float64` | `0.25` | Leaf box edge length in wavelengths. Controls octree depth. |
 | `quad_order` | `Int` | `3` | Surface quadrature order for radiation patterns and near-field. |
-| `precision` | `Int` | `3` | Translation truncation precision parameter (digits of accuracy). |
+| `precision` | `Int` | `3` | Constant `p` of the truncation order, see [MLFMA](../methods/06-mlfma.md). A larger value reduces the error, but it is not the number of correct digits. With the default leaves, products with plates and strips had a relative error of about 1e-3 for `precision = 3` and 1e-4 for `precision = 10`. With `leaf_lambda = 0.5` it was 3e-5 for `precision = 3`, at the cost of a larger near field. |
 | `eta0` | `Float64` | `376.730313668` | Free-space impedance. |
 | `max_sampling_points` | `Int` | `2_100_000` | Maximum spherical-grid points at any level. |
 | `max_setup_bytes` | `Int` | `Sys.free_memory()` | Maximum estimated bytes for the octree plus MLFMA sampling, translation, filter, pattern, and workspace storage. |
