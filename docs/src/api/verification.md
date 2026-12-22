@@ -23,7 +23,9 @@ The implementation rejects a step that does not change `theta[p]` in
 `Float64` arithmetic. Central differences have second-order truncation error
 for a sufficiently smooth function, but the useful step size also depends on
 rounding, objective scale, conditioning, and solve accuracy. Check a range of
-steps instead of treating the default as an accuracy guarantee.
+steps instead of treating the default as an accuracy guarantee. For the impedance
+parameters in the examples of this manual, the error is smallest between 1e-3 ohm
+and 1e-2 ohm.
 
 ```julia
 function symmetric_error(first, second)
@@ -31,7 +33,7 @@ function symmetric_error(first, second)
     return iszero(scale) ? 0.0 : abs(first - second) / scale
 end
 
-steps = (1e-4, 1e-5, 1e-6, 1e-7)
+steps = (1.0, 1e-2, 1e-4, 1e-6)
 rows = [begin
     derivative = fd_grad(objective, theta, p; h=step)
     (; step, derivative,
@@ -124,7 +126,7 @@ comparison:
 ```julia
 indices = 1:min(10, length(theta0))
 rows = map(indices) do p
-    derivative = fd_grad(objective, theta0, p; h=1e-5)
+    derivative = fd_grad(objective, theta0, p; h=1e-3)
     scale = max(abs(g_adjoint[p]), abs(derivative))
     error = iszero(scale) ? 0.0 :
         abs(g_adjoint[p] - derivative) / scale

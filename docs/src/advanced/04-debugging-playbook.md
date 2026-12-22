@@ -156,7 +156,7 @@ function objective(theta)
 end
 
 indices = 1:min(5, length(theta0))
-for h in (1e-4, 1e-5, 1e-6, 1e-7)
+for h in (1.0, 1e-2, 1e-4, 1e-6)
     errors = map(indices) do p
         g_fd = fd_grad(objective, theta0, p; h=h)
         scale = max(abs(g_adj[p]), abs(g_fd))

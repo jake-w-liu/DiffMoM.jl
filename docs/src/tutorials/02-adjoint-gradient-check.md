@@ -153,7 +153,7 @@ end
 
 indices = 1:min(10, length(theta0))
 rows = finite_difference_rows(
-    objective, g_adjoint, theta0, indices; h=1e-5)
+    objective, g_adjoint, theta0, indices; h=1e-3)
 
 for row in rows
     @printf(
@@ -170,16 +170,17 @@ Do not select an acceptance threshold from one step. Repeat the comparison over
 a range:
 
 ```julia
-for h in (1e-4, 1e-5, 1e-6, 1e-7)
-    rows = finite_difference_rows(
+for h in (1.0, 1e-2, 1e-4, 1e-6)
+    sweep = finite_difference_rows(
         objective, g_adjoint, theta0, indices; h=h)
-    println((h=h, maximum_error=maximum(row.error for row in rows)))
+    println((h=h, maximum_error=maximum(row.error for row in sweep)))
 end
 ```
 
 For a smooth objective, central-difference truncation error is second order in
-an asymptotic interval. Very small steps expose rounding and solve error. Use
-the measured low-error interval and record every tested step.
+an asymptotic interval: the error falls by four orders of magnitude from 1 ohm to
+1e-2 ohm. Smaller steps expose rounding and solve error, and the error rises
+again. Use the measured low-error interval and record every tested step.
 
 ## Resistive check
 

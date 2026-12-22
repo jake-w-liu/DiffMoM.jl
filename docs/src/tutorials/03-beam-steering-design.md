@@ -230,7 +230,7 @@ function objective(theta)
 end
 
 for p in 1:min(5, length(theta_opt))
-    gradient_fd = fd_grad(objective, theta_opt, p; h=1e-5)
+    gradient_fd = fd_grad(objective, theta_opt, p; h=1e-2)
     scale = max(abs(gradient_adjoint[p]), abs(gradient_fd))
     relative_error = iszero(scale) ? 0.0 :
         abs(gradient_adjoint[p] - gradient_fd) / scale
