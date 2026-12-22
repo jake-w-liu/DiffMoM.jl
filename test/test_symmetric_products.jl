@@ -77,9 +77,9 @@ triple_errors(value, reference) =
 
             # The FFT spreads its rounding error over all voxels. Electric and
             # magnetic components have different units.
-            fill!(transformed.conv, 0)
             product = transformed * input
-            @test !all(iszero, transformed.conv)
+            # The work array holds the fields after the FFT product only.
+            @test first(transformed.qhat) ≈ first(input) - first(product)
             errors = triple_errors(product, exact)
             kinds = length(sizes) ÷ count
             for kind in 1:kinds

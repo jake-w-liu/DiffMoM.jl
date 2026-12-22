@@ -9,14 +9,19 @@ export fft_em_dda_kernel_3d, fft_em_dda_operator_3d
     FFTDDAKernel3D
 
 Fourier-space block Toeplitz embedding of the free-space DDA dyadic for a
-uniform `VoxelGrid3D`. The stored kernel excludes the singular self offset and
-is multiplied by `interaction_scale`; the operator divides induced dipoles by
-the same scale before convolution.
+uniform `VoxelGrid3D`. The last index of `kernel_hat` selects the components xx,
+yy, zz, xy, xz and yz of the symmetric dyadic. The stored kernel excludes the
+singular self offset and is multiplied by `interaction_scale`; the operator
+divides induced dipoles by the same scale before convolution.
 """
 struct FFTDDAKernel3D
     pad_dims::NTuple{3,Int}
     interaction_scale::Float64
-    kernel_hat::Array{ComplexF64,5}
+    kernel_hat::Array{ComplexF64,4}
+    component_scale::Float64
+    FFTDDAKernel3D(pad_dims, interaction_scale, kernel_hat) = new(
+        pad_dims, interaction_scale, kernel_hat,
+        _fft_array_component_scale_3d(kernel_hat))
 end
 
 function _fft_array_component_scale_3d(values)
@@ -46,24 +51,24 @@ struct FFTDDAOperator3D{TEps<:AbstractVector,TAlpha<:AbstractVector,TPlans} <: A
     radiative_correction::Bool
     kernel::FFTDDAKernel3D
     qhat::Array{ComplexF64,4}
-    conv::Array{ComplexF64,3}
     work_lock::ReentrantLock
     plans::TPlans
 end
 
 # Planning belongs to operator construction, not every iterative matvec. The
-# spatial dimensions transform all source channels as one batched FFT, and
-# ESTIMATE preserves the caller-supplied buffers during construction.
-function _fft_dda_plans_3d(qhat, conv)
+# spatial dimensions transform all channels as one batched FFT, and ESTIMATE
+# preserves the caller-supplied buffer during construction. The inverse plan is
+# not normalized.
+function _fft_dda_plans_3d(qhat)
     return (forward=FFTW.plan_fft!(qhat, (1, 2, 3)),
-            inverse=FFTW.plan_ifft!(conv))
+            inverse=FFTW.plan_bfft!(qhat, (1, 2, 3)))
 end
 
 function FFTDDAOperator3D{TEps,TAlpha}(
         grid, k0, eps_r, alpha, radiative_correction, kernel,
-        qhat, conv, work_lock) where {TEps<:AbstractVector,TAlpha<:AbstractVector}
+        qhat, work_lock) where {TEps<:AbstractVector,TAlpha<:AbstractVector}
     # Preserve the former typed inner constructor's field conversions before
-    # creating native plans tied to the converted work arrays.
+    # creating native plans tied to the converted work array.
     grid = convert(VoxelGrid3D, grid)
     k0 = convert(Float64, k0)
     eps_r = convert(TEps, eps_r)
@@ -71,31 +76,20 @@ function FFTDDAOperator3D{TEps,TAlpha}(
     radiative_correction = convert(Bool, radiative_correction)
     kernel = convert(FFTDDAKernel3D, kernel)
     qhat = convert(Array{ComplexF64,4}, qhat)
-    conv = convert(Array{ComplexF64,3}, conv)
     work_lock = convert(ReentrantLock, work_lock)
-    plans = _fft_dda_plans_3d(qhat, conv)
+    plans = _fft_dda_plans_3d(qhat)
     return FFTDDAOperator3D{TEps,TAlpha,typeof(plans)}(
-        grid, k0, eps_r, alpha, radiative_correction, kernel, qhat, conv,
+        grid, k0, eps_r, alpha, radiative_correction, kernel, qhat,
         work_lock, plans)
 end
 
 FFTDDAOperator3D(grid::VoxelGrid3D, k0::Float64,
                  eps_r::TEps, alpha::TAlpha, radiative_correction::Bool,
                  kernel::FFTDDAKernel3D, qhat::Array{ComplexF64,4},
-                 conv::Array{ComplexF64,3}, work_lock::ReentrantLock) where
+                 work_lock::ReentrantLock=ReentrantLock()) where
                 {TEps<:AbstractVector,TAlpha<:AbstractVector} =
     FFTDDAOperator3D{TEps,TAlpha}(grid, k0, eps_r, alpha,
-                                 radiative_correction, kernel, qhat, conv,
-                                 work_lock)
-
-FFTDDAOperator3D(grid::VoxelGrid3D, k0::Float64,
-                 eps_r::TEps, alpha::TAlpha, radiative_correction::Bool,
-                 kernel::FFTDDAKernel3D, qhat::Array{ComplexF64,4},
-                 conv::Array{ComplexF64,3}) where
-                {TEps<:AbstractVector,TAlpha<:AbstractVector} =
-    FFTDDAOperator3D{TEps,TAlpha}(grid, k0, eps_r, alpha,
-                                 radiative_correction, kernel, qhat, conv,
-                                 ReentrantLock())
+                                 radiative_correction, kernel, qhat, work_lock)
 
 """
     FFTEMDDAKernel3D
@@ -103,17 +97,23 @@ FFTDDAOperator3D(grid::VoxelGrid3D, k0::Float64,
 Fourier-space block Toeplitz embedding of the coupled electric-magnetic DDA
 interaction. The stored kernel maps induced `[q; m]` dipoles to scattered
 `[E; H]` fields, excludes the singular self offset, and is multiplied by
-`interaction_scale`; the operator applies the inverse scale to the dipoles.
+`interaction_scale`; the operator applies the inverse scale to the dipoles. The
+last index of `kernel_hat` selects the components xx, yy, zz, xy, xz and yz of
+the dyadic `G` and the vectors `c` and `d` of `E = G q + c x m`, `H = G m + d x q`.
 """
 struct FFTEMDDAKernel3D
     pad_dims::NTuple{3,Int}
     interaction_scale::Float64
-    kernel_hat::Array{ComplexF64,5}
+    kernel_hat::Array{ComplexF64,4}
     eta0::Float64
+    component_scale::Float64
+    FFTEMDDAKernel3D(pad_dims, interaction_scale, kernel_hat, eta0) = new(
+        pad_dims, interaction_scale, kernel_hat, eta0,
+        _fft_array_component_scale_3d(kernel_hat))
 end
 
 FFTEMDDAKernel3D(pad_dims::NTuple{3,Int}, interaction_scale::Real,
-                 kernel_hat::Array{ComplexF64,5}) =
+                 kernel_hat::Array{ComplexF64,4}) =
     FFTEMDDAKernel3D(
         pad_dims, Float64(interaction_scale), kernel_hat, _ETA0_DDA)
 
@@ -133,7 +133,6 @@ struct FFTEMDDAOperator3D{TAlpha<:AbstractVector,TPlans} <: AbstractMatrix{Compl
     radiative_correction::Bool
     kernel::FFTEMDDAKernel3D
     qhat::Array{ComplexF64,4}
-    conv::Array{ComplexF64,3}
     work_lock::ReentrantLock
     eta0::Float64
     plans::TPlans
@@ -141,45 +140,42 @@ end
 
 function FFTEMDDAOperator3D{TAlpha}(
         grid, k0, alpha, radiative_correction, kernel,
-        qhat, conv, work_lock, eta0) where {TAlpha<:AbstractVector}
+        qhat, work_lock, eta0) where {TAlpha<:AbstractVector}
     grid = convert(VoxelGrid3D, grid)
     k0 = convert(Float64, k0)
     alpha = convert(TAlpha, alpha)
     radiative_correction = convert(Bool, radiative_correction)
     kernel = convert(FFTEMDDAKernel3D, kernel)
     qhat = convert(Array{ComplexF64,4}, qhat)
-    conv = convert(Array{ComplexF64,3}, conv)
     work_lock = convert(ReentrantLock, work_lock)
     eta0 = convert(Float64, eta0)
-    plans = _fft_dda_plans_3d(qhat, conv)
+    plans = _fft_dda_plans_3d(qhat)
     return FFTEMDDAOperator3D{TAlpha,typeof(plans)}(
-        grid, k0, alpha, radiative_correction, kernel, qhat, conv,
+        grid, k0, alpha, radiative_correction, kernel, qhat,
         work_lock, eta0, plans)
 end
 
 FFTEMDDAOperator3D(grid::VoxelGrid3D, k0::Float64,
                    alpha::TAlpha, radiative_correction::Bool,
                    kernel::FFTEMDDAKernel3D, qhat::Array{ComplexF64,4},
-                   conv::Array{ComplexF64,3}, work_lock::ReentrantLock,
+                   work_lock::ReentrantLock,
                    eta0::Float64) where {TAlpha<:AbstractVector} =
     FFTEMDDAOperator3D{TAlpha}(grid, k0, alpha, radiative_correction,
-                               kernel, qhat, conv, work_lock, eta0)
+                               kernel, qhat, work_lock, eta0)
 
 FFTEMDDAOperator3D(grid::VoxelGrid3D, k0::Real,
                    alpha::TAlpha, radiative_correction::Bool,
-                   kernel::FFTEMDDAKernel3D, qhat::Array{ComplexF64,4},
-                   conv::Array{ComplexF64,3}) where
+                   kernel::FFTEMDDAKernel3D, qhat::Array{ComplexF64,4}) where
                   {TAlpha<:AbstractVector} =
     FFTEMDDAOperator3D{TAlpha}(
         grid, Float64(k0), alpha, radiative_correction,
-        kernel, qhat, conv, ReentrantLock(), kernel.eta0)
+        kernel, qhat, ReentrantLock(), kernel.eta0)
 
 function FFTEMDDAOperator3D(
         grid::VoxelGrid3D, k0::Real,
         alpha::TAlpha, radiative_correction::Bool,
         kernel::FFTEMDDAKernel3D, qhat::Array{ComplexF64,4},
-        conv::Array{ComplexF64,3}, eta0::Real) where
-        {TAlpha<:AbstractVector}
+        eta0::Real) where {TAlpha<:AbstractVector}
     eta = Float64(eta0)
     isfinite(eta) && eta > 0 ||
         throw(ArgumentError(
@@ -190,40 +186,42 @@ function FFTEMDDAOperator3D(
             "the kernel eta0 ($(kernel.eta0))."))
     return FFTEMDDAOperator3D{TAlpha}(
         grid, Float64(k0), alpha, radiative_correction,
-        kernel, qhat, conv, ReentrantLock(), eta)
+        kernel, qhat, ReentrantLock(), eta)
 end
 
 FFTEMDDAOperator3D{TAlpha}(
         grid::VoxelGrid3D, k0::Real,
         alpha::TAlpha, radiative_correction::Bool,
         kernel::FFTEMDDAKernel3D, qhat::Array{ComplexF64,4},
-        conv::Array{ComplexF64,3}, work_lock::ReentrantLock) where
-        {TAlpha<:AbstractVector} =
+        work_lock::ReentrantLock) where {TAlpha<:AbstractVector} =
     FFTEMDDAOperator3D{TAlpha}(
         grid, Float64(k0), alpha, radiative_correction,
-        kernel, qhat, conv, work_lock, kernel.eta0)
+        kernel, qhat, work_lock, kernel.eta0)
 
 @inline _fft_dda_mod_index(offset::Int, nfft::Int) = mod(offset, nfft) + 1
+
+# Components of the stored kernel and of the work array for 3 or 6 unknowns per
+# voxel.
+_fft_kernel_parts_3d(channels::Int) = channels == 3 ? 6 : 12
 
 function _validated_fft_dda_storage_3d(
         grid::VoxelGrid3D,
         channels::Int,
         max_storage_bytes::Integer,
         label::AbstractString)
-    px = Base.Checked.checked_sub(Base.Checked.checked_mul(2, grid.nx), 1)
-    py = Base.Checked.checked_sub(Base.Checked.checked_mul(2, grid.ny), 1)
-    pz = Base.Checked.checked_sub(Base.Checked.checked_mul(2, grid.nz), 1)
-    # Persistent storage comprises the channels-by-channels Fourier kernel,
-    # the channels-wide transformed-source workspace, and one convolution slab.
-    persistent_arrays = Base.Checked.checked_add(
-        Base.Checked.checked_mul(channels, channels), channels + 1)
+    # The convolution needs 2n - 1 points. Transforms of such a length are slow
+    # if it is a prime number, so the next product of small primes is used.
+    pad_dims = map((grid.nx, grid.ny, grid.nz)) do n
+        nextprod((2, 3, 5, 7), Base.Checked.checked_sub(
+            Base.Checked.checked_mul(2, n), 1))
+    end
     storage_bytes = _checked_array_payload_bytes(
-        ComplexF64, persistent_arrays, px, py, pz;
+        ComplexF64, _fft_kernel_parts_3d(channels) + channels, pad_dims...;
         label="$label persistent arrays")
     _enforce_payload_limit(
         storage_bytes, max_storage_bytes,
         "$label persistent arrays", "max_storage_bytes")
-    return (px, py, pz), storage_bytes
+    return pad_dims, storage_bytes
 end
 
 @inline function _fft_convolution_range_safe_3d(
@@ -245,6 +243,33 @@ end
 end
 
 """
+Fourier transform of the interaction kernel, sampled at the offsets of two
+voxels. `components(r)` returns the components of a symmetric dyadic, and
+possibly those of two vectors, in the order of the stored kernel. Each of them
+is even or odd along every axis, so one offset also gives its mirror images.
+"""
+function _fft_interaction_kernel_3d(
+        components::F, grid::VoxelGrid3D, pad_dims::NTuple{3,Int},
+        channels::Int) where {F}
+    kernel = zeros(ComplexF64, pad_dims..., _fft_kernel_parts_3d(channels))
+    for oz in 0:(grid.nz - 1), oy in 0:(grid.ny - 1), ox in 0:(grid.nx - 1)
+        ox == oy == oz == 0 && continue
+        values = components(Vec3(ox * grid.dx, oy * grid.dy, oz * grid.dz))
+        for sz in (1, -1), sy in (1, -1), sx in (1, -1)
+            index = _fft_dda_mod_index.((sx * ox, sy * oy, sz * oz), pad_dims)
+            signs = (1, 1, 1, sx * sy, sx * sz, sy * sz, sx, sy, sz, sx, sy, sz)
+            for part in eachindex(values)
+                kernel[index..., part] = signs[part] * values[part]
+            end
+        end
+    end
+    return FFTW.fft!(kernel, (1, 2, 3))
+end
+
+@inline _dyadic_components_3d(G) =
+    (G[1, 1], G[2, 2], G[3, 3], G[1, 2], G[1, 3], G[2, 3])
+
+"""
     fft_dda_kernel_3d(grid, k0; max_storage_bytes=Sys.free_memory())
 
 Compute the [`FFTDDAKernel3D`](@ref) of a voxel grid for the free-space
@@ -255,36 +280,13 @@ function fft_dda_kernel_3d(
         max_storage_bytes::Integer=_default_max_dense_payload_bytes())
     k = _finite_positive_k0_3d(k0)
     interaction_scale = grid.volumes[1]
-
-    nx, ny, nz = grid.nx, grid.ny, grid.nz
-    (px, py, pz), _ = _validated_fft_dda_storage_3d(
+    pad_dims, _ = _validated_fft_dda_storage_3d(
         grid, 3, max_storage_bytes, "FFT DDA operator")
-    kernel_hat = Array{ComplexF64}(undef, px, py, pz, 3, 3)
-    kernel = zeros(ComplexF64, px, py, pz)
-
-    for a in 1:3, b in 1:3
-        fill!(kernel, 0.0 + 0.0im)
-        for oz in -(nz - 1):(nz - 1)
-            iz = _fft_dda_mod_index(oz, pz)
-            z = oz * grid.dz
-            for oy in -(ny - 1):(ny - 1)
-                iy = _fft_dda_mod_index(oy, py)
-                y = oy * grid.dy
-                for ox in -(nx - 1):(nx - 1)
-                    ox == 0 && oy == 0 && oz == 0 && continue
-                    ix = _fft_dda_mod_index(ox, px)
-                    x = ox * grid.dx
-                    scaled_G = _electric_dipole_alpha_block_3d(
-                        Vec3(x, y, z), Vec3(0.0, 0.0, 0.0), k,
-                        ComplexF64(interaction_scale))
-                    kernel[ix, iy, iz] = scaled_G[a, b]
-                end
-            end
-        end
-        copyto!(view(kernel_hat, :, :, :, a, b), FFTW.fft(kernel))
+    kernel_hat = _fft_interaction_kernel_3d(grid, pad_dims, 3) do r
+        _dyadic_components_3d(_electric_dipole_alpha_block_3d(
+            r, Vec3(0.0, 0.0, 0.0), k, ComplexF64(interaction_scale)))
     end
-
-    return FFTDDAKernel3D((px, py, pz), interaction_scale, kernel_hat)
+    return FFTDDAKernel3D(pad_dims, interaction_scale, kernel_hat)
 end
 
 """
@@ -306,10 +308,8 @@ function fft_dda_operator_3d(
         grid, k, epsv, radiative_correction)
     kernel = fft_dda_kernel_3d(
         grid, k; max_storage_bytes=max_storage_bytes)
-    px, py, pz = kernel.pad_dims
-    qhat = zeros(ComplexF64, px, py, pz, 3)
-    conv = zeros(ComplexF64, px, py, pz)
-    return FFTDDAOperator3D(grid, k, epsv, alpha, radiative_correction, kernel, qhat, conv)
+    qhat = zeros(ComplexF64, kernel.pad_dims..., 3)
+    return FFTDDAOperator3D(grid, k, epsv, alpha, radiative_correction, kernel, qhat)
 end
 
 Base.size(A::FFTDDAOperator3D) = (3 * A.grid.nvoxels, 3 * A.grid.nvoxels)
@@ -331,95 +331,6 @@ function Base.getindex(A::FFTDDAOperator3D, row::Int, col::Int)
         A.grid.centers[i], A.grid.centers[j], A.k0, A.alpha[j])
     return -block[a, b]
 end
-
-function LinearAlgebra.mul!(y::AbstractVector{ComplexF64},
-                            A::FFTDDAOperator3D,
-                            x::AbstractVector{ComplexF64},
-                            alpha_scale::Number,
-                            beta_scale::Number)
-    length(x) == size(A, 2) || throw(DimensionMismatch("x length must be $(size(A, 2))."))
-    length(y) == size(A, 1) || throw(DimensionMismatch("y length must be $(size(A, 1))."))
-
-    if iszero(alpha_scale)
-        return _dda_scale_output_only_3d!(y, beta_scale)
-    end
-
-    xread = Base.mightalias(y, x) ? copy(x) : x
-    overwrite = iszero(beta_scale)
-    needs_direct_fallback = false
-    lock(A.work_lock)
-    try
-        grid = A.grid
-        nx, ny, nz = grid.nx, grid.ny, grid.nz
-        qhat = A.qhat
-        conv = A.conv
-        fill!(qhat, 0.0 + 0.0im)
-
-        idx = 0
-        try
-            for iz in 1:nz, iy in 1:ny, ix in 1:nx
-                idx += 1
-                qvec = _scaled_alpha_apply_3d(
-                    A.alpha[idx], _read_field_component(xread, idx),
-                    A.kernel.interaction_scale, "scaled FFT DDA dipole", idx,Val(true))
-                for b in 1:3
-                    qhat[ix, iy, iz, b] = qvec[b]
-                end
-            end
-        catch err
-            err isa OverflowError || rethrow()
-            needs_direct_fallback = true
-        end
-
-        if !needs_direct_fallback
-            mul!(qhat, A.plans.forward, qhat)
-
-            transformed_scale = _fft_array_component_scale_3d(qhat)
-            needs_direct_fallback = !_fft_convolution_range_safe_3d(
-                _fft_array_component_scale_3d(A.kernel.kernel_hat),
-                transformed_scale,
-                3,
-                length(conv),
-            )
-        end
-
-        if !needs_direct_fallback
-            for a in 1:3
-                fill!(conv, 0.0 + 0.0im)
-                for b in 1:3
-                    conv .+=
-                        view(A.kernel.kernel_hat, :, :, :, a, b) .*
-                        view(qhat, :, :, :, b)
-                end
-                mul!(conv, A.plans.inverse, conv)
-                idx = 0
-                for iz in 1:nz, iy in 1:ny, ix in 1:nx
-                    idx += 1
-                    row = _dda_index(idx, a)
-                    y[row] = _dda_scaled_output_3d(
-                        xread[row] - conv[ix, iy, iz], y[row],
-                        alpha_scale, beta_scale, overwrite, row)
-                end
-            end
-        end
-    finally
-        unlock(A.work_lock)
-    end
-
-    if needs_direct_fallback
-        direct = DDAOperator3D(
-            A.grid, A.k0, A.eps_r, A.alpha, A.radiative_correction)
-        return LinearAlgebra.mul!(
-            y, direct, xread, alpha_scale, beta_scale)
-    end
-
-    return y
-end
-
-LinearAlgebra.mul!(y::AbstractVector{ComplexF64},
-                   A::FFTDDAOperator3D,
-                   x::AbstractVector{ComplexF64}) =
-    LinearAlgebra.mul!(y, A, x, one(ComplexF64), zero(ComplexF64))
 
 @inline function _em_interaction_field_fft_3d(
     r::Vec3,
@@ -451,47 +362,17 @@ function fft_em_dda_kernel_3d(
     k = _finite_positive_k0_3d(k0)
     eta = _finite_positive_real_3d(eta0, "eta0")
     interaction_scale = grid.volumes[1]
-
-    nx, ny, nz = grid.nx, grid.ny, grid.nz
-    (px, py, pz), _ = _validated_fft_dda_storage_3d(
+    pad_dims, _ = _validated_fft_dda_storage_3d(
         grid, 6, max_storage_bytes, "FFT EM-DDA operator")
-    kernel_hat = Array{ComplexF64}(undef, px, py, pz, 6, 6)
-    # Build and transform the spatial kernel one source column at a time,
-    # reusing a single padded buffer instead of materializing all 36 blocks
-    # simultaneously. The interaction for source component `b` carries all six
-    # output components `a`, so a single offset sweep fills `block[:, :, :, :]`
-    # for that `b`; the buffer is then transformed in place, column by column.
-    block = zeros(ComplexF64, px, py, pz, 6)
-
-    for b in 1:6
-        fill!(block, 0.0 + 0.0im)
-        for oz in -(nz - 1):(nz - 1)
-            iz = _fft_dda_mod_index(oz, pz)
-            z = oz * grid.dz
-            for oy in -(ny - 1):(ny - 1)
-                iy = _fft_dda_mod_index(oy, py)
-                y = oy * grid.dy
-                for ox in -(nx - 1):(nx - 1)
-                    ox == 0 && oy == 0 && oz == 0 && continue
-                    ix = _fft_dda_mod_index(ox, px)
-                    x = ox * grid.dx
-                    E, H = _em_interaction_field_fft_3d(
-                        Vec3(x, y, z), k, b, interaction_scale, eta)
-                    for a in 1:3
-                        block[ix, iy, iz, a] = E[a]
-                        block[ix, iy, iz, a + 3] = H[a]
-                    end
-                end
-            end
-        end
-        for a in 1:6
-            FFTW.fft!(view(block, :, :, :, a))
-            copyto!(view(kernel_hat, :, :, :, a, b), view(block, :, :, :, a))
-        end
+    kernel_hat = _fft_interaction_kernel_3d(grid, pad_dims, 6) do r
+        # Column b holds the fields of the b-th unit dipole.
+        columns = ntuple(b -> _em_interaction_field_fft_3d(
+            r, k, b, interaction_scale, eta), Val(6))
+        E, H = hcat(first.(columns)...), hcat(last.(columns)...)
+        (_dyadic_components_3d(E)..., E[3, 5], E[1, 6], E[2, 4],
+         H[3, 2], H[1, 3], H[2, 1])
     end
-
-    return FFTEMDDAKernel3D(
-        (px, py, pz), interaction_scale, kernel_hat, eta)
+    return FFTEMDDAKernel3D(pad_dims, interaction_scale, kernel_hat, eta)
 end
 
 """
@@ -513,10 +394,8 @@ function fft_em_dda_operator_3d(
     )
     kernel = fft_em_dda_kernel_3d(
         grid, k; max_storage_bytes=max_storage_bytes)
-    px, py, pz = kernel.pad_dims
-    qhat = zeros(ComplexF64, px, py, pz, 6)
-    conv = zeros(ComplexF64, px, py, pz)
-    return FFTEMDDAOperator3D(grid, k, alpha, radiative_correction, kernel, qhat, conv)
+    qhat = zeros(ComplexF64, kernel.pad_dims..., 6)
+    return FFTEMDDAOperator3D(grid, k, alpha, radiative_correction, kernel, qhat)
 end
 
 function fft_em_dda_operator_3d(
@@ -532,10 +411,8 @@ function fft_em_dda_operator_3d(
     )
     kernel = fft_em_dda_kernel_3d(
         grid, k; max_storage_bytes=max_storage_bytes)
-    px, py, pz = kernel.pad_dims
-    qhat = zeros(ComplexF64, px, py, pz, 6)
-    conv = zeros(ComplexF64, px, py, pz)
-    return FFTEMDDAOperator3D(grid, k, alpha, radiative_correction, kernel, qhat, conv)
+    qhat = zeros(ComplexF64, kernel.pad_dims..., 6)
+    return FFTEMDDAOperator3D(grid, k, alpha, radiative_correction, kernel, qhat)
 end
 
 function fft_em_dda_operator_3d(grid::VoxelGrid3D, k0::Real,
@@ -555,11 +432,9 @@ function fft_em_dda_operator_3d(grid::VoxelGrid3D, k0::Real,
     )
     kernel = fft_em_dda_kernel_3d(
         grid, k; eta0=eta, max_storage_bytes=max_storage_bytes)
-    px, py, pz = kernel.pad_dims
-    qhat = zeros(ComplexF64, px, py, pz, 6)
-    conv = zeros(ComplexF64, px, py, pz)
+    qhat = zeros(ComplexF64, kernel.pad_dims..., 6)
     return FFTEMDDAOperator3D(
-        grid, k, alpha, radiative_correction, kernel, qhat, conv, eta)
+        grid, k, alpha, radiative_correction, kernel, qhat, eta)
 end
 
 Base.size(A::FFTEMDDAOperator3D) = (6 * A.grid.nvoxels, 6 * A.grid.nvoxels)
@@ -585,8 +460,96 @@ function Base.getindex(A::FFTEMDDAOperator3D, row::Int, col::Int)
     return -(a <= 3 ? E[a] : H[a - 3])
 end
 
+@inline _grid_vector_3d(values, point::Int, stride::Int, first::Int) =
+    CVec3(ntuple(c -> @inbounds(values[point + (first + c - 2) * stride]), Val(3)))
+
+@inline function _store_grid_vector_3d!(values, vector, point::Int, stride::Int, first::Int)
+    @inbounds for c in 1:3
+        values[point + (first + c - 2) * stride] = vector[c]
+    end
+end
+
+@inline function _grid_dyadic_3d(kernel, point::Int, stride::Int)
+    xx, yy, zz = _grid_vector_3d(kernel, point, stride, 1)
+    xy, xz, yz = _grid_vector_3d(kernel, point, stride, 4)
+    return _CMat3DDA((xx, xy, xz, xy, yy, yz, xz, yz, zz))
+end
+
+# Replaces the transformed dipoles by the transformed fields, divided by the
+# number of points in place of the inverse plan.
+function _apply_fft_kernel_3d!(fields::Array{ComplexF64,4}, kernel::FFTDDAKernel3D)
+    parts = kernel.kernel_hat
+    points = prod(kernel.pad_dims)
+    for i in 1:points
+        dipole = _grid_vector_3d(fields, i, points, 1) / points
+        _store_grid_vector_3d!(
+            fields, _grid_dyadic_3d(parts, i, points) * dipole, i, points, 1)
+    end
+    return fields
+end
+
+function _apply_fft_kernel_3d!(fields::Array{ComplexF64,4}, kernel::FFTEMDDAKernel3D)
+    parts = kernel.kernel_hat
+    points = prod(kernel.pad_dims)
+    for i in 1:points
+        q = _grid_vector_3d(fields, i, points, 1) / points
+        m = _grid_vector_3d(fields, i, points, 4) / points
+        G = _grid_dyadic_3d(parts, i, points)
+        c = _grid_vector_3d(parts, i, points, 7)
+        d = _grid_vector_3d(parts, i, points, 10)
+        _store_grid_vector_3d!(fields, G * q + cross(c, m), i, points, 1)
+        _store_grid_vector_3d!(fields, G * m + cross(d, q), i, points, 4)
+    end
+    return fields
+end
+
+const _FFTProduct3D = Union{FFTDDAOperator3D,FFTEMDDAOperator3D}
+
+# Leaves the fields of the dipoles `dipole(voxel)`, which are divided by the
+# interaction scale, in the work array. Returns false if numbers leave the range
+# in which the transforms are safe.
+function _fft_dipole_fields_3d!(dipole::F, A::_FFTProduct3D) where {F}
+    qhat, grid = A.qhat, A.grid
+    fill!(qhat, 0.0 + 0.0im)
+    try
+        for (voxel, point) in enumerate(CartesianIndices((grid.nx, grid.ny, grid.nz)))
+            moment = dipole(voxel)
+            for channel in eachindex(moment)
+                qhat[point, channel] = moment[channel]
+            end
+        end
+    catch err
+        err isa OverflowError || rethrow()
+        return false
+    end
+    mul!(qhat, A.plans.forward, qhat)
+    _fft_convolution_range_safe_3d(
+        A.kernel.component_scale, _fft_array_component_scale_3d(qhat),
+        size(qhat, 4), prod(A.kernel.pad_dims)) || return false
+    _apply_fft_kernel_3d!(qhat, A.kernel)
+    mul!(qhat, A.plans.inverse, qhat)
+    return true
+end
+
+_fft_interaction_3d!(A::FFTDDAOperator3D, x) = _fft_dipole_fields_3d!(A) do voxel
+    _scaled_alpha_apply_3d(
+        A.alpha[voxel], _read_field_component(x, voxel),
+        A.kernel.interaction_scale, "scaled FFT DDA dipole", voxel, Val(true))
+end
+
+_fft_interaction_3d!(A::FFTEMDDAOperator3D, x) = _fft_dipole_fields_3d!(A) do voxel
+    _scaled_alpha_apply_3d(
+        A.alpha[voxel], _read_em_field6(x, voxel),
+        A.kernel.interaction_scale, "scaled FFT EM-DDA dipole", voxel, Val(true))
+end
+
+_direct_operator_3d(A::FFTDDAOperator3D) =
+    DDAOperator3D(A.grid, A.k0, A.eps_r, A.alpha, A.radiative_correction)
+_direct_operator_3d(A::FFTEMDDAOperator3D) =
+    EMDDAOperator3D(A.grid, A.k0, A.alpha, A.radiative_correction, A.eta0)
+
 function LinearAlgebra.mul!(y::AbstractVector{ComplexF64},
-                            A::FFTEMDDAOperator3D,
+                            A::_FFTProduct3D,
                             x::AbstractVector{ComplexF64},
                             alpha_scale::Number,
                             beta_scale::Number)
@@ -599,78 +562,28 @@ function LinearAlgebra.mul!(y::AbstractVector{ComplexF64},
 
     xread = Base.mightalias(y, x) ? copy(x) : x
     overwrite = iszero(beta_scale)
-    needs_direct_fallback = false
     lock(A.work_lock)
     try
-        grid = A.grid
-        nx, ny, nz = grid.nx, grid.ny, grid.nz
-        qhat = A.qhat
-        conv = A.conv
-        fill!(qhat, 0.0 + 0.0im)
-
-        idx = 0
-        try
-            for iz in 1:nz, iy in 1:ny, ix in 1:nx
-                idx += 1
-                q6 = _scaled_alpha_apply_3d(
-                    A.alpha[idx], _read_em_field6(xread, idx),
-                    A.kernel.interaction_scale,
-                    "scaled FFT EM-DDA dipole", idx,Val(true))
-                for b in 1:6
-                    qhat[ix, iy, iz, b] = q6[b]
-                end
+        if _fft_interaction_3d!(A, xread)
+            fields, grid = A.qhat, A.grid
+            channels = size(fields, 4)
+            points = CartesianIndices((grid.nx, grid.ny, grid.nz))
+            for channel in 1:channels, (voxel, point) in enumerate(points)
+                row = channels * (voxel - 1) + channel
+                y[row] = _dda_scaled_output_3d(
+                    xread[row] - fields[point, channel], y[row],
+                    alpha_scale, beta_scale, overwrite, row)
             end
-        catch err
-            err isa OverflowError || rethrow()
-            needs_direct_fallback = true
-        end
-
-        if !needs_direct_fallback
-            mul!(qhat, A.plans.forward, qhat)
-
-            transformed_scale = _fft_array_component_scale_3d(qhat)
-            needs_direct_fallback = !_fft_convolution_range_safe_3d(
-                _fft_array_component_scale_3d(A.kernel.kernel_hat),
-                transformed_scale,
-                6,
-                length(conv),
-            )
-        end
-
-        if !needs_direct_fallback
-            for a in 1:6
-                fill!(conv, 0.0 + 0.0im)
-                for b in 1:6
-                    conv .+=
-                        view(A.kernel.kernel_hat, :, :, :, a, b) .*
-                        view(qhat, :, :, :, b)
-                end
-                mul!(conv, A.plans.inverse, conv)
-                idx = 0
-                for iz in 1:nz, iy in 1:ny, ix in 1:nx
-                    idx += 1
-                    row = _em_index(idx, a)
-                    y[row] = _dda_scaled_output_3d(
-                        xread[row] - conv[ix, iy, iz], y[row],
-                        alpha_scale, beta_scale, overwrite, row)
-                end
-            end
+            return y
         end
     finally
         unlock(A.work_lock)
     end
-
-    if needs_direct_fallback
-        direct = EMDDAOperator3D(
-            A.grid, A.k0, A.alpha, A.radiative_correction, A.eta0)
-        return LinearAlgebra.mul!(
-            y, direct, xread, alpha_scale, beta_scale)
-    end
-
-    return y
+    return LinearAlgebra.mul!(
+        y, _direct_operator_3d(A), xread, alpha_scale, beta_scale)
 end
 
 LinearAlgebra.mul!(y::AbstractVector{ComplexF64},
-                   A::FFTEMDDAOperator3D,
+                   A::_FFTProduct3D,
                    x::AbstractVector{ComplexF64}) =
     LinearAlgebra.mul!(y, A, x, one(ComplexF64), zero(ComplexF64))

@@ -820,17 +820,19 @@ Constructed by `fft_dda_kernel_3d`.
 
 | Field | Type | Description |
 |-------|------|-------------|
-| `pad_dims` | `NTuple{3,Int}` | Padded FFT dimensions `(2nx-1, 2ny-1, 2nz-1)`. |
-| `kernel_hat` | `Array{ComplexF64,5}` | FFT of the spatial dyadic kernel, indexed `[ix, iy, iz, a, b]`. |
+| `pad_dims` | `NTuple{3,Int}` | Padded FFT dimensions: along each axis with `n` voxels the first product of 2, 3, 5 and 7 that is at least `2n-1`. |
+| `interaction_scale` | `Float64` | Scale applied while forming the stored interaction kernel. |
+| `kernel_hat` | `Array{ComplexF64,4}` | FFT of the spatial kernel, indexed `[ix, iy, iz, part]` with the components xx, yy, zz, xy, xz and yz of the symmetric dyadic. |
+| `component_scale` | `Float64` | Largest real or imaginary part in `kernel_hat`. |
 
 ---
 
 ### `fft_dda_kernel_3d(grid, k0; max_storage_bytes=Sys.free_memory())`
 
-Build the `FFTDDAKernel3D` for the electric DDA operator: it sweeps Cartesian
-grid offsets `(ox, oy, oz)` (excluding the origin), fills the `3x3` dyadic
-`electric_dipole_dyadic_3d` into a zero-padded array, and stores the FFT of each
-of the 9 component arrays.
+Build the `FFTDDAKernel3D` for the electric DDA operator: it evaluates the dyadic
+`electric_dipole_dyadic_3d` at the nonnegative grid offsets `(ox, oy, oz)`
+(excluding the origin), fills a zero-padded array with these values and their
+mirror images, and stores the FFT of the six components.
 
 **Parameters:**
 
@@ -862,8 +864,8 @@ FFT-accelerated coupled-dipole operator for a uniform `VoxelGrid3D`. It applies
 | `alpha` | `AbstractVector` | Per-voxel polarizability. |
 | `radiative_correction` | `Bool` | Whether the radiation-reaction correction was applied. |
 | `kernel` | `FFTDDAKernel3D` | The precomputed Fourier kernel. |
-| `qhat`, `conv` | `Array{ComplexF64}` | Preallocated FFT workspaces reused across matvecs. |
-| `work_lock` | `ReentrantLock` | Serializes access to the reusable workspaces for thread-safe shared use. |
+| `qhat` | `Array{ComplexF64,4}` | Preallocated FFT workspace for the dipoles and their fields, reused across matvecs. |
+| `work_lock` | `ReentrantLock` | Serializes access to the reusable workspace for thread-safe shared use. |
 
 ---
 
@@ -883,7 +885,8 @@ replacing the dense all-pairs sum by the zero-padded block-Toeplitz convolution.
 
 **Returns:** `FFTDDAOperator3D`.
 
-`max_storage_bytes` bounds all persistent padded complex arrays (kernel, transformed sources, and convolution workspace).
+`max_storage_bytes` bounds the persistent padded arrays: six complex numbers per
+padded grid point for the kernel and three for the workspace.
 
 **Example:**
 
@@ -906,18 +909,19 @@ interaction. The stored kernel maps induced `[q; m]` dipoles to scattered
 
 | Field | Type | Description |
 |-------|------|-------------|
-| `pad_dims` | `NTuple{3,Int}` | Padded FFT dimensions `(2nx-1, 2ny-1, 2nz-1)`. |
+| `pad_dims` | `NTuple{3,Int}` | Padded FFT dimensions, chosen as for `FFTDDAKernel3D`. |
 | `interaction_scale` | `Float64` | Scale applied while forming the stored interaction kernel. |
-| `kernel_hat` | `Array{ComplexF64,5}` | FFT of the `6x6` spatial kernel, indexed `[ix, iy, iz, a, b]`. |
-| `eta0` | `Float64` | Background wave impedance embedded in the electric-magnetic cross blocks (Ohm). |
+| `kernel_hat` | `Array{ComplexF64,4}` | FFT of the spatial kernel, indexed `[ix, iy, iz, part]`. The parts are the components xx, yy, zz, xy, xz and yz of the dyadic `G` and the vectors `c` and `d` in `E = G q + c x m` and `H = G m + d x q`. |
+| `eta0` | `Float64` | Background wave impedance embedded in the electric-magnetic cross terms (Ohm). |
+| `component_scale` | `Float64` | Largest real or imaginary part in `kernel_hat`. |
 
 ---
 
 ### `fft_em_dda_kernel_3d(grid, k0; eta0=376.730313668, max_storage_bytes=Sys.free_memory())`
 
-Build the `FFTEMDDAKernel3D` for the coupled EM DDA operator by sweeping
-Cartesian grid offsets, evaluating the `6x6` electromagnetic interaction at each
-offset, and storing the FFT of each component array.
+Build the `FFTEMDDAKernel3D` for the coupled EM DDA operator by evaluating the
+`6x6` electromagnetic interaction at the nonnegative grid offsets, filling in the
+mirror images, and storing the FFT of its twelve independent components.
 
 **Parameters:**
 
@@ -949,8 +953,8 @@ FFT-accelerated coupled electric-magnetic DDA operator. It applies
 | `alpha` | `AbstractVector` | Per-voxel `6x6` polarizability. |
 | `radiative_correction` | `Bool` | Whether the radiation-reaction correction was applied. |
 | `kernel` | `FFTEMDDAKernel3D` | The precomputed Fourier kernel. |
-| `qhat`, `conv` | `Array{ComplexF64}` | Preallocated FFT workspaces reused across matvecs. |
-| `work_lock` | `ReentrantLock` | Serializes access to the reusable workspaces for thread-safe shared use. |
+| `qhat` | `Array{ComplexF64,4}` | Preallocated FFT workspace for the dipoles and their fields, reused across matvecs. |
+| `work_lock` | `ReentrantLock` | Serializes access to the reusable workspace for thread-safe shared use. |
 | `eta0` | `Float64` | Background wave impedance used by electric-magnetic cross interactions (Ohm). |
 
 ---
@@ -976,7 +980,9 @@ kernel, stored in the operator, and used by any direct range-safety fallback.
 
 **Returns:** `FFTEMDDAOperator3D`.
 
-Every overload accepts `max_storage_bytes`, which bounds all persistent padded complex arrays before material or kernel construction.
+Every overload accepts `max_storage_bytes`, which bounds the persistent padded
+arrays before material or kernel construction: twelve complex numbers per padded
+grid point for the kernel and six for the workspace.
 
 **Example:**
 

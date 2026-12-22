@@ -42,14 +42,14 @@ end
     @test_throws ArgumentError fft_em_dda_operator_3d(
         single, Inf, 3.0, 1.2)
     A_single = fft_dda_operator_3d(single, k0, 3.0 + 0.1im)
-    fft_dda_storage_bytes = sizeof(ComplexF64) * 13
+    fft_dda_storage_bytes = sizeof(ComplexF64) * 9
     @test_throws ArgumentError fft_dda_operator_3d(
         single, k0, 3.0 + 0.1im;
         max_storage_bytes=fft_dda_storage_bytes - 1)
     @test size(fft_dda_operator_3d(
         single, k0, 3.0 + 0.1im;
         max_storage_bytes=fft_dda_storage_bytes)) == size(A_single)
-    fft_em_storage_bytes = sizeof(ComplexF64) * 43
+    fft_em_storage_bytes = sizeof(ComplexF64) * 18
     @test_throws ArgumentError fft_em_dda_operator_3d(
         single, k0, 2.0, 1.5;
         max_storage_bytes=fft_em_storage_bytes - 1)
@@ -172,7 +172,6 @@ end
         false,
         indexed_kernel,
         zeros(ComplexF64, indexed_kernel.pad_dims..., 3),
-        zeros(ComplexF64, indexed_kernel.pad_dims...),
     )
     indexed_row = DiffMoM._dda_index(indexed_target, 2)
     indexed_column = DiffMoM._dda_index(indexed_source, 1)
@@ -212,10 +211,9 @@ end
         # Both products keep the rounding error of the terms of the row, and the
         # FFT product does not change to the direct one because of it.
         direct_result = direct * input
-        # Only the FFT product overwrites this work array.
-        fill!(fft.conv, 1.0 + 0im)
         fft_result = fft * input
-        @test any(!=(1.0 + 0im), fft.conv)
+        # The work array holds the fields after the FFT product only.
+        @test first(fft.qhat) ≈ first(input) - first(fft_result)
         rounding = 64eps(Float64) * maximum(abs, input)
         @test norm(fft_result - direct_result, Inf) <= rounding
 
@@ -260,10 +258,9 @@ end
         end
 
         direct_result = direct * input
-        # Only the FFT product overwrites this work array.
-        fill!(fft.conv, 1.0 + 0im)
         fft_result = fft * input
-        @test any(!=(1.0 + 0im), fft.conv)
+        # The work array holds the fields after the FFT product only.
+        @test first(fft.qhat) ≈ first(input) - first(fft_result)
         rounding = 64eps(Float64) * maximum(abs, input)
         @test norm(fft_result - direct_result, Inf) <= rounding
 
@@ -357,7 +354,6 @@ end
         transform_overflow_kernel,
         zeros(ComplexF64,
               transform_overflow_kernel.pad_dims..., 3),
-        zeros(ComplexF64, transform_overflow_kernel.pad_dims...),
     )
     transform_overflow_y = similar(range_direct_y)
     mul!(transform_overflow_y, transform_overflow_fft, range_x)
@@ -380,7 +376,6 @@ end
         convolution_overflow_kernel,
         zeros(ComplexF64,
               convolution_overflow_kernel.pad_dims..., 3),
-        zeros(ComplexF64, convolution_overflow_kernel.pad_dims...),
     )
     convolution_initial_y = copy(range_initial_y)
     convolution_direct_y = copy(convolution_initial_y)
@@ -396,7 +391,7 @@ end
         DiffMoM._fft_array_component_scale_3d(
             convolution_overflow_fft.qhat),
         3,
-        length(convolution_overflow_fft.conv),
+        prod(convolution_overflow_kernel.pad_dims),
     )
     @test convolution_fft_y == convolution_direct_y
 
@@ -413,7 +408,6 @@ end
         false,
         em_convolution_kernel,
         zeros(ComplexF64, em_convolution_kernel.pad_dims..., 6),
-        zeros(ComplexF64, em_convolution_kernel.pad_dims...),
     )
     em_convolution_y = similar(range_em_direct_y)
     mul!(em_convolution_y, em_convolution_fft, range_em_x)

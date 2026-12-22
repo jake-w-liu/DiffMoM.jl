@@ -341,12 +341,13 @@ the integer offset $\mathbf{r}_i - \mathbf{r}_j$. The operator is therefore
 **block-Toeplitz**, and the matvec $\mathbf{y} = \mathbf{x} - \mathbf{G}\,(\alpha\!\cdot\!\mathbf{x})$
 (with the singular self offset excluded) is a discrete convolution.
 
-Embedding the Toeplitz operator in a circulant one of padded size
-$(2n_x-1, 2n_y-1, 2n_z-1)$ turns each matvec into three forward FFTs, a
-pointwise multiply by the precomputed kernel spectrum, and an inverse FFT --
-reducing the per-matvec cost from $O(N^2)$ to $O(N\log N)$. The result is
-identical to the dense operator to machine precision (verified to $< 10^{-12}$ in
-the FFT tests).
+Embedding the Toeplitz operator in a circulant one with at least
+$(2n_x-1, 2n_y-1, 2n_z-1)$ points turns each matvec into three forward FFTs, a
+pointwise multiply by the precomputed kernel spectrum, and three inverse FFTs --
+reducing the per-matvec cost from $O(N^2)$ to $O(N\log N)$. The package rounds
+each length up to a product of 2, 3, 5 and 7, for which the transforms are fast,
+so any number of voxels per axis works well. The result is identical to the dense
+operator to machine precision (verified to $< 10^{-12}$ in the FFT tests).
 
 - `fft_dda_operator_3d(grid, k0, eps_r)` -- electric path; drive with a Krylov solver.
 - `fft_em_dda_operator_3d(grid, k0, eps_r, mu_r)` -- coupled EM path; also wired into `solve_em_dda_3d(...; solver=:fft_gmres)`.
