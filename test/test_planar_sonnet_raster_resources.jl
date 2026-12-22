@@ -6,7 +6,7 @@ function _native_raster_numerical_budget(model)
     budget=1
     for _ in 1:4
         try
-            raw=solve_planar(model.problem,1e9;max_bytes=budget,mx=8,my=8,
+            raw=solve_planar(model.problem,1e9;max_bytes=budget,mx=33,my=33,
                 surface_zs=model.sheet_zs,via_sigma=model.via_sigma)
             return raw,budget
         catch err
@@ -71,8 +71,8 @@ end
     raw,required=_native_raster_numerical_budget(model)
     @test all(isfinite,raw.s)
     # That exact numerical-only budget must not also fund the wrapper's model.
-    @test_throws ArgumentError solve_sonnet_project(p,1e9;raw=true,max_bytes=required,mx=8,my=8)
-    generous=solve_sonnet_project(p,1e9;raw=true,max_bytes=2required,mx=8,my=8)
+    @test_throws ArgumentError solve_sonnet_project(p,1e9;raw=true,max_bytes=required,mx=33,my=33)
+    generous=solve_sonnet_project(p,1e9;raw=true,max_bytes=2required,mx=33,my=33)
     @test generous.s≈raw.s rtol=1e-12
     @test generous.raw.currents≈raw.currents rtol=1e-12
     @test_throws ArgumentError sonnet_planar_problem(p;freq=1e9,_materials=true,
@@ -89,6 +89,6 @@ end
     @test owned.problem.basis.kind==basis.kind
     @test owned.problem.basis.x0==basis.x0
     @test sizeof(vertices)<=owned.payload-model.payload<4096
-    reused=solve_sonnet_project(projected,1e9;raw=true,max_bytes=2required,mx=8,my=8)
+    reused=solve_sonnet_project(projected,1e9;raw=true,max_bytes=2required,mx=33,my=33)
     @test reused.s≈generous.s rtol=1e-12
 end

@@ -43,8 +43,8 @@ end
     model=sonnet_planar_problem(via;grid=(16,16),_details=true)
     _native_pec_same_problem(bare,model.problem)
     @test all(iszero,only(model.sheet_zs))
-    a=solve_planar(bare,1e9;mx=8,my=8)
-    b=solve_planar(model.problem,1e9;mx=8,my=8,
+    a=solve_planar(bare,1e9;mx=20,my=20)
+    b=solve_planar(model.problem,1e9;mx=20,my=20,
         surface_zs=model.sheet_zs,via_sigma=model.via_sigma)
     @test a.s≈b.s rtol=1e-12
     @test a.currents≈b.currents rtol=1e-12

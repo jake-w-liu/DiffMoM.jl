@@ -141,12 +141,13 @@ end
  @test all(all(all(t) for t in a) for a in results)
  @test r.currents==saved
 end
-@testset "wide factor coarse native fixture and gradient precision" begin
+@testset "wide factor of a native fixture at 1 Hz and gradient precision" begin
  path=joinpath(@__DIR__,"fixtures","native_box_port_attachment","cases","attachment__baseline","project.son")
  model=sonnet_planar_problem(read_sonnet_project(path);freq=1e9,grid=(8,8),_materials=true,_details=true)
- prob=model.problem;kw=(mx=8,my=8,surface_zs=model.sheet_zs,via_sigma=model.via_sigma)
- raw=solve_planar(prob,1e9;kw...)
- compact=solve_planar(prob,1e9;kw...,retain_matrix=false)
+ prob=model.problem;kw=(mx=12,my=12,surface_zs=model.sheet_zs,via_sigma=model.via_sigma)
+ # At 1 Hz the reactions of the current loops vanish in the rounding.
+ raw=solve_planar(prob,1.;kw...)
+ compact=solve_planar(prob,1.;kw...,retain_matrix=false)
  @test eltype(raw.lu_fact.factors)==Complex{BigFloat}
  @test eltype(raw.currents)==Complex{BigFloat}
  @test all(x->precision(real(x))==128 && precision(imag(x))==128,raw.lu_fact.factors)
@@ -158,13 +159,13 @@ end
  @test maximum(raw.relative_residuals)<=1e-9
  params=[PlanarParam(1,:epsr,:re)]
  objective=Y->imag(Y[1,1]);gY=Y->ComplexF64[-im 0;0 0]
- baseline=planar_objective_gradient(prob,1e9,objective;params,gY,kw...)
+ baseline=planar_objective_gradient(prob,1.,objective;params,gY,kw...)
  @test all(isfinite,baseline[2])
  for (bits,mode) in ((32,RoundUp),(256,RoundNearest),(8192,RoundDown))
   before=(precision(BigFloat),rounding(BigFloat))
   result=setprecision(BigFloat,bits) do
    setrounding(BigFloat,mode) do
-    planar_objective_gradient(prob,1e9,objective;params,gY,kw...)
+    planar_objective_gradient(prob,1.,objective;params,gY,kw...)
    end
   end
   @test result[1]==baseline[1]

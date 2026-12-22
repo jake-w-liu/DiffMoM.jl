@@ -43,7 +43,7 @@ end
 @testset "planar: excitation storage preserves nonzero components" begin
     path=joinpath(@__DIR__,"fixtures","native_box_port_attachment","cases",
         "attachment__baseline","project.son")
-    native=solve_sonnet_project(path,1e9;raw=true,grid=(8,8),mx=8,my=8)
+    native=solve_sonnet_project(path,1e9;raw=true,grid=(8,8),mx=12,my=12)
     tiny=BigFloat(2)^(-1075)
     @test !iszero(tiny) && iszero(Float64(tiny))
     # The model is linear: scaling its unit-drive fields in high precision

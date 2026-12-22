@@ -41,8 +41,8 @@ maps(result::SonnetFloatingResult;kw...)=planar_current_maps(result;kw...)
             only(r for r in only(p.components) if r.tokens[1]=="TYPE").tokens[end]="Load"
             overrides=Dict("Scale"=>2.)
             expected=literal_project(p,33.54frequency/200e6)
-            actual=solve_sonnet_project(p,frequency;variables=overrides,raw=true,mx=8,my=10,retain_matrix=false)
-            reference=solve_sonnet_project(expected,frequency;raw=true,mx=8,my=10,retain_matrix=false)
+            actual=solve_sonnet_project(p,frequency;variables=overrides,raw=true,mx=33,my=41,retain_matrix=false)
+            reference=solve_sonnet_project(expected,frequency;raw=true,mx=33,my=41,retain_matrix=false)
             @test maximum(abs,actual.s-reference.s)<1e-10
             @test actual.circuit.voltages≈reference.circuit.voltages rtol=1e-10
             @test maps(actual;incident_waves=waves)[1].jx≈
@@ -124,9 +124,9 @@ end
         @test haskey(files.sources,realpath(table))
         @test files.sources[realpath(table)].bytes===files.scalar_files.tables["reference.csv"].source.bytes
         @test_throws ArgumentError sonnet_component_files(p,300e6;max_dependencies=2)
-        actual=solve_sonnet_project(files;raw=true,mx=8,my=10,retain_matrix=false)
+        actual=solve_sonnet_project(files;raw=true,mx=33,my=41,retain_matrix=false)
         q=deepcopy(p);empty!(q.variables);q.ports[1].values[2]="62.5"
-        reference=solve_sonnet_project(q,300e6;raw=true,mx=8,my=10,retain_matrix=false)
+        reference=solve_sonnet_project(q,300e6;raw=true,mx=33,my=41,retain_matrix=false)
         # Scaled interpolation may round the exact midpoint by one ULP;
         # the independently literal physical response gate stays 1e-10.
         @test actual.z0≈ComplexF64[62.5,50] rtol=eps(Float64)
@@ -139,7 +139,7 @@ end
         @test actual.scalar_overrides==files.variables
         before=files.configuration_sha256
         write(table,"200000000,100\n400000000,200\n")
-        retained=solve_sonnet_project(files;raw=true,mx=8,my=10,retain_matrix=false)
+        retained=solve_sonnet_project(files;raw=true,mx=33,my=41,retain_matrix=false)
         updated=sonnet_component_files(p,300e6)
         @test retained.z0==actual.z0
         @test retained.s≈actual.s rtol=1e-10
@@ -177,8 +177,8 @@ end
         @test model.labels==[1,2,3,4,5]
         @test [[(r.line,r.tokens) for r in c] for c in model.scalar_files.project.components]==
             [[(r.line,r.tokens) for r in c] for c in p.components]
-        actual=solve_sonnet_project(p,300e6;raw=true,mx=8,my=10,retain_matrix=false)
-        expected=solve_sonnet_project(literal,300e6;raw=true,mx=8,my=10,retain_matrix=false)
+        actual=solve_sonnet_project(p,300e6;raw=true,mx=33,my=41,retain_matrix=false)
+        expected=solve_sonnet_project(literal,300e6;raw=true,mx=33,my=41,retain_matrix=false)
         @test maximum(abs,actual.s-expected.s)<1e-10
         @test actual.circuit.voltages≈expected.circuit.voltages rtol=1e-10
         @test maps(actual;incident_waves=waves)[1].jx≈maps(expected;incident_waves=waves)[1].jx rtol=1e-10
@@ -207,8 +207,8 @@ end
         @test model.model_files isa SonnetComponentFiles
         @test only(model.model_files.bindings).geometry_labels==[3,4]
         @test length(model.model_files.sources)==3
-        actual=solve_sonnet_project(p,300e6;raw=true,mx=8,my=10,retain_matrix=false)
-        manual=solve_sonnet_project(p,300e6;component_response=provider,raw=true,mx=8,my=10,retain_matrix=false)
+        actual=solve_sonnet_project(p,300e6;raw=true,mx=33,my=41,retain_matrix=false)
+        manual=solve_sonnet_project(p,300e6;component_response=provider,raw=true,mx=33,my=41,retain_matrix=false)
         @test actual.model_files isa SonnetComponentFiles
         @test actual.model_files.scalar_files isa SonnetScalarFiles
         @test manual.model_files===nothing
@@ -229,7 +229,7 @@ end
         write(path,"later invalid mutable model contents")
         @test snapshot.bytes==original
         @test snapshot.sha256==bytes2hex(sha256(original))
-        @test_throws ArgumentError solve_sonnet_project(p,300e6;raw=true,mx=8,my=10,retain_matrix=false)
+        @test_throws ArgumentError solve_sonnet_project(p,300e6;raw=true,mx=33,my=41,retain_matrix=false)
     end
 end
 
@@ -259,9 +259,9 @@ end
         @test only(files.scalar_files.conversion_sources).sha256==linked.technology.sha256
         @test length(files.sources)==4
         @test_throws ArgumentError sonnet_component_files(linked,300e6;max_dependencies=3)
-        actual=solve_sonnet_project(files;raw=true,mx=8,my=10,retain_matrix=false)
+        actual=solve_sonnet_project(files;raw=true,mx=33,my=41,retain_matrix=false)
         literal=deepcopy(effective);empty!(literal.variables);literal.ports[1].values[2]="62.5"
-        reference=solve_sonnet_project(literal,300e6;raw=true,mx=8,my=10,retain_matrix=false)
+        reference=solve_sonnet_project(literal,300e6;raw=true,mx=33,my=41,retain_matrix=false)
         @test maximum(abs,actual.s-reference.s)<1e-10
         @test actual.circuit.voltages≈reference.circuit.voltages rtol=1e-10
         @test maps(actual;incident_waves=waves)[1].jx≈maps(reference;incident_waves=waves)[1].jx rtol=1e-10

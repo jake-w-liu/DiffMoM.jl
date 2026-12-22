@@ -48,8 +48,10 @@ end
     model=sonnet_planar_problem(read_sonnet_project(fixture);freq=1e9,grid=(8,8),
         _materials=true,_details=true)
     @test planar_basis_count(model.problem.basis)==26
-    options=(mx=8,my=8,surface_zs=model.sheet_zs,via_sigma=model.via_sigma)
-    raw=solve_planar(model.problem,1e9;options...,retain_matrix=false,max_bytes=2*1024^2)
+    options=(mx=12,my=12,surface_zs=model.sheet_zs,via_sigma=model.via_sigma)
+    # At 1 Hz the reactions of the current loops vanish in the rounding of
+    # the charges, so that the solution needs wide factors.
+    raw=solve_planar(model.problem,1.;options...,retain_matrix=false,max_bytes=2*1024^2)
     @test eltype(raw.currents)===Complex{BigFloat}
     @test eltype(raw.lu_fact.factors)===Complex{BigFloat}
     expected=array_payload(raw_arrays(raw))
@@ -66,9 +68,9 @@ end
     part_keywords=fill(options,count)
     # Before the fix, this accepted 2 MiB while retaining over 2.5 MiB of
     # wide factors/currents alone. All numerical systems have only 26 rows.
-    @test_throws ArgumentError solve_planar_subdivision(plan,1e9;
+    @test_throws ArgumentError solve_planar_subdivision(plan,1.;
         retain_results=true,part_keywords,max_bytes=2*1024^2)
-    result=solve_planar_subdivision(plan,1e9;retain_results=true,part_keywords,
+    result=solve_planar_subdivision(plan,1.;retain_results=true,part_keywords,
         max_bytes=4*1024^2)
     @test length(result.results)==count
     @test all(r->eltype(r.currents)===Complex{BigFloat},result.results)
@@ -76,10 +78,10 @@ end
         sizeof(result.results)
     @test 2*1024^2<retained<4*1024^2
     @test DiffMoM._subdivision_retained_payload(result.results)==retained
-    # Retaining coefficients must change only resource use. This coarse
-    # wide-recovery fixture has nearly singular Y, so compare the same
+    # Retaining coefficients must change only resource use. At 1 Hz this
+    # fixture has nearly singular Y, so compare the same
     # circuit path rather than round-tripping its admittance through S.
-    control=solve_planar_subdivision(plan,1e9;part_keywords,max_bytes=2*1024^2)
+    control=solve_planar_subdivision(plan,1.;part_keywords,max_bytes=2*1024^2)
     @test result.y≈control.y rtol=1e-12
     @test result.s≈control.s rtol=1e-12
 end
