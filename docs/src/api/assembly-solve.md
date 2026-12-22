@@ -771,7 +771,7 @@ Adding `alpha * R` to the system matrix improves conditioning at the cost of int
 
 ### `make_left_preconditioner(Mp; eps_rel=1e-8, max_output_bytes=Sys.free_memory())`
 
-Build a simple mass-based left preconditioner: `M = R + eps * I`, where `R = sum_p Mp[p]` and `eps = eps_rel * max(tr(R)/N, 1.0)`.
+Build a simple mass-based left preconditioner: `M = R + eps * I`, where `R = sum_p Mp[p]` and `eps = eps_rel * tr(R)/N` (`eps_rel` itself if the mean diagonal entry is not positive).
 
 The small diagonal shift ensures M is invertible even if R is rank-deficient.
 

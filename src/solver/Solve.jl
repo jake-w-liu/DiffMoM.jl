@@ -995,138 +995,291 @@ end
     end
 end
 
-# Largest row error of one right-hand side. `computed` holds the product of the
-# matrix and the solution, `terms` the sum of the magnitudes of its terms, and
-# `row_sums` the sum of the matrix magnitudes.
-function _direct_largest_row_error(
-        matrix::AbstractMatrix,
-        solution::AbstractVector,
-        rhs::AbstractVector,
-        computed::AbstractVector{T},
-        terms::AbstractVector{R},
-        row_sums::Vector{R}) where {T<:Number,R<:Union{Float32,Float64}}
-    N = length(rhs)
-    largest = zero(R)
-    @inbounds for value in solution
-        largest = max(largest, _component_sum(T(value)))
+# Row error from the sums over the terms of one row: `computed` is the product
+# with the solution, `terms` the sum of the magnitudes of its terms, `row_sum`
+# the sum of the matrix magnitudes, and `largest` the largest unknown.
+@inline function _direct_row_error(
+        matrix::AbstractMatrix, solution::AbstractVecOrMat,
+        rhs::AbstractVecOrMat, row::Int, column::Int,
+        computed::T, terms::R, row_sum::R, largest::R) where {
+        T<:Number,R<:Union{Float32,Float64}}
+    @inbounds rhs_value = T(rhs[row, column])
+    total = terms + _component_sum(rhs_value)
+    scale = row_sum * largest
+    if _direct_row_in_range(scale) && isfinite(total) && isfinite(computed)
+        return _direct_row_error(
+            _component_sum(computed - rhs_value), total, scale,
+            size(matrix, 1), eps(R))
     end
-    iszero(largest) && return all(iszero, rhs) ? 0.0 : 1.0
+    return _direct_row_error_bigfloat(
+        matrix, view(solution, :, column), view(rhs, :, column), row, eps(R))
+end
+
+@inline function _direct_largest_unknown(
+        solution::AbstractVecOrMat, column::Int, ::Type{T}) where {T<:Number}
+    largest = zero(real(T))
+    @inbounds for row in axes(solution, 1)
+        largest = max(largest, _component_sum(T(solution[row, column])))
+    end
+    return largest
+end
+
+# The zero solution has no row sums. It is exact for a zero right-hand side.
+@inline _direct_zero_solution_error(rhs::AbstractVecOrMat, column::Int) =
+    all(row -> iszero(@inbounds rhs[row, column]), axes(rhs, 1)) ? 0.0 : 1.0
+
+# Rows and right-hand sides of one block of the check. Its sums stay on the
+# stack, so that the check of a few solutions needs no heap memory.
+const _DIRECT_CHECK_ROWS = 256
+const _DIRECT_CHECK_COLUMNS = 4
+
+function _direct_block_error(
+        matrix::AbstractMatrix, solution::AbstractVecOrMat,
+        rhs::AbstractVecOrMat, columns::UnitRange{Int},
+        ::Type{T}) where {T<:Number}
+    R = real(T)
+    N = size(matrix, 1)
+    slots = eachindex(columns)
     maximum_error = 0.0
-    @inbounds for row in 1:N
-        rhs_value = T(rhs[row])
-        total = terms[row] + _component_sum(rhs_value)
-        scale = row_sums[row] * largest
-        row_error = if _direct_row_in_range(scale) && isfinite(total) &&
-                       isfinite(computed[row])
-            _direct_row_error(
-                _component_sum(computed[row] - rhs_value), total, scale, N, eps(R))
-        else
-            _direct_row_error_bigfloat(matrix, solution, rhs, row, eps(R))
+    largest = MVector{_DIRECT_CHECK_COLUMNS,R}(undef)
+    @inbounds for slot in slots
+        largest[slot] = _direct_largest_unknown(solution, columns[slot], T)
+        iszero(largest[slot]) && (maximum_error = max(
+            maximum_error, _direct_zero_solution_error(rhs, columns[slot])))
+    end
+    # Separate real and imaginary parts let the compiler use vector
+    # instructions for the products.
+    real_parts = MVector{_DIRECT_CHECK_ROWS,R}(undef)
+    imaginary_parts = MVector{_DIRECT_CHECK_ROWS,R}(undef)
+    sizes = MVector{_DIRECT_CHECK_ROWS,R}(undef)
+    row_sums = MVector{_DIRECT_CHECK_ROWS,R}(undef)
+    real_sums = MMatrix{_DIRECT_CHECK_ROWS,_DIRECT_CHECK_COLUMNS,R}(undef)
+    imaginary_sums = MMatrix{_DIRECT_CHECK_ROWS,_DIRECT_CHECK_COLUMNS,R}(undef)
+    terms = MMatrix{_DIRECT_CHECK_ROWS,_DIRECT_CHECK_COLUMNS,R}(undef)
+    @inbounds for offset in 0:_DIRECT_CHECK_ROWS:(N - 1)
+        rows = 1:min(_DIRECT_CHECK_ROWS, N - offset)
+        for row in rows
+            row_sums[row] = zero(R)
         end
-        maximum_error = max(maximum_error, row_error)
+        for slot in slots, row in rows
+            real_sums[row, slot] = zero(R)
+            imaginary_sums[row, slot] = zero(R)
+            terms[row, slot] = zero(R)
+        end
+        for column in 1:N
+            @simd ivdep for row in rows
+                value = T(matrix[offset + row, column])
+                real_parts[row] = real(value)
+                imaginary_parts[row] = imag(value)
+                sizes[row] = _component_sum(value)
+                row_sums[row] += _component_sum(value)
+            end
+            for slot in slots
+                unknown = T(solution[column, columns[slot]])
+                real_part, imaginary_part = real(unknown), imag(unknown)
+                unknown_size = _component_sum(unknown)
+                if T <: Real
+                    @simd ivdep for row in rows
+                        real_sums[row, slot] += real_parts[row] * real_part
+                        terms[row, slot] += sizes[row] * unknown_size
+                    end
+                else
+                    @simd ivdep for row in rows
+                        real_sums[row, slot] += real_parts[row] * real_part -
+                            imaginary_parts[row] * imaginary_part
+                        imaginary_sums[row, slot] +=
+                            real_parts[row] * imaginary_part +
+                            imaginary_parts[row] * real_part
+                        terms[row, slot] += sizes[row] * unknown_size
+                    end
+                end
+            end
+        end
+        for slot in slots
+            iszero(largest[slot]) && continue
+            for row in rows
+                computed = T <: Real ? T(real_sums[row, slot]) :
+                    T(real_sums[row, slot], imaginary_sums[row, slot])
+                maximum_error = max(maximum_error, _direct_row_error(
+                    matrix, solution, rhs, offset + row, columns[slot],
+                    computed, terms[row, slot], row_sums[row], largest[slot]))
+            end
+        end
     end
     return maximum_error
 end
 
-function _direct_accumulate_rows!(
-        computed::Vector{T}, terms::Vector{R}, row_sums::Vector{R},
-        matrix::AbstractMatrix, solution::AbstractVector) where {T<:Number,R}
-    @inbounds for column in axes(matrix, 2)
-        solution_value = T(solution[column])
-        solution_size = _component_sum(solution_value)
-        @simd for row in axes(matrix, 1)
-            matrix_value = T(matrix[row, column])
-            matrix_size = _component_sum(matrix_value)
-            computed[row] += matrix_value * solution_value
-            terms[row] += matrix_size * solution_size
-            row_sums[row] += matrix_size
-        end
-    end
-    return nothing
-end
-
 # The rows of an adjoint are the contiguous columns of its parent.
-function _direct_accumulate_rows!(
-        computed::Vector{T}, terms::Vector{R}, row_sums::Vector{R},
-        matrix::Union{Adjoint,Transpose}, solution::AbstractVector) where {
-        T<:Number,R}
-    @inbounds for row in axes(matrix, 1)
-        total, term_sum, row_sum = zero(T), zero(R), zero(R)
-        @simd for column in axes(matrix, 2)
-            matrix_value = T(matrix[row, column])
-            solution_value = T(solution[column])
-            matrix_size = _component_sum(matrix_value)
-            total += matrix_value * solution_value
-            term_sum += matrix_size * _component_sum(solution_value)
-            row_sum += matrix_size
+function _direct_block_error(
+        matrix::Union{Adjoint,Transpose}, solution::AbstractVecOrMat,
+        rhs::AbstractVecOrMat, columns::UnitRange{Int},
+        ::Type{T}) where {T<:Number}
+    R = real(T)
+    N = size(matrix, 1)
+    maximum_error = 0.0
+    @inbounds for rhs_column in columns
+        largest = _direct_largest_unknown(solution, rhs_column, T)
+        if iszero(largest)
+            maximum_error = max(
+                maximum_error, _direct_zero_solution_error(rhs, rhs_column))
+            continue
         end
-        computed[row], terms[row], row_sums[row] = total, term_sum, row_sum
+        for row in 1:N
+            computed, terms, row_sum = zero(T), zero(R), zero(R)
+            @simd for column in 1:N
+                matrix_value = T(matrix[row, column])
+                unknown = T(solution[column, rhs_column])
+                matrix_size = _component_sum(matrix_value)
+                computed += matrix_value * unknown
+                terms += matrix_size * _component_sum(unknown)
+                row_sum += matrix_size
+            end
+            maximum_error = max(maximum_error, _direct_row_error(
+                matrix, solution, rhs, row, rhs_column,
+                computed, terms, row_sum, largest))
+        end
+    end
+    return maximum_error
+end
+
+# Many right-hand sides are checked at the speed of BLAS, with products of
+# tiles whose size does not grow with the matrix.
+const _DIRECT_TILE_ROWS = 128
+const _DIRECT_TILE_COLUMNS = 256
+const _DIRECT_TILE_RHS = 64
+
+_direct_check_uses_tiles(N::Int, rhs_count::Int) =
+    rhs_count >= 8 && N >= cld(65_536, rhs_count)
+
+"""
+    _direct_check_work_bytes(N, rhs_count, T)
+
+Heap memory that the check of `rhs_count` dense solutions of an `N`×`N` system
+needs. It is zero for a few right-hand sides and never exceeds 1.4 MB.
+"""
+function _direct_check_work_bytes(
+        N::Int, rhs_count::Int, ::Type{T}) where {T<:Number}
+    _direct_check_uses_tiles(N, rhs_count) || return 0
+    rows = min(N, _DIRECT_TILE_ROWS)
+    columns = min(N, _DIRECT_TILE_COLUMNS)
+    width = min(rhs_count, _DIRECT_TILE_RHS)
+    return (sizeof(T) + sizeof(real(T))) *
+           (rows * columns + columns * width + rows * width) +
+           sizeof(real(T)) * (rows + width)
+end
+
+function _direct_load_tile!(
+        values::Matrix{T}, sizes::Matrix{R}, row_sums::Vector{R},
+        matrix::AbstractMatrix, first_row::Int, rows::UnitRange{Int},
+        first_column::Int, columns::UnitRange{Int}) where {T<:Number,R<:Real}
+    @inbounds for column in columns
+        @simd ivdep for row in rows
+            value = T(matrix[first_row + row, first_column + column])
+            values[row, column] = value
+            sizes[row, column] = _component_sum(value)
+            row_sums[row] += _component_sum(value)
+        end
     end
     return nothing
 end
 
-function _direct_backward_error(
-        matrix::AbstractMatrix,
-        solution::AbstractVector,
-        rhs::AbstractVector,
-        ::Type{T}) where {
-        T<:Union{Float32,Float64,ComplexF32,ComplexF64}}
-    N = size(matrix, 1)
-    computed = zeros(T, N)
-    terms = zeros(real(T), N)
-    row_sums = zeros(real(T), N)
-    _direct_accumulate_rows!(computed, terms, row_sums, matrix, solution)
-    return _direct_largest_row_error(
-        matrix, solution, rhs, computed, terms, row_sums)
+function _direct_load_tile!(
+        values::Matrix{T}, sizes::Matrix{R}, row_sums::Vector{R},
+        matrix::Union{Adjoint,Transpose}, first_row::Int,
+        rows::UnitRange{Int}, first_column::Int,
+        columns::UnitRange{Int}) where {T<:Number,R<:Real}
+    @inbounds for row in rows
+        row_sum = zero(R)
+        @simd ivdep for column in columns
+            value = T(matrix[first_row + row, first_column + column])
+            values[row, column] = value
+            sizes[row, column] = _component_sum(value)
+            row_sum += _component_sum(value)
+        end
+        row_sums[row] += row_sum
+    end
+    return nothing
 end
 
-const _DIRECT_CHECK_COLUMNS = 64
+function _direct_tiled_error(
+        matrix::AbstractMatrix, solution::AbstractMatrix,
+        rhs::AbstractMatrix, ::Type{T}) where {T<:Number}
+    R = real(T)
+    N, rhs_count = size(rhs)
+    tile_rows = min(N, _DIRECT_TILE_ROWS)
+    tile_columns = min(N, _DIRECT_TILE_COLUMNS)
+    width = min(rhs_count, _DIRECT_TILE_RHS)
+    values = Matrix{T}(undef, tile_rows, tile_columns)
+    sizes = Matrix{R}(undef, tile_rows, tile_columns)
+    unknowns = Matrix{T}(undef, tile_columns, width)
+    unknown_sizes = Matrix{R}(undef, tile_columns, width)
+    computed = Matrix{T}(undef, tile_rows, width)
+    terms = Matrix{R}(undef, tile_rows, width)
+    row_sums = Vector{R}(undef, tile_rows)
+    largest = Vector{R}(undef, width)
+    maximum_error = 0.0
+    @inbounds for first_rhs in 0:width:(rhs_count - 1)
+        slots = 1:min(width, rhs_count - first_rhs)
+        for slot in slots
+            largest[slot] =
+                _direct_largest_unknown(solution, first_rhs + slot, T)
+            iszero(largest[slot]) && (maximum_error = max(
+                maximum_error,
+                _direct_zero_solution_error(rhs, first_rhs + slot)))
+        end
+        for first_row in 0:tile_rows:(N - 1)
+            rows = 1:min(tile_rows, N - first_row)
+            fill!(row_sums, zero(R))
+            fill!(computed, zero(T))
+            fill!(terms, zero(R))
+            for first_column in 0:tile_columns:(N - 1)
+                columns = 1:min(tile_columns, N - first_column)
+                _direct_load_tile!(
+                    values, sizes, row_sums, matrix, first_row, rows,
+                    first_column, columns)
+                for slot in slots
+                    @simd ivdep for column in columns
+                        unknown =
+                            T(solution[first_column + column, first_rhs + slot])
+                        unknowns[column, slot] = unknown
+                        unknown_sizes[column, slot] = _component_sum(unknown)
+                    end
+                end
+                mul!(@view(computed[rows, slots]), @view(values[rows, columns]),
+                     @view(unknowns[columns, slots]), true, true)
+                mul!(@view(terms[rows, slots]), @view(sizes[rows, columns]),
+                     @view(unknown_sizes[columns, slots]), true, true)
+            end
+            for slot in slots
+                iszero(largest[slot]) && continue
+                for row in rows
+                    maximum_error = max(maximum_error, _direct_row_error(
+                        matrix, solution, rhs, first_row + row,
+                        first_rhs + slot, computed[row, slot],
+                        terms[row, slot], row_sums[row], largest[slot]))
+                end
+            end
+        end
+    end
+    return maximum_error
+end
 
+# Largest row error of all right-hand sides.
 function _direct_backward_error(
         matrix::AbstractMatrix,
-        solution::AbstractMatrix,
-        rhs::AbstractMatrix,
+        solution::AbstractVecOrMat,
+        rhs::AbstractVecOrMat,
         ::Type{T}) where {
         T<:Union{Float32,Float64,ComplexF32,ComplexF64}}
-    R = real(T)
-    N, columns = size(rhs)
-    if columns <= 1
-        return columns == 0 ? 0.0 : _direct_backward_error(
-            matrix, @view(solution[:, 1]), @view(rhs[:, 1]), T)
-    end
-    # Matrix products check a block of right-hand sides at the speed of BLAS.
-    magnitudes = Matrix{R}(undef, N, N)
-    @inbounds for column in 1:N, row in 1:N
-        magnitudes[row, column] = _component_sum(T(matrix[row, column]))
-    end
-    row_sums = vec(sum(magnitudes; dims=2))
-    width = min(columns, _DIRECT_CHECK_COLUMNS)
-    computed = Matrix{T}(undef, N, width)
-    sizes = Matrix{R}(undef, N, width)
-    terms = Matrix{R}(undef, N, width)
+    rhs_count = size(rhs, 2)
+    _direct_check_uses_tiles(size(rhs, 1), rhs_count) &&
+        return _direct_tiled_error(matrix, solution, rhs, T)
     maximum_error = 0.0
-    for first_column in 1:width:columns
-        block = first_column:min(first_column + width - 1, columns)
-        part = 1:length(block)
-        solution_block = @view solution[:, block]
-        computed_block = @view computed[:, part]
-        sizes_block = @view sizes[:, part]
-        terms_block = @view terms[:, part]
-        @inbounds for column in part, row in 1:N
-            sizes_block[row, column] =
-                _component_sum(T(solution_block[row, column]))
-        end
-        mul!(computed_block, matrix, solution_block)
-        mul!(terms_block, magnitudes, sizes_block)
-        for column in part
-            maximum_error = max(maximum_error, _direct_largest_row_error(
-                matrix,
-                @view(solution_block[:, column]),
-                @view(rhs[:, block[column]]),
-                @view(computed_block[:, column]),
-                @view(terms_block[:, column]),
-                row_sums))
-        end
+    for first_column in 1:_DIRECT_CHECK_COLUMNS:rhs_count
+        columns = first_column:min(
+            first_column + _DIRECT_CHECK_COLUMNS - 1, rhs_count)
+        maximum_error = max(maximum_error, _direct_block_error(
+            matrix, solution, rhs, columns, T))
     end
     return maximum_error
 end
@@ -1857,13 +2010,17 @@ function _validated_mass_matrix_size(Mp::Vector{<:AbstractMatrix})
     return N
 end
 
+# `retained=false` is for a matrix that is only read during the call. It is not
+# copied if it has the right type already.
 function _validated_conditioning_matrix(
     matrix,
     N::Int,
-    label::AbstractString,
+    label::AbstractString;
+    retained::Bool=true,
 )
     converted = try
-        Matrix{ComplexF64}(matrix)
+        !retained && matrix isa Matrix{ComplexF64} ? matrix :
+            Matrix{ComplexF64}(matrix)
     catch err
         throw(ArgumentError(
             "$label must be convertible to a dense ComplexF64 matrix: $(sprint(showerror, err))"))
@@ -2003,8 +2160,10 @@ end
 Build a simple mass-based left preconditioner matrix:
   M = R + ϵ I,  R = Σ_p M_p
 
-`eps_rel` scales the diagonal shift as
-  ϵ = eps_rel * max(tr(R)/N, 1).
+`eps_rel` is relative to the mean diagonal entry, so that the shift follows the
+size of the mesh:
+  ϵ = eps_rel * tr(R)/N,
+or `eps_rel` itself if this product is not positive.
 """
 function make_left_preconditioner(Mp::Vector{<:AbstractMatrix};
                                   eps_rel::Float64=1e-8,
@@ -2017,12 +2176,10 @@ function make_left_preconditioner(Mp::Vector{<:AbstractMatrix};
     N >= 1 ||
         throw(ArgumentError(
             "mass preconditioner requires a positive matrix dimension"))
-    scale = max(_mass_diagonal_mean(R), 1.0)
-    isfinite(scale) ||
-        error("mass preconditioner scale is non-finite")
-    ϵ = eps_rel * scale
-    isfinite(ϵ) && ϵ > 0.0 ||
-        error("mass preconditioner diagonal shift is non-finite or nonpositive")
+    ϵ = eps_rel * _mass_diagonal_mean(R)
+    isfinite(ϵ) ||
+        error("mass preconditioner diagonal shift is non-finite")
+    ϵ > 0.0 || (ϵ = eps_rel)
     @inbounds for i in 1:N
         R[i, i] += ϵ
     end
@@ -2164,7 +2321,8 @@ function transform_patch_matrices(Mp::Vector{<:AbstractMatrix};
     preconditioner_matrix =
         preconditioner_M === nothing ? nothing :
         _validated_conditioning_matrix(
-            preconditioner_M, N, "preconditioner_M")
+            preconditioner_M, N, "preconditioner_M";
+            retained=preconditioner_factor === nothing)
     fac = if preconditioner_factor === nothing
         _conditioning_factorization(
             preconditioner_matrix; exact_fallback_check=exact_fallback_check)
@@ -2234,7 +2392,7 @@ function prepare_conditioned_system(Z_raw::Matrix{<:Number},
             throw(ArgumentError(
                 "regularization_alpha is positive but regularization_R is nothing"))
         R = _validated_conditioning_matrix(
-            regularization_R, N, "regularization_R")
+            regularization_R, N, "regularization_R"; retained=false)
         _add_scaled_matrix!(Z_eff, regularization_alpha, R)
         all(isfinite, Z_eff) ||
             error("regularized system matrix contains non-finite values")
@@ -2247,7 +2405,8 @@ function prepare_conditioned_system(Z_raw::Matrix{<:Number},
     preconditioner_matrix =
         preconditioner_M === nothing ? nothing :
         _validated_conditioning_matrix(
-            preconditioner_M, N, "preconditioner_M")
+            preconditioner_M, N, "preconditioner_M";
+            retained=preconditioner_factor === nothing)
     fac = if preconditioner_factor === nothing
         preconditioner_matrix === nothing &&
             throw(ArgumentError(

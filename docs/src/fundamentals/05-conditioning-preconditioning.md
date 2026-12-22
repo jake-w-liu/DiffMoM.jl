@@ -81,7 +81,7 @@ when `regularization_alpha != 0` and `regularization_R` is provided.
 ```math
 M = R + \epsilon I,
 \quad
-\epsilon = \texttt{eps_rel} \cdot \max(\operatorname{tr}(R)/N, 1).
+\epsilon = \texttt{eps_rel} \cdot \operatorname{tr}(R)/N.
 ```
 
 If enabled, `prepare_conditioned_system` applies:

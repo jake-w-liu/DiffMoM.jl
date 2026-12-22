@@ -124,11 +124,15 @@ end
 end
 
 # Dense matrices that conditioning adds to the workspace. Regularization keeps
-# its matrix. Preconditioning keeps the selected matrix and its LU factors. The
-# check of each conditioned system needs a copy of the original system, the
-# magnitudes of the preconditioner, and buffers for a block of columns.
+# its matrix. Preconditioning keeps the selected matrix and its LU factors, and
+# the check of each conditioned system needs a copy of the original system.
 _optimizer_conditioning_matrix_count(regularized::Bool, preconditioned::Bool) =
-    (regularized ? 1 : 0) + (preconditioned ? 6 : 0)
+    (regularized ? 1 : 0) + (preconditioned ? 3 : 0)
+
+# Workspace of that check, which treats the columns of the system as solutions.
+_optimizer_conditioning_float_count(preconditioned::Bool, system_size::Int) =
+    preconditioned ? cld(_direct_check_work_bytes(
+        system_size, system_size, ComplexF64), sizeof(Float64)) : 0
 
 # The adjoint solution μ of the preconditioned system M⁻¹Z gives λ = M⁻ᴴμ for
 # the original system, so gradients use the original patch matrices. No dense
@@ -951,6 +955,42 @@ function _optimizer_step_scale(
     return min(max(0.1 * maximum(abs, theta), 10.0) / slope, floatmax(Float64))
 end
 
+# Descent direction for a projected line search. Parameters that a bound blocks
+# take no part in the quasi-Newton step. Otherwise the projection can turn the
+# step uphill, and the search ends far from an optimum. The histories are emptied
+# if they give no descent direction, which leaves a step along the gradient.
+function _optimizer_descent_direction!(
+        step_history::Vector{Vector{Float64}},
+        gradient_history::Vector{Vector{Float64}},
+        gradient::Vector{Float64},
+        theta::AbstractVector{Float64},
+        lb,
+        ub,
+        step_scale::Float64)
+    free_gradient = copy(gradient)
+    @inbounds for parameter in eachindex(gradient, theta)
+        _optimizer_blocked(gradient, theta, lb, ub, parameter) &&
+            (free_gradient[parameter] = 0.0)
+    end
+    direction, history_valid = _optimizer_lbfgs_inverse_product(
+        free_gradient, step_history, gradient_history, step_scale)
+    rmul!(direction, -1.0)
+    @inbounds for parameter in eachindex(gradient, theta)
+        _optimizer_blocked(gradient, theta, lb, ub, parameter) &&
+            (direction[parameter] = 0.0)
+    end
+    descent = _optimizer_dot_is_negative(gradient, direction)
+    if !descent
+        copyto!(direction, free_gradient)
+        rmul!(direction, -step_scale)
+    end
+    if !history_valid || !descent
+        empty!(step_history)
+        empty!(gradient_history)
+    end
+    return direction
+end
+
 function _optimizer_projected_gradient_norm(
         gradient::AbstractVector{Float64},
         theta::AbstractVector{Float64},
@@ -1051,6 +1091,8 @@ function optimize_lbfgs(Z_efie::Matrix{ComplexF64},
     )
     conditioning_matrix_count = _optimizer_conditioning_matrix_count(
         regularized, preconditioned)
+    conditioning_float_count = _optimizer_conditioning_float_count(
+        preconditioned, N_sys)
     conditioned = regularized || preconditioned
     history_parameter_vectors, history_float_count =
         _optimizer_history_payload_counts(maxiter, m_lbfgs)
@@ -1067,6 +1109,7 @@ function optimize_lbfgs(Z_efie::Matrix{ComplexF64},
             complex_vector_count=2,
             parameter_vector_count=4,
             integer_vector_count=preconditioned ? 1 : 0,
+            additional_float_count=conditioning_float_count,
             label="L-BFGS setup workspace",
         )
     elseif solver == :direct
@@ -1079,7 +1122,8 @@ function optimize_lbfgs(Z_efie::Matrix{ComplexF64},
                                  (preconditioned ? 1 : 0),
             parameter_vector_count=iteration_parameter_vectors,
             integer_vector_count=2 + (preconditioned ? 1 : 0),
-            additional_float_count=history_float_count,
+            additional_float_count=
+                history_float_count + conditioning_float_count,
             label="L-BFGS direct workspace",
         )
     else
@@ -1092,7 +1136,8 @@ function optimize_lbfgs(Z_efie::Matrix{ComplexF64},
                                  (preconditioned ? 3 : 0),
             parameter_vector_count=iteration_parameter_vectors,
             integer_vector_count=preconditioned ? 1 : 0,
-            additional_float_count=history_float_count,
+            additional_float_count=
+                history_float_count + conditioning_float_count,
             additional_bytes=gmres_workspace_payload,
             label="L-BFGS GMRES workspace",
         )
@@ -1116,7 +1161,8 @@ function optimize_lbfgs(Z_efie::Matrix{ComplexF64},
                               (preconditioned ? 1 : 0),
             integer_vector_count=4 + (preconditioned ? 1 : 0),
             parameter_vector_count=iteration_parameter_vectors,
-            additional_float_count=history_float_count,
+            additional_float_count=
+                history_float_count + conditioning_float_count,
             additional_exact_matrix_count=preconditioned ? 2 : 1,
             label="L-BFGS exact direct workspace",
         ) : 0
@@ -1314,28 +1360,10 @@ function optimize_lbfgs(Z_efie::Matrix{ComplexF64},
             end
         end
 
-        # Scale-safe two-loop recursion. Ratios are evaluated directly so a
-        # representable quotient is not lost through an overflowing reciprocal
-        # or an underflowed/overflowed dot product.
-        step_scale = _optimizer_step_scale(alpha0, g, theta, lb, ub)
-        r, history_valid = _optimizer_lbfgs_inverse_product(
-            g, s_list, y_list, step_scale)
-        if !history_valid
-            empty!(s_list)
-            empty!(y_list)
-        end
-
         # Line search: backtracking Armijo with projection
-        d = r
-        rmul!(d, -1.0)
-
-        # Check if L-BFGS direction is descent; if not, reset to steepest descent
-        if !_optimizer_dot_is_negative(g, d)
-            copyto!(d, g)
-            rmul!(d, -step_scale)
-            empty!(s_list)
-            empty!(y_list)
-        end
+        step_scale = _optimizer_step_scale(alpha0, g, theta, lb, ub)
+        d = _optimizer_descent_direction!(
+            s_list, y_list, g, theta, lb, ub, step_scale)
 
         alpha = 1.0
         copyto!(theta_old, theta)
@@ -1343,83 +1371,92 @@ function optimize_lbfgs(Z_efie::Matrix{ComplexF64},
         J_internal = sense * J_val
         ls_success = false
 
-        for ls in 1:20
-            @. theta_trial = theta_old + alpha * d
-            project!(theta_trial)
-            theta_trial == theta_old && break
-            if !all(isfinite, theta_trial)
-                alpha *= 0.5
-                continue
-            end
-            projected_gd =
-                _projected_directional_derivative(g, theta_trial, theta_old)
-            if !(isfinite(projected_gd) && projected_gd < 0.0)
-                alpha *= 0.5
-                continue
-            end
-            trial_finite = false
-            J_trial_internal = Inf
-            try
-                assemble_full_Z!(Z_raw, Z_efie, Mp, theta_trial; reactive=reactive)
-                Z_trial, _, _ = prepare_conditioned_system(
-                    Z_raw,
-                    v;
-                    regularization_alpha=regularization_alpha,
-                    regularization_R=R_mat,
-                    preconditioner_M=precond_M_eff,
-                    preconditioner_factor=precond_fac,
-                    exact_fallback_check=enforce_exact_workspace,
-                )
-                I_trial = if solver == :direct
-                    Z_trial_factor = _factor_dense_linear_system(
-                        Z_trial,
-                        ComplexF64,
-                        "optimizer trial direct factorization";
+        while true
+            for ls in 1:20
+                @. theta_trial = theta_old + alpha * d
+                project!(theta_trial)
+                theta_trial == theta_old && break
+                if !all(isfinite, theta_trial)
+                    alpha *= 0.5
+                    continue
+                end
+                projected_gd =
+                    _projected_directional_derivative(g, theta_trial, theta_old)
+                if !(isfinite(projected_gd) && projected_gd < 0.0)
+                    alpha *= 0.5
+                    continue
+                end
+                trial_finite = false
+                J_trial_internal = Inf
+                try
+                    assemble_full_Z!(Z_raw, Z_efie, Mp, theta_trial; reactive=reactive)
+                    Z_trial, _, _ = prepare_conditioned_system(
+                        Z_raw,
+                        v;
+                        regularization_alpha=regularization_alpha,
+                        regularization_R=R_mat,
+                        preconditioner_M=precond_M_eff,
+                        preconditioner_factor=precond_fac,
                         exact_fallback_check=enforce_exact_workspace,
                     )
-                    _solve_factored_linear_system(
-                        Z_trial_factor,
-                        Z_trial,
-                        rhs_eff_base,
-                        "optimizer trial direct solution";
-                        exact_fallback_check=enforce_exact_workspace,
-                    )
-                else
-                    _optimizer_gmres_forward(
-                        Z_trial,
-                        rhs_eff_base,
-                        nf_preconditioner,
-                        gmres_tol,
-                        gmres_maxiter,
-                        gmres_memory,
-                        gmres_nested_workspace_limit,
-                    )
+                    I_trial = if solver == :direct
+                        Z_trial_factor = _factor_dense_linear_system(
+                            Z_trial,
+                            ComplexF64,
+                            "optimizer trial direct factorization";
+                            exact_fallback_check=enforce_exact_workspace,
+                        )
+                        _solve_factored_linear_system(
+                            Z_trial_factor,
+                            Z_trial,
+                            rhs_eff_base,
+                            "optimizer trial direct solution";
+                            exact_fallback_check=enforce_exact_workspace,
+                        )
+                    else
+                        _optimizer_gmres_forward(
+                            Z_trial,
+                            rhs_eff_base,
+                            nf_preconditioner,
+                            gmres_tol,
+                            gmres_maxiter,
+                            gmres_memory,
+                            gmres_nested_workspace_limit,
+                        )
+                    end
+                    n_fwd_solves += 1
+                    trial_finite = all(isfinite, I_trial)
+                    if trial_finite
+                        trial_product_used_fallback =
+                            _finite_matrix_vector_product_status!(
+                                QI, Q, I_trial, "trial objective product")
+                        J_trial_internal = sense *
+                                           _quadratic_objective_from_product(
+                                               I_trial, Q, QI,
+                                               trial_product_used_fallback)
+                        trial_finite = isfinite(J_trial_internal)
+                    end
+                catch err
+                    _recoverable_optimizer_trial_error(err) || rethrow()
+                    verbose &&
+                        println("Line-search trial $ls failed at iteration $iter; reducing step ($err)")
                 end
-                n_fwd_solves += 1
-                trial_finite = all(isfinite, I_trial)
-                if trial_finite
-                    trial_product_used_fallback =
-                        _finite_matrix_vector_product_status!(
-                            QI, Q, I_trial, "trial objective product")
-                    J_trial_internal = sense *
-                                       _quadratic_objective_from_product(
-                                           I_trial, Q, QI,
-                                           trial_product_used_fallback)
-                    trial_finite = isfinite(J_trial_internal)
-                end
-            catch err
-                _recoverable_optimizer_trial_error(err) || rethrow()
-                verbose &&
-                    println("Line-search trial $ls failed at iteration $iter; reducing step ($err)")
-            end
 
-            if trial_finite &&
-               J_trial_internal <= J_internal + 1e-4 * projected_gd
-                copyto!(theta, theta_trial)
-                ls_success = true
-                break
+                if trial_finite &&
+                   J_trial_internal <= J_internal + 1e-4 * projected_gd
+                    copyto!(theta, theta_trial)
+                    ls_success = true
+                    break
+                end
+                alpha *= 0.5
             end
-            alpha *= 0.5
+            (ls_success || isempty(s_list)) && break
+            # The quasi-Newton step failed. Search along the gradient instead.
+            empty!(s_list)
+            empty!(y_list)
+            copyto!(d, g)
+            rmul!(d, -step_scale)
+            alpha = 1.0
         end
         if !ls_success
             copyto!(theta, theta_old)
@@ -1522,6 +1559,8 @@ function optimize_directivity(Z_efie::Matrix{ComplexF64},
     )
     conditioning_matrix_count = _optimizer_conditioning_matrix_count(
         regularized, preconditioned)
+    conditioning_float_count = _optimizer_conditioning_float_count(
+        preconditioned, N_sys)
     conditioned = regularized || preconditioned
     history_parameter_vectors, history_float_count =
         _optimizer_history_payload_counts(maxiter, m_lbfgs)
@@ -1538,6 +1577,7 @@ function optimize_directivity(Z_efie::Matrix{ComplexF64},
             complex_vector_count=3,
             parameter_vector_count=4,
             integer_vector_count=preconditioned ? 1 : 0,
+            additional_float_count=conditioning_float_count,
             label="directivity setup workspace",
         )
     elseif solver == :direct
@@ -1550,7 +1590,8 @@ function optimize_directivity(Z_efie::Matrix{ComplexF64},
                                  (preconditioned ? 2 : 0),
             parameter_vector_count=iteration_parameter_vectors,
             integer_vector_count=2 + (preconditioned ? 1 : 0),
-            additional_float_count=history_float_count,
+            additional_float_count=
+                history_float_count + conditioning_float_count,
             label="directivity direct workspace",
         )
     else
@@ -1563,7 +1604,8 @@ function optimize_directivity(Z_efie::Matrix{ComplexF64},
                                  (preconditioned ? 4 : 0),
             parameter_vector_count=iteration_parameter_vectors,
             integer_vector_count=preconditioned ? 1 : 0,
-            additional_float_count=history_float_count,
+            additional_float_count=
+                history_float_count + conditioning_float_count,
             additional_bytes=gmres_workspace_payload,
             label="directivity GMRES workspace",
         )
@@ -1587,7 +1629,8 @@ function optimize_directivity(Z_efie::Matrix{ComplexF64},
                               (preconditioned ? 2 : 0),
             integer_vector_count=4 + (preconditioned ? 1 : 0),
             parameter_vector_count=iteration_parameter_vectors,
-            additional_float_count=history_float_count,
+            additional_float_count=
+                history_float_count + conditioning_float_count,
             additional_exact_matrix_count=preconditioned ? 2 : 1,
             label="directivity exact direct workspace",
         ) : 0
@@ -1814,25 +1857,8 @@ function optimize_directivity(Z_efie::Matrix{ComplexF64},
         end
 
         step_scale = _optimizer_step_scale(alpha0, g_lbfgs, theta, lb, ub)
-        r, history_valid = _optimizer_lbfgs_inverse_product(
-            g_lbfgs, s_list, y_list, step_scale)
-        if !history_valid
-            empty!(s_list)
-            empty!(y_list)
-        end
-
-        d = r
-        rmul!(d, -1.0)
-
-        # Guard: if the L-BFGS two-loop direction is not a descent direction
-        # (dot(g, d) ≥ 0, which can happen with stale/indefinite curvature pairs),
-        # reset to steepest descent and clear the memory — matches optimize_lbfgs.
-        if !_optimizer_dot_is_negative(g_lbfgs, d)
-            copyto!(d, g_lbfgs)
-            rmul!(d, -step_scale)
-            empty!(s_list)
-            empty!(y_list)
-        end
+        d = _optimizer_descent_direction!(
+            s_list, y_list, g_lbfgs, theta, lb, ub, step_scale)
 
         alpha_ls = 1.0
         copyto!(theta_old, theta)
@@ -1840,98 +1866,107 @@ function optimize_directivity(Z_efie::Matrix{ComplexF64},
         ls_success = false
 
         # Line search on J_ratio directly
-        for ls in 1:20
-            @. theta_trial = theta_old + alpha_ls * d
-            project!(theta_trial)
-            theta_trial == theta_old && break
-            if !all(isfinite, theta_trial)
-                alpha_ls *= 0.5
-                continue
-            end
-            projected_gd = _projected_directional_derivative(
-                g_lbfgs, theta_trial, theta_old)
-            if !(isfinite(projected_gd) && projected_gd < 0.0)
-                alpha_ls *= 0.5
-                continue
-            end
-            trial_valid = false
-            J_trial = -Inf
-            try
-                assemble_full_Z!(Z_raw, Z_efie, Mp, theta_trial; reactive=reactive)
-                Z_trial, _, _ = prepare_conditioned_system(
-                    Z_raw,
-                    v;
-                    regularization_alpha=regularization_alpha,
-                    regularization_R=R_mat,
-                    preconditioner_M=precond_M_eff,
-                    preconditioner_factor=precond_fac,
-                    exact_fallback_check=enforce_exact_workspace,
-                )
-                I_trial = if solver == :direct
-                    Z_trial_factor = _factor_dense_linear_system(
-                        Z_trial,
-                        ComplexF64,
-                        "directivity trial direct factorization";
-                        exact_fallback_check=enforce_exact_workspace,
-                    )
-                    _solve_factored_linear_system(
-                        Z_trial_factor,
-                        Z_trial,
-                        rhs_eff_base,
-                        "directivity trial direct solution";
-                        exact_fallback_check=enforce_exact_workspace,
-                    )
-                else
-                    _optimizer_gmres_forward(
-                        Z_trial,
-                        rhs_eff_base,
-                        nf_preconditioner,
-                        gmres_tol,
-                        gmres_maxiter,
-                        gmres_memory,
-                        gmres_nested_workspace_limit,
-                    )
+        while true
+            for ls in 1:20
+                @. theta_trial = theta_old + alpha_ls * d
+                project!(theta_trial)
+                theta_trial == theta_old && break
+                if !all(isfinite, theta_trial)
+                    alpha_ls *= 0.5
+                    continue
                 end
-                trial_valid = all(isfinite, I_trial)
-                if trial_valid
-                    try
-                        f_trial, g_trial =
-                            _directivity_products_and_objectives!(
-                                QI_target,
-                                QI_total,
+                projected_gd = _projected_directional_derivative(
+                    g_lbfgs, theta_trial, theta_old)
+                if !(isfinite(projected_gd) && projected_gd < 0.0)
+                    alpha_ls *= 0.5
+                    continue
+                end
+                trial_valid = false
+                J_trial = -Inf
+                try
+                    assemble_full_Z!(Z_raw, Z_efie, Mp, theta_trial; reactive=reactive)
+                    Z_trial, _, _ = prepare_conditioned_system(
+                        Z_raw,
+                        v;
+                        regularization_alpha=regularization_alpha,
+                        regularization_R=R_mat,
+                        preconditioner_M=precond_M_eff,
+                        preconditioner_factor=precond_fac,
+                        exact_fallback_check=enforce_exact_workspace,
+                    )
+                    I_trial = if solver == :direct
+                        Z_trial_factor = _factor_dense_linear_system(
+                            Z_trial,
+                            ComplexF64,
+                            "directivity trial direct factorization";
+                            exact_fallback_check=enforce_exact_workspace,
+                        )
+                        _solve_factored_linear_system(
+                            Z_trial_factor,
+                            Z_trial,
+                            rhs_eff_base,
+                            "directivity trial direct solution";
+                            exact_fallback_check=enforce_exact_workspace,
+                        )
+                    else
+                        _optimizer_gmres_forward(
+                            Z_trial,
+                            rhs_eff_base,
+                            nf_preconditioner,
+                            gmres_tol,
+                            gmres_maxiter,
+                            gmres_memory,
+                            gmres_nested_workspace_limit,
+                        )
+                    end
+                    trial_valid = all(isfinite, I_trial)
+                    if trial_valid
+                        try
+                            f_trial, g_trial =
+                                _directivity_products_and_objectives!(
+                                    QI_target,
+                                    QI_total,
+                                    Q_target,
+                                    Q_total,
+                                    I_trial,
+                                    "trial iterate",
+                                )
+                            J_trial = _directivity_ratio(
+                                f_trial, g_trial, "trial iterate")
+                        catch err
+                            err isa OverflowError || rethrow()
+                            J_trial = _directivity_ratio_bigfloat(
                                 Q_target,
                                 Q_total,
                                 I_trial,
-                                "trial iterate",
+                                "trial iterate";
+                                exact_fallback_check=enforce_exact_workspace,
                             )
-                        J_trial = _directivity_ratio(
-                            f_trial, g_trial, "trial iterate")
-                    catch err
-                        err isa OverflowError || rethrow()
-                        J_trial = _directivity_ratio_bigfloat(
-                            Q_target,
-                            Q_total,
-                            I_trial,
-                            "trial iterate";
-                            exact_fallback_check=enforce_exact_workspace,
-                        )
+                        end
+                        trial_valid = true
                     end
-                    trial_valid = true
+                catch err
+                    _recoverable_optimizer_trial_error(err) || rethrow()
+                    verbose &&
+                        println("Line-search trial $ls failed at iteration $iter; reducing step ($err)")
                 end
-            catch err
-                _recoverable_optimizer_trial_error(err) || rethrow()
-                verbose &&
-                    println("Line-search trial $ls failed at iteration $iter; reducing step ($err)")
-            end
 
-            # Armijo for minimizing -J_ratio
-            if trial_valid &&
-               -J_trial <= -J_ratio + 1e-4 * projected_gd
-                copyto!(theta, theta_trial)
-                ls_success = true
-                break
+                # Armijo for minimizing -J_ratio
+                if trial_valid &&
+                   -J_trial <= -J_ratio + 1e-4 * projected_gd
+                    copyto!(theta, theta_trial)
+                    ls_success = true
+                    break
+                end
+                alpha_ls *= 0.5
             end
-            alpha_ls *= 0.5
+            (ls_success || isempty(s_list)) && break
+            # The quasi-Newton step failed. Search along the gradient instead.
+            empty!(s_list)
+            empty!(y_list)
+            copyto!(d, g_lbfgs)
+            rmul!(d, -step_scale)
+            alpha_ls = 1.0
         end
         if !ls_success
             copyto!(theta, theta_old)

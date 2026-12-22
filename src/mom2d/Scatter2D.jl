@@ -174,7 +174,8 @@ function _jacobian_scattered_field_work_bytes_2d(
         # G_obs and J coexist with exact RHS and sensitivity matrices.
         2BigInt(rectangular_bytes) + 2big_value_bytes * entry_count
     else
-        3BigInt(rectangular_bytes)
+        3BigInt(rectangular_bytes) + _direct_check_work_bytes(
+            cell_count, observation_count, ComplexF64)
     end
     total <= typemax(Int) ||
         throw(ArgumentError(
@@ -194,8 +195,9 @@ W = (I - k₀² diag(χ)D)⁻¹ = Z⁻ᵀ through the cached LU factorization.
 
 Returns (J, G_obs) where J is M_rx × N_cells.
 `max_work_bytes` covers three ComplexF64 rectangular matrices on the ordinary
-path or `G_obs`, `J`, and both 4352-bit rectangular solve arrays when the
-stored VIE factor uses exact arithmetic.
+path, with at most 1.4 MB more for the check of many solutions, or `G_obs`,
+`J`, and both 4352-bit rectangular solve arrays when the stored VIE factor uses
+exact arithmetic.
 """
 function jacobian_scattered_field_2d(
         vr::VIEResult2D, r_obs::AbstractVector{Vec2};

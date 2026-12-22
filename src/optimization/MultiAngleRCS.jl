@@ -1184,31 +1184,17 @@ function optimize_multiangle_rcs(Z_base::AbstractMatrix{ComplexF64},
             end
         end
 
-        # ── 7. Two-loop recursion ────────────────────────────────
+        # ── 7. Descent direction ─────────────────────────────────
         step_scale = _optimizer_step_scale(alpha0, g, theta, lb, ub)
-        r, history_valid = _optimizer_lbfgs_inverse_product(
-            g, s_list, y_list, step_scale)
-        if !history_valid
-            empty!(s_list)
-            empty!(y_list)
-        end
+        d = _optimizer_descent_direction!(
+            s_list, y_list, g, theta, lb, ub, step_scale)
 
         # ── 8. Projected line search ─────────────────────────────
-        d = r
-        rmul!(d, -1.0)
         alpha_ls = 1.0
         copyto!(theta_old, theta)
         copyto!(g_old, g)
 
         ls_success = false
-
-        # Check if L-BFGS direction is descent; if not, use steepest descent
-        if !_optimizer_dot_is_negative(g, d)
-            copyto!(d, g)
-            rmul!(d, -step_scale)
-            empty!(s_list)
-            empty!(y_list)
-        end
 
         theta_trial = similar(theta)
         J_trial_angles = Vector{Float64}(undef, M)

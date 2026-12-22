@@ -81,4 +81,28 @@ end
     @test_throws ArgumentError optimize_lbfgs(Z, masses, v, Q, start; alpha0=0.0, options...)
 end
 
+# Bounds are active on the way to this optimum. A quasi-Newton step that ignores
+# them points uphill after the projection, and the search ended at less than half
+# of the largest value.
+@testset "Active bounds do not end the search early" begin
+    impedance = ComplexF64[16-60im -53im 11im; -53im 11-6im 37im; 11im 37im 18-42im]
+    v = ComplexF64[-3, -2, -3]
+    q = ComplexF64[-2, -2, -1]
+    Q = q * q'
+    # The loaded matrix is -(impedance + Diagonal(theta)).
+    masses = [Matrix{Float64}([row == column == p for row in 1:3, column in 1:3]) for p in 1:3]
+    objective(theta) = abs2(q' * ((impedance + Diagonal(theta)) \ v))
+    largest = maximum(objective([a, b, c]) for a in 0:20:400, b in 0:20:400, c in 0:20:400)
+    options = (maxiter=60, tol=1e-9, lb=zeros(3), ub=fill(400.0, 3), verbose=false)
+    theta, trace = optimize_lbfgs(-impedance, masses, v, Q, fill(100.0, 3); maximize=true, options...)
+    @test objective(theta) >= largest * (1 - 1e-9)
+    @test last(trace).gnorm <= 1e-9
+    # The same network with a ratio of two powers.
+    total = Matrix{ComplexF64}(I, 3, 3)
+    ratio(theta) = (I_theta = (impedance + Diagonal(theta)) \ v; abs2(q' * I_theta) / real(dot(I_theta, I_theta)))
+    theta, trace = optimize_directivity(-impedance, masses, v, Q, total, fill(100.0, 3); options...)
+    @test last(trace).J ≈ ratio(theta) rtol=1e-10
+    @test last(trace).gnorm <= 1e-6 * first(trace).gnorm
+end
+
 end # module

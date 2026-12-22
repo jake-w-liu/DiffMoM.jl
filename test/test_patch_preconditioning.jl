@@ -103,10 +103,7 @@ end
             _, plain = optimize()
             _, mass = optimize(
                 preconditioning=:on, max_workspace_bytes=budget)
-            @test length(mass) == length(plain)
-            # The power has its maximum where all resistances reach the lower
-            # bound. Only such an optimum may end the search early.
-            @test length(plain) == 5 || iszero(plain[end].gnorm)
+            @test length(mass) == length(plain) == 5
             @test [step.J for step in mass] ≈ [step.J for step in plain] rtol=1e-6
             @test [step.gnorm for step in mass] ≈
                   [step.gnorm for step in plain] rtol=1e-6
@@ -166,4 +163,76 @@ end
     @test row_error(chain, zeros(300), local_rhs, Float64) == 1.0
     @test row_error(chain, zeros(300), zeros(300), Float64) == 0.0
     @test row_error(zeros(2, 2), [1.0, 2.0], [0.0, 1.0], Float64) == 1.0
+end
+
+@testset "Check of many dense solutions" begin
+    row_error = DiffMoM._direct_backward_error
+    check_bytes = DiffMoM._direct_check_work_bytes
+    rng = Xoshiro(43)
+    N, columns = 300, 257
+    matrix = randn(rng, ComplexF64, N, N) + 60I
+    rhs = randn(rng, ComplexF64, N, columns)
+    solution = matrix \ rhs
+    for (system, values) in ((matrix, solution), (adjoint(matrix), adjoint(matrix) \ rhs))
+        @test row_error(system, values, rhs, ComplexF64) < 1e-13
+        @test row_error(system, values, rhs, ComplexF64) ≈
+              maximum(row_error(system, values[:, column], rhs[:, column], ComplexF64)
+                      for column in 1:columns) atol=1e-14
+        # The corners of the tiles, and the last row and column.
+        for (row, column) in ((1, 1), (128, 64), (129, 65), (257, 256), (N, columns))
+            wrong = copy(values)
+            wrong[row, column] += 1e-6
+            @test row_error(system, wrong, rhs, ComplexF64) > 1e-10
+        end
+    end
+    zero_column = copy(solution)
+    zero_column[:, 200] .= 0
+    @test row_error(matrix, zero_column, rhs, ComplexF64) == 1.0
+    zero_rhs = copy(rhs)
+    zero_rhs[:, 200] .= 0
+    @test row_error(matrix, zero_column, zero_rhs, ComplexF64) < 1e-13
+    @test row_error(1e-200 .* matrix, 1e200 .* solution, rhs, ComplexF64) < 1e-13
+
+    # A few solutions are checked without heap memory. The memory for many does
+    # not grow with the matrix and is what the documented limits count.
+    allocated(system, values, right) =
+        @allocated row_error(system, values, right, ComplexF64)
+    for count in (1, 12, columns)
+        values, right = solution[:, 1:count], rhs[:, 1:count]
+        allocated(matrix, values, right)
+        used = allocated(matrix, values, right)
+        @test check_bytes(N, count, ComplexF64) <= used <=
+              check_bytes(N, count, ComplexF64) + 4096
+    end
+    @test check_bytes(N, 12, ComplexF64) == 0
+    @test check_bytes(N, columns, ComplexF64) ==
+          check_bytes(100_000, 100_000, ComplexF64) < 1.4e6
+    conditioning(; options...) = @allocated prepare_conditioned_system(
+        matrix, rhs[:, 1]; preconditioner_M=matrix, options...)
+    # The conditioned system and a copy of the original one for the check, and
+    # without given factors also the retained preconditioner and its factors.
+    for (matrices, options) in ((4, (;)), (2, (; preconditioner_factor=lu(matrix))))
+        conditioning(; options...)
+        @test conditioning(; options...) <=
+              matrices * 16 * N^2 + check_bytes(N, N, ComplexF64) + 200 * N
+    end
+end
+
+@testset "Mass preconditioner of small structures" begin
+    # The same plate with sides of 1 m and 0.1 mm has the same preconditioned
+    # system. A fixed shift would turn the small preconditioner into an identity.
+    conditioned = map((1.0, 1e-4)) do side
+        mesh = make_rect_plate(side, side, 4, 4)
+        rwg = build_rwg(mesh)
+        masses = precompute_patch_mass(
+            mesh, rwg, assign_patches_grid(mesh; nx=2, ny=2, nz=1))
+        system = assemble_full_Z(
+            assemble_Z_efie(mesh, rwg, 2π / (1.5 * side)), masses, fill(200.0, 4))
+        mass = Matrix(sum(masses))
+        preconditioner = make_left_preconditioner(masses; eps_rel=1e-6)
+        @test preconditioner ≈ mass + 1e-6 * tr(mass) / rwg.nedges * I rtol=1e-12
+        cond(preconditioner \ system)
+    end
+    @test conditioned[1] ≈ conditioned[2] rtol=1e-6
+    @test make_left_preconditioner([zeros(2, 2)]; eps_rel=1e-6) == 1e-6 * I(2)
 end
