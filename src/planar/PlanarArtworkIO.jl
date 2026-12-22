@@ -301,6 +301,16 @@ function _artwork_object!(objects,layer,shape,dark,attributes,max_objects)
         Dict(String(k)=>String.(v) for (k,v) in attributes)))
 end
 
+# Bytes of a new object. All flashes of an aperture refer to the same geometry,
+# which is counted with the first of them.
+function _artwork_owned_size(counted::IdDict{Any,Nothing},shape)
+    leaf=_artwork_leaf(shape)
+    (leaf===shape || isbits(leaf)) && return Base.summarysize(shape)
+    haskey(counted,leaf) && return sizeof(shape)
+    counted[leaf]=nothing
+    return Base.summarysize(shape)
+end
+
 # A flash or stroke without area marks a place, for example a fiducial or
 # the board outline. It keeps its geometry and attributes but is no copper.
 _artwork_zero_size(shape)=false

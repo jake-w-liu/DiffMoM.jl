@@ -116,6 +116,14 @@ end
     @test_throws ArgumentError _test_odb_features(text;max_bytes=last(observed)-1)
 end
 
+@testset "ODB pads share the geometry of their symbol" begin
+    symbol=_test_odb_features("UNITS=MM\n\$0 r20\n"*join("P $(k/200) $(k%7/7) 0 P 0 0\n" for k in 1:200))
+    shape=DiffMoM._ArtworkComposite([(o.dark,o.shape) for o in symbol.objects])
+    text="UNITS=MM\n\$0 logo\n"*join("P $k 0 0 P 0 0\n" for k in 1:500)
+    doc=_test_odb_features(text;symbol_resolver=name->shape,max_bytes=1_000_000)
+    @test length(doc.objects)==500 && Base.summarysize(doc)<1_000_000
+    @test_throws ArgumentError _test_odb_features(text;symbol_resolver=name->shape,max_bytes=Base.summarysize(doc)÷2)
+end
 @testset "ODB standard analytic symbol families" begin
     G=DiffMoM
     for (name,inside,outside) in [("r2000",(.5,.5),(1.,1.)),("s2000",(.9,.9),(1.1,0.)),

@@ -275,6 +275,14 @@ end
     @test count(mask)>0 && mask==artwork_cell_masks(single,grid)["metal"]
 end
 
+@testset "Gerber flashes share the geometry of their aperture" begin
+    macro_text="%AMLOGO*"*join("1,1,.02,$(k/200),$(k%7/7)*" for k in 1:200)*"%%ADD10LOGO*%D10*"
+    body=macro_text*join("X$(k)000000Y0D03*" for k in 1:500)*"M02*"
+    doc=_test_gerber_text(body;max_bytes=1_000_000)
+    @test length(doc.objects)==500 && Base.summarysize(doc)<1_000_000
+    @test_throws ArgumentError _test_gerber_text(body;max_bytes=Base.summarysize(doc)÷2)
+end
+
 @testset "Gerber file attribute for negative polarity" begin
     # A plane layer: the drawn circle is a clearance of 1 mm.
     grid=CellGrid(4e-3,4e-3,40,40);flash="%ADD10C,1*%D10*X2000000Y2000000D03*M02*"

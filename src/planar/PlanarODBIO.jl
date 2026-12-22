@@ -312,7 +312,7 @@ function read_odb_features(path::AbstractString;layer::AbstractString=basename(d
     report()=_payload_observer===nothing ? nothing : _payload_observer(payload)
     report();_enforce_payload_limit(payload,available(),"ODB feature input and active readers","max_bytes")
     objects=PlanarArtworkObject[];symbols=Dict{Int,_ArtworkShape}();names=Dict{Int,String}();texts=Dict{Int,String}()
-    fonts=Dict{String,_ODBFont}()
+    fonts=Dict{String,_ODBFont}();counted=IdDict{Any,Nothing}()
     metadata=Dict{String,Vector{String}}();surface=false;contour=false;surface_dark=true;island=true
     surfaceparts=Tuple{Bool,_ArtworkShape}[];segments=Union{_ArtworkRoundLine,_ArtworkRoundArc}[];segment_used=0
     attrs=Dict{String,Vector{String}}();start=(0.,0.);position=(0.,0.);records=0;declared=nothing;units_seen=false
@@ -323,7 +323,7 @@ function read_odb_features(path::AbstractString;layer::AbstractString=basename(d
     end
     function emit(shape,dark,attributes)
         shape=_artwork_merged(shape)
-        reserve(_checked_payload_sum("ODB feature payload",256,Base.summarysize(shape),
+        reserve(_checked_payload_sum("ODB feature payload",256,_artwork_owned_size(counted,shape),
             Base.summarysize(attributes)),"ODB feature geometry and attributes")
         _artwork_object!(objects,layer,shape,dark,attributes,max_objects)
     end

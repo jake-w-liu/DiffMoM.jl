@@ -218,7 +218,8 @@ holes remain transparent. `layer` selects the output
 technology name. Image inversion is explicit over the later analysis grid;
 it follows from `IPNEG` or from the file attribute `.FilePolarity,Negative`.
 Unknown records reject the file; no conductive objects are silently omitted.
-`max_bytes` bounds input and a conservative owned geometry payload estimate."""
+`max_bytes` bounds input and a conservative owned geometry payload estimate,
+which counts the geometry of an aperture once for all of its flashes."""
 function read_gerber(path::AbstractString;layer::AbstractString=splitext(basename(path))[1],
         max_objects::Integer=1_000_000,max_bytes::Integer=_default_max_dense_payload_bytes())
     max_objects>0 || throw(ArgumentError("max_objects must be positive"))
@@ -226,7 +227,7 @@ function read_gerber(path::AbstractString;layer::AbstractString=splitext(basenam
     input_payload=_checked_array_payload_bytes(UInt8,3,input)
     _enforce_payload_limit(input_payload,limit,"Gerber input","max_bytes")
     data=open(path,"r") do io;read(io,String);end
-    objects=PlanarArtworkObject[];contexts=Any[]
+    objects=PlanarArtworkObject[];contexts=Any[];counted=IdDict{Any,Nothing}()
     macros=Dict{String,Vector{String}}();apertures=Dict{Int,Tuple{_ArtworkShape,Symbol}}()
     apertureattrs=Dict{Int,Dict{String,Vector{String}}}()
     fileattrs=Dict{String,Vector{String}}();apattrs=Dict{String,Vector{String}}();objattrs=Dict{String,Vector{String}}()
@@ -243,7 +244,7 @@ function read_gerber(path::AbstractString;layer::AbstractString=splitext(basenam
     function emit(shape,polarity=dark,attributes=objattrs)
         isempty(contexts) && !iszero(image_rotation) && (shape=_artwork_transform(shape;rotation=image_rotation))
         shape=_artwork_merged(shape)
-        allocated=_checked_payload_sum("Gerber geometry",allocated,256,Base.summarysize(shape))
+        allocated=_checked_payload_sum("Gerber geometry",allocated,256,_artwork_owned_size(counted,shape))
         _enforce_payload_limit(allocated,limit,"Gerber geometry","max_bytes")
         destination=isempty(contexts) ? objects : contexts[end].objects
         _artwork_object!(destination,layer,shape,polarity,attributes,max_objects)
