@@ -720,48 +720,42 @@ end
            _source_scaling_extreme_value(k)
 end
 
-@inline function _monopole_farfield_angular_factor_big(
-    mono::MonopoleExcitation,
-    k::BigFloat,
-    cosine::BigFloat,
-)
-    electrical_height = k * BigFloat(mono.height)
-    imaginary_unit = Complex{BigFloat}(0, 1)
-
-    angular_factor = if mono.include_image
-        # Divide the image-theory pattern by sin(theta) analytically.
-        # sinc products retain both axial limits without a 0/0 division.
-        first_argument = electrical_height * (1 + cosine) / 2
-        second_argument = electrical_height * (1 - cosine) / 2
-        first_sinc = iszero(first_argument) ? one(BigFloat) :
-                     sin(first_argument) / first_argument
-        second_sinc = iszero(second_argument) ? one(BigFloat) :
-                      sin(second_argument) / second_argument
-        electrical_height^2 * first_sinc * second_sinc / 2
+# Far-field amplitude of the wire divided by sin(θ), in closed form. The quotients
+# sin(x)/x keep both axial limits. The second result bounds the relative error in units
+# of eps(T).
+@inline function _monopole_farfield_angular_factor(
+        mono::MonopoleExcitation, k::T, cosine::T) where {T<:AbstractFloat}
+    electrical_height = k * T(mono.height)
+    first_argument = electrical_height * (1 + cosine) / 2
+    second_argument = electrical_height * (1 - cosine) / 2
+    quotient(x) = iszero(x) ? one(x) : sin(x) / x
+    first_quotient = quotient(first_argument)
+    second_quotient = quotient(second_argument)
+    if mono.include_image
+        factor = complex(electrical_height^2 * first_quotient * second_quotient / 2)
+        error_bound = 8 + 4 / abs(first_quotient) + 4 / abs(second_quotient)
     else
-        first_delta = 1 - cosine
-        second_delta = 1 + cosine
-        first_term = iszero(first_delta) ?
-            -imaginary_unit * electrical_height :
-            -expm1(imaginary_unit * electrical_height * first_delta) /
-             first_delta
-        second_term = iszero(second_delta) ?
-            imaginary_unit * electrical_height :
-            -expm1(-imaginary_unit * electrical_height * second_delta) /
-             second_delta
-        exp(imaginary_unit * electrical_height * cosine) *
-        (first_term + second_term) / 4
+        backward = first_quotient * cis(-first_argument)
+        forward = second_quotient * cis(second_argument)
+        factor = im * electrical_height * cis(electrical_height * cosine) *
+                 (backward - forward) / 4
+        error_bound = 8 * (1 + electrical_height) *
+                      (abs(backward) + abs(forward)) / abs(backward - forward)
     end
-
-    return Complex{BigFloat}(mono.amplitude) * angular_factor
+    return Complex{T}(mono.amplitude) * factor, error_bound
 end
+
+# The integer part of the electrical height needs its own digits.
+_monopole_farfield_precision(mono::MonopoleExcitation, k::Float64) =
+    _MONOPOLE_EXACT_BASE_PRECISION + max(0, exponent(k) + exponent(mono.height) + 2)
 
 @noinline function _monopole_farfield_angular_factor_exact(
         mono::MonopoleExcitation, k::Float64,
         cosine::Float64)
-    return setprecision(BigFloat, _MONOPOLE_EXACT_BASE_PRECISION) do
-        value = ComplexF64(_monopole_farfield_angular_factor_big(
-            mono, BigFloat(k), BigFloat(cosine)))
+    return setprecision(BigFloat, _monopole_farfield_precision(mono, k)) do
+        factor, _ = _monopole_farfield_angular_factor(
+            mono, BigFloat(k), BigFloat(cosine))
+        value = ComplexF64(factor)
         isfinite(value) ||
             throw(OverflowError(
                 "MonopoleExcitation far-field amplitude is outside the " *
@@ -779,7 +773,7 @@ end
     axis_moment = CVec3(ntuple(
         index -> ComplexF64(mono.axis[index]), 3))
     precision = max(
-        _MONOPOLE_EXACT_BASE_PRECISION,
+        _monopole_farfield_precision(mono, k),
         _dipole_angular_precision(axis_moment, r_hat),
         _source_directional_phase_precision(k, r_hat, mono.position),
         wide ? Base.precision(BigFloat) : 0,
@@ -798,7 +792,7 @@ end
             one(BigFloat),
         )
         mono.include_image && cosine < 0 && return zero(CVec3)
-        angular_factor = _monopole_farfield_angular_factor_big(
+        angular_factor, _ = _monopole_farfield_angular_factor(
             mono, BigFloat(k), cosine)
         theta_numerator = cross(direction, cross(direction, axis)) /
                           (direction_norm_squared * axis_norm)
@@ -816,14 +810,8 @@ end
 end
 
 function incident_farfield(mono::MonopoleExcitation, r_hat::Vec3, k::Real)
-    # Closed-form far-field `E_θ^∞(r̂) = iηk sinθ/(4π) · θ̂ · J`
-    # with J the wire-current phase integral, computed by Simpson over
-    # the appropriate axial range for each source model:
-    #   include_image=true  : dipole-plus-image on z' ∈ [-h, +h]
-    #   include_image=false : physical half-wire on z' ∈ [ 0, +h]
-    # Returns zero below the ground plane when image theory is in
-    # effect (cosθ < 0), and at the axial null (sinθ = 0).
-    η0 = 376.730313668
+    # Returns zero below the ground plane when image theory is in effect (cosθ < 0),
+    # and at the axial null (sinθ = 0).
     rh, kf = _validated_incident_farfield_args(r_hat, k)
     _validate_incident_farfield_source(mono, kf)
     ax = Vec3(mono.axis)
@@ -844,47 +832,13 @@ function incident_farfield(mono::MonopoleExcitation, r_hat::Vec3, k::Real)
         _dipole_cross(supplied_direction, axis_direction)) /
         (supplied_direction_norm_squared * axis_direction_norm)
 
-    h = mono.height
-    span_factor = mono.include_image ? 2.0 : 1.0
-    N = _monopole_simpson_interval_count(
-        h, kf, span_factor, 64, "MonopoleExcitation far field")
-    angular_factor = if _monopole_farfield_requires_exact(mono, kf)
-        _monopole_farfield_angular_factor_exact(mono, kf, cosθ)
-    else
-        I_0 = -1im * 2π * mono.amplitude / η0
-        dz = (span_factor / N) * h
-        integ = 0.0 + 0im
-        integration_magnitude = 0.0
-        integration_failed = false
-        @inbounds for i in 0:N
-            unit_position = mono.include_image ?
-                            (-1.0 + 2.0 * (i / N)) : (i / N)
-            z = h * unit_position
-            I_z = I_0 * sin(kf * (h - abs(z)))  # abs(z) reduces to z for z ≥ 0
-            w = (i == 0 || i == N) ? 1.0 : (isodd(i) ? 4.0 : 2.0)
-            term = w * I_z * exp(1im * kf * z * cosθ)
-            if !isfinite(term)
-                integration_failed = true
-                break
-            end
-            integ += term
-            integration_magnitude +=
-                abs(real(term)) + abs(imag(term))
-        end
-        integration_error_factor =
-            _ieee_product_error_factor(Float64, 4, N + 1)
-        if integration_failed ||
-           _ieee_product_component_is_suspicious(
-                max(abs(real(integ)), abs(imag(integ))),
-                integration_magnitude,
-                integration_error_factor)
-            _monopole_farfield_angular_factor_exact(
-                mono, kf, cosθ)
-        else
-            integ *= dz / 3.0
-            1im * η0 * kf / (4π) * integ
-        end
+    exact = _monopole_farfield_requires_exact(mono, kf)
+    if !exact
+        angular_factor, error_bound = _monopole_farfield_angular_factor(mono, kf, cosθ)
+        exact = !isfinite(angular_factor) || !(error_bound * eps() <= 1e-12)
     end
+    exact &&
+        (angular_factor = _monopole_farfield_angular_factor_exact(mono, kf, cosθ))
     phase = _source_directional_phase(
         kf, r_hat, rh, mono.position, 1.0,
         "MonopoleExcitation far field")

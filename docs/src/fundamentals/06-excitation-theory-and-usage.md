@@ -16,7 +16,7 @@ v_m=-\int_\Gamma
 
 The implementation evaluates this surface integral on the two triangles that
 support each RWG basis function. Supported triangle quadrature orders are 1, 3,
-4, and 7.
+4, 7, 28, and 112, the numbers of points per triangle.
 
 The package uses the $e^{+i\omega t}$ convention. Its outward plane-wave phase
 is
@@ -124,8 +124,8 @@ implemented equivalent magnetic moment. It is a small-loop source model.
 For `MonopoleExcitation`, `include_image=true` represents the infinite-PEC-ground
 equivalent and returns zero below that ground plane. Use `include_image=false`
 when a finite ground plane is explicitly meshed and only the physical half-wire
-source is wanted. Monopole field evaluation has a bounded numerical integration
-work limit and throws when the requested electrical length exceeds it.
+source is wanted. The field is the closed form for the sinusoidal wire current,
+three spherical waves from the ends of the wire, and holds at every distance.
 
 ## Delta-gap and port sources
 
@@ -196,7 +196,7 @@ RHS convention, not a source-radiation solver, and is not accepted by
 
 `min_quad_order` raises the requested order to the first supported order that is
 at least as large. For example, a requested order of 2 with a minimum of 3 uses
-order 3. Targets above 7 are rejected.
+order 3. Targets above 112 are rejected.
 
 ## Pattern feed
 
@@ -247,7 +247,14 @@ the package's $e^{+i\omega t}$ propagation phase. At the phase center, the
 implemented field value is zero.
 
 `make_analytic_dipole_pattern_feed` creates coefficient matrices from an
-existing electric or magnetic `DipoleExcitation` on a supplied grid.
+existing electric or magnetic `DipoleExcitation` on a supplied grid. The
+coefficients refer to the given `phase_center`, which may differ from the
+position of the dipole.
+
+The constructors warn when the samples leave a part of the sphere open. The
+pattern keeps its edge value beyond the theta samples and is interpolated across
+the open part of the phi circle, which radiates power that the source does not
+have. Add zeros there.
 
 ## Weighted and batched excitations
 

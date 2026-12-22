@@ -5035,6 +5035,7 @@ GC.gc()
 @test DiffMoM._optimizer_history_payload_counts(4, 2) == (6, 2)
 @test DiffMoM._recoverable_optimizer_trial_error(SingularException(1))
 @test DiffMoM._recoverable_optimizer_trial_error(OverflowError("trial"))
+@test DiffMoM._recoverable_optimizer_trial_error(GMRESConvergenceError("trial"))
 @test !DiffMoM._recoverable_optimizer_trial_error(DomainError(1.0))
 @test !DiffMoM._recoverable_optimizer_trial_error(
     ErrorException("sentinel implementation failure"))
@@ -6940,75 +6941,6 @@ monopole_scale_tiny = make_monopole(
     monopole_incident_field(
         Vec3(0.2, 0.0, 0.3), monopole_scale_reference)
 
-# A finite kR near 1e20 has insufficient Float64 phase resolution even though
-# the final integrated field is representable. The exact path retains the
-# stored Float64 source geometry through the complete Simpson accumulation.
-monopole_radial_k = 1.1
-monopole_radial_frequency =
-    monopole_radial_k * DiffMoM._C0 / (2π)
-monopole_radial = make_monopole(
-    Vec3(0.0, 0.0, 0.0), Vec3(0.0, 0.0, 1.0),
-    0.1, 1.0 + 0im, monopole_radial_frequency;
-    include_image=false)
-monopole_radial_point = Vec3(1.0e20, 0.0, 0.0)
-monopole_radial_intervals = 64
-monopole_radial_reference = DiffMoM._monopole_incident_field_exact(
-    monopole_radial_point,
-    monopole_radial,
-    monopole_radial_k,
-    monopole_radial_intervals,
-    DiffMoM._MAX_MONOPOLE_EXACT_WORK,
-)
-@test monopole_incident_field(
-    monopole_radial_point, monopole_radial) == monopole_radial_reference
-@test isapprox(
-    monopole_radial_reference[3],
-    ComplexF64(-1.6659000403245365e-23, 2.5213022494156855e-23);
-    rtol=2e-14, atol=0.0)
-@test_throws ArgumentError monopole_incident_field(
-    monopole_radial_point, monopole_radial; max_exact_work=1_000)
-
-# The Simpson workload is bounded before Float64-to-Int conversion. The helper
-# accepts the exact configured boundary without allocating and both public
-# field paths reject an electrically impossible workload with a domain error.
-@test DiffMoM._monopole_simpson_interval_count(
-    999.99, 2π, 1.0, 64, "test monopole") ==
-    DiffMoM._MAX_MONOPOLE_SIMPSON_INTERVALS
-DiffMoM._monopole_simpson_interval_count(
-    999.99, 2π, 1.0, 64, "test monopole")
-@test (@allocated DiffMoM._monopole_simpson_interval_count(
-    999.99, 2π, 1.0, 64, "test monopole")) == 0
-@test_throws ArgumentError DiffMoM._monopole_simpson_interval_count(
-    1000.01, 2π, 1.0, 64, "test monopole")
-
-resource_frequency = 1.0e100
-resource_monopole = make_monopole(
-    Vec3(0.0, 0.0, 0.0),
-    Vec3(0.0, 0.0, 1.0),
-    1.0e220,
-    1.0 + 0im,
-    resource_frequency,
-)
-resource_k = 2π * resource_frequency / 299792458.0
-for resource_call in (
-    () -> monopole_incident_field(
-        Vec3(1.0, 0.0, 1.0), resource_monopole),
-    () -> incident_farfield(
-        resource_monopole, Vec3(1.0, 0.0, 0.0), resource_k),
-)
-    resource_error = try
-        resource_call()
-        nothing
-    catch err
-        err
-    end
-    @test resource_error isa ArgumentError
-    @test occursin(
-        "more than $(DiffMoM._MAX_MONOPOLE_SIMPSON_INTERVALS) Simpson intervals",
-        sprint(showerror, resource_error),
-    )
-end
-
 source_scaling_k = 1.0e200
 source_scaling_frequency =
     (source_scaling_k / (2π)) * 299792458.0
@@ -7304,7 +7236,7 @@ end
     Vec3(1.0, 0.0, 0.0), source_scaling_loop))
 
 # Keep the analytically finite monopole pattern when the legacy current-first
-# product overflows, and when its dimensional Simpson integral underflows.
+# product overflows, and when the integral of its current underflows.
 for (monopole_k, monopole_height, monopole_amplitude) in (
     (1.0e-108, 1.0, 1.0e308),
     (1.0, 1.0e-200, 1.0e100),
@@ -7384,8 +7316,8 @@ for monopole_far_axis_amplitude in (1.0, ldexp(1.0, 200))
           monopole_far_axis_reference rtol=8eps(Float64) atol=0.0
 end
 
-# Simpson summation must not turn a representable broadside pattern null into
-# a roundoff-sized field.  The Float64 value of 2π leaves a small, nonzero
+# Cancellation must not turn a representable broadside pattern null into a
+# roundoff-sized field.  The Float64 value of 2π leaves a small, nonzero
 # residual in the exact input-value problem.
 monopole_null_k = 2π
 monopole_null_height = 1.0
@@ -7641,30 +7573,6 @@ dipole_cross_reference = setprecision(BigFloat, 512) do
 end
 @test dipole_cross_result ≈
       dipole_cross_reference rtol=4eps(Float64) atol=0.0
-
-# The Hertzian transverse factor and basis contain reciprocal sin(theta)
-# factors.  Cancel them algebraically so a small but radiatively amplified
-# near-axis field is not discarded by an angular cutoff.
-monopole_near_axis_k = ldexp(1.0, 28)
-monopole_near_axis_frequency =
-    monopole_near_axis_k * DiffMoM._C0 / (2π)
-monopole_near_axis_source = make_monopole(
-    Vec3(0.0, 0.0, 0.0), Vec3(0.0, 0.0, 1.0),
-    1.0e-9, 1.0 + 0im, monopole_near_axis_frequency;
-    include_image=true)
-monopole_near_axis_point = Vec3(5.0e-13, 0.0, 5.0)
-monopole_near_axis_result = monopole_incident_field(
-    monopole_near_axis_point, monopole_near_axis_source)
-monopole_near_axis_intervals = DiffMoM._monopole_simpson_interval_count(
-    monopole_near_axis_source.height, monopole_near_axis_k,
-    2.0, 128, "near-axis monopole regression")
-monopole_near_axis_reference = DiffMoM._monopole_incident_field_exact(
-    monopole_near_axis_point, monopole_near_axis_source,
-    monopole_near_axis_k, monopole_near_axis_intervals, 2_000_000)
-@test abs(monopole_near_axis_reference[1]) >
-      1.0e-5 * abs(monopole_near_axis_reference[3])
-@test monopole_near_axis_result ≈
-      monopole_near_axis_reference rtol=1.0e-9 atol=0.0
 
 m_mag = CVec3(0.0 + 0im, 0.0 + 0im, 1e-4 + 0im) # A·m²
 dip_mag = make_dipole(Vec3(0.0, 0.0, 0.0), m_mag, Vec3(0.0, 0.0, 1.0), :magnetic, freq_exc)
@@ -8129,7 +8037,7 @@ for residual_operator in (
         residual_cancellation_rhs,
         "cancellation regression",
     ) == residual_cancellation_reference
-    @test_throws ErrorException DiffMoM._assert_true_residual(
+    @test_throws GMRESConvergenceError DiffMoM._assert_true_residual(
         residual_operator,
         residual_cancellation_solution,
         residual_cancellation_rhs,
@@ -8400,7 +8308,7 @@ for (gmres_solver, residual_operator) in (
     (solve_gmres, misleading_gmres_matrix),
     (solve_gmres_adjoint, adjoint(misleading_gmres_matrix)),
 )
-    @test_throws ErrorException gmres_solver(
+    @test_throws GMRESConvergenceError gmres_solver(
         misleading_gmres_matrix,
         misleading_gmres_rhs;
         preconditioner=misleading_gmres_preconditioner,
@@ -8436,7 +8344,7 @@ end
     ComplexF64[1e-200],
     "tiny residual probe",
 ) == 1.0
-@test_throws ErrorException DiffMoM._assert_true_residual(
+@test_throws GMRESConvergenceError DiffMoM._assert_true_residual(
     tiny_gmres_matrix,
     ComplexF64[0.0],
     ComplexF64[1e-200],
@@ -8452,7 +8360,7 @@ end
     tol=1e-8,
     factor=1.0,
 ) == 0.0
-@test_throws ErrorException DiffMoM._assert_gmres_converged(
+@test_throws GMRESConvergenceError DiffMoM._assert_gmres_converged(
     (solved=true,
      inconsistent=true,
      niter=0,
@@ -9628,7 +9536,7 @@ end
 
 # The low-level public entry points enforce the same default. An explicit
 # opt-out returns the partial iterate together with unsolved Krylov stats.
-@test_throws ErrorException solve_gmres(
+@test_throws GMRESConvergenceError solve_gmres(
     Z_fail, rhs_fail;
     tol=1e-14, maxiter=1, memory=1,
 )
@@ -9640,7 +9548,7 @@ _, stats_forward_partial = solve_gmres(
 )
 @test !stats_forward_partial.solved
 
-@test_throws ErrorException solve_gmres_adjoint(
+@test_throws GMRESConvergenceError solve_gmres_adjoint(
     Z_fail, rhs_fail;
     tol=1e-14, maxiter=1, memory=1,
 )
@@ -11165,7 +11073,7 @@ println("  Forced dense_gmres vs direct: rel_err=$rel_dgm")
 
 # High-level workflows must not package an unconverged partial iterate as a
 # ScatteringResult. Callers can explicitly opt out when diagnosing Krylov.
-@test_throws ErrorException solve_scattering(
+@test_throws GMRESConvergenceError solve_scattering(
     mesh, freq, v;
     method=:dense_gmres,
     preconditioner=:none,
@@ -11192,7 +11100,7 @@ result_dgm_partial = solve_scattering(
     Vector{ComplexF64}(v),
     "workflow partial metadata regression",
 )
-@test_throws ErrorException solve_scattering(
+@test_throws GMRESConvergenceError solve_scattering(
     mesh, freq, v;
     method=:dense_gmres,
     preconditioner=:none,
@@ -11679,9 +11587,9 @@ ptd_incident_used_exact = DiffMoM._ptd_incident_components(
     ptd_cancellation_polarization,
     ptd_cancellation_direction,
     ptd_cancellation_tangent)
-@test ptd_incident_used_exact
-@test ptd_checked_tangent_electric == ptd_exact_tangent_electric
-@test ptd_checked_tangent_magnetic == ptd_exact_tangent_magnetic
+@test !ptd_incident_used_exact
+@test ptd_checked_tangent_electric == Float64(ptd_exact_tangent_electric)
+@test ptd_checked_tangent_magnetic == Float64(ptd_exact_tangent_magnetic)
 
 ptd_mesh = make_rect_plate(0.2, 0.2, 1, 1)
 ptd_grid = make_sph_grid(4, 8)

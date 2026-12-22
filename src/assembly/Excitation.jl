@@ -419,12 +419,6 @@ const _EPS0 = 8.854187817e-12
 const _MU0 = 4π * 1e-7
 const _ETA0 = sqrt(_MU0 / _EPS0)
 
-# A monopole field evaluation performs this quadrature for every observation
-# point. Bound the work before converting a floating-point estimate to Int so
-# finite but electrically enormous sources cannot overflow the conversion or
-# monopolize a solve with an effectively unbounded loop.
-const _MAX_MONOPOLE_SIMPSON_INTERVALS = 100_000
-const _MONOPOLE_SIMPSON_HALF_INTERVALS_PER_WAVELENGTH = 50.0
 const _MAX_MONOPOLE_EXACT_WORK = 2_000_000
 const _MONOPOLE_EXACT_BASE_PRECISION = 2304
 const _SOURCE_SCALING_FALLBACK_PRECISION = 512
@@ -1031,61 +1025,6 @@ end
     return CVec3(value)
 end
 
-@inline function _monopole_simpson_interval_count(
-    height::Float64,
-    k::Float64,
-    span_factor::Float64,
-    minimum::Int,
-    label::AbstractString,
-)
-    (isfinite(height) && height > 0.0) ||
-        throw(ArgumentError("$label height must be finite and positive"))
-    (isfinite(k) && k > 0.0) ||
-        throw(ArgumentError(
-            "$label wavenumber must be finite and positive, got $k"))
-
-    wavelength = 2π / k
-    max_half_intervals = _MAX_MONOPOLE_SIMPSON_INTERVALS ÷ 2
-    max_span_wavelengths =
-        max_half_intervals /
-        _MONOPOLE_SIMPSON_HALF_INTERVALS_PER_WAVELENGTH
-
-    # Compare before forming span_factor*height or height/wavelength. This
-    # keeps the resource check finite even when either derived value would
-    # overflow. If wavelength itself overflows, height*k remains bounded and
-    # gives the electrical span without forming that wavelength.
-    if isfinite(wavelength)
-        max_height = (max_span_wavelengths / span_factor) * wavelength
-        if isfinite(max_height) && height > max_height
-            throw(ArgumentError(
-                "$label would require more than " *
-                "$_MAX_MONOPOLE_SIMPSON_INTERVALS Simpson intervals"))
-        end
-        raw_half_intervals =
-            _MONOPOLE_SIMPSON_HALF_INTERVALS_PER_WAVELENGTH *
-            span_factor * (height / wavelength)
-        if !isfinite(raw_half_intervals) ||
-           raw_half_intervals > max_half_intervals
-            throw(ArgumentError(
-                "$label would require more than " *
-                "$_MAX_MONOPOLE_SIMPSON_INTERVALS Simpson intervals"))
-        end
-        half_intervals = ceil(Int, raw_half_intervals)
-    else
-        raw_half_intervals =
-            (_MONOPOLE_SIMPSON_HALF_INTERVALS_PER_WAVELENGTH *
-             span_factor / (2π)) * (height * k)
-        half_intervals = ceil(Int, raw_half_intervals)
-    end
-
-    intervals = max(minimum, 2 * half_intervals)
-    intervals <= _MAX_MONOPOLE_SIMPSON_INTERVALS ||
-        throw(ArgumentError(
-            "$label would require more than " *
-            "$_MAX_MONOPOLE_SIMPSON_INTERVALS Simpson intervals"))
-    return intervals
-end
-
 function _validate_pattern_grid(theta::Vector{Float64}, phi::Vector{Float64})
     length(theta) ≥ 2 || error("Pattern feed requires at least 2 theta samples.")
     length(phi) ≥ 2 || error("Pattern feed requires at least 2 phi samples.")
@@ -1112,6 +1051,23 @@ function _validate_pattern_grid(theta::Vector{Float64}, phi::Vector{Float64})
     if ϕspan >= 2π - 1e-12
         error("Phi grid should cover one open 2π period without a duplicate endpoint (e.g., 0:Δ:2π-Δ).")
     end
+end
+
+# Outside the samples, the pattern is held at its edge in theta and interpolated across
+# the open sector in phi. This is harmless for a gap of about one step only.
+function _warn_open_pattern_grid(theta::Vector{Float64}, phi::Vector{Float64})
+    degrees(x) = round(rad2deg(x); digits=1)
+    low, high = theta[1], π - theta[end]
+    (low > 1.5 * (theta[2] - theta[1]) || high > 1.5 * (theta[end] - theta[end-1])) &&
+        @warn "The theta grid covers only $(degrees(theta[1])) to " *
+              "$(degrees(theta[end])) degrees. Beyond it, the pattern keeps its edge " *
+              "value. Add samples, or zeros where the source does not radiate."
+    open_sector = 2π - (phi[end] - phi[1])
+    open_sector > 1.5 * maximum(diff(phi)) &&
+        @warn "The phi grid leaves a sector of $(degrees(open_sector)) degrees open. " *
+              "The pattern is interpolated across it. Add samples, or zeros where the " *
+              "source does not radiate."
+    return nothing
 end
 
 function _coerce_pattern_matrix(U, nθ::Int, nϕ::Int, name::AbstractString)
@@ -1177,7 +1133,8 @@ end
                       convention=:exp_plus_iwt)
 
 Create a `PatternFeedExcitation` from explicit spherical grids and complex far-field
-coefficient matrices.
+coefficient matrices. The grids should cover the whole sphere. A warning reports
+missing angles, where the pattern keeps its edge value or is interpolated.
 """
 function make_pattern_feed(theta::AbstractVector{<:Real},
                            phi::AbstractVector{<:Real},
@@ -1203,6 +1160,7 @@ function make_pattern_feed(theta::AbstractVector{<:Real},
     end
 
     _validate_pattern_grid(θ, ϕ)
+    _warn_open_pattern_grid(θ, ϕ)
 
     Fθ = _coerce_pattern_matrix(Ftheta, length(θ), length(ϕ), "Ftheta")
     Fϕ = _coerce_pattern_matrix(Fphi, length(θ), length(ϕ), "Fphi")
@@ -1556,7 +1514,9 @@ end
     make_analytic_dipole_pattern_feed(dipole, theta, phi; ...)
 
 Generate a `PatternFeedExcitation` from the analytical far-field coefficients of
-an electric or magnetic dipole.
+an electric or magnetic dipole. The coefficients refer to `phase_center`, by default
+the position of the dipole. For another point they contain the phase of the path
+difference, which the angular grid must resolve.
 """
 function make_analytic_dipole_pattern_feed(dipole::DipoleExcitation,
                                            theta::AbstractVector{<:Real},
@@ -1581,6 +1541,11 @@ function make_analytic_dipole_pattern_feed(dipole::DipoleExcitation,
         ϕ .*= π / 180
     end
     _validate_pattern_grid(θ, ϕ)
+    _warn_open_pattern_grid(θ, ϕ)
+    offset = dipole.position - phase_center
+    isfinite(k * norm(offset)) ||
+        throw(ArgumentError(
+            "The distance between the dipole and phase_center is too large."))
     nθ = length(θ)
     nϕ = length(ϕ)
     Fθ = zeros(ComplexF64, nθ, nϕ)
@@ -1589,7 +1554,8 @@ function make_analytic_dipole_pattern_feed(dipole::DipoleExcitation,
     for i in 1:nθ
         for j in 1:nϕ
             rhat, eθ, eϕ = _spherical_basis(θ[i], ϕ[j])
-            Fvec = _dipole_farfield_unphased(dipole, rhat, k)
+            Fvec = _dipole_farfield_unphased(dipole, rhat, k) *
+                   cis(k * dot(rhat, offset))
             theta_projection = dot(eθ, Fvec)
             phi_projection = dot(eϕ, Fvec)
             Fθ[i, j] = convention == :exp_minus_iwt ? conj(theta_projection) : theta_projection
@@ -2385,40 +2351,17 @@ end
     return _dipole_incident_field_unchecked(r, dip)
 end
 
-# Hertzian current element (Balanis eq 4-56a,b, exp(+iωt) convention).
-# Returns dE/dz' for a unit-length axial element carrying current `I` at `r_p`.
-@inline function _hertzian_per_length_field(r::Vec3, r_p::Vec3, axis::Vec3,
-                                            I::ComplexF64, k::Float64)
-    η0 = 376.730313668
-    R_vec = r - r_p
-    R = hypot(hypot(R_vec[1], R_vec[2]), R_vec[3])
-    iszero(R) && return CVec3(0.0 + 0im, 0.0 + 0im, 0.0 + 0im)
-    projection_direction = _source_power_of_two_scaled_direction(R_vec)
-    direction_norm_squared = sum(abs2, projection_direction)
-    direction_norm = sqrt(direction_norm_squared)
-    R_hat = projection_direction / direction_norm
-    cosθ = clamp(
-        dot(projection_direction, axis) / direction_norm, -1.0, 1.0)
-    theta_numerator = _dipole_cross(
-        projection_direction,
-        _dipole_cross(projection_direction, axis)) /
-        direction_norm_squared
-    expfac = exp(-1im * k * R)
-    kR = k * R
-
-    E_r = η0 * I / (2π) * cosθ * expfac / R^2 * (1.0 + 1.0 / (1im * kR))
-    transverse_scale = 1im * η0 * k * I / (4π) * expfac / R *
-                       (1.0 + 1.0 / (1im * kR) - 1.0 / kR^2)
-    return E_r * R_hat + transverse_scale * theta_numerator
-end
-
 """
     monopole_incident_field(r, mono; max_exact_work=2_000_000)
 
-Incident electric field at `r` from a `MonopoleExcitation`, computed by
-rigorous Simpson integration of the sinusoidal current on the equivalent
-dipole-plus-image distribution. Uses the exp(+iωt) convention. Returns zero
-below the ground plane (axial projection of `r − position` is negative).
+Incident electric field at `r` from a `MonopoleExcitation`, for the exp(+iωt)
+convention. The field of the sinusoidal current is known in closed form, so the
+result is exact at every distance from the wire. It is zero below the ground plane of
+the model with an image, and on the wire itself, as inside a conductor.
+
+Extreme values, short wires and points next to the axis need more digits than Float64
+has. `max_exact_work` bounds this work, the number of digits times the three waves of
+the closed form.
 """
 function monopole_incident_field(
         r::Vec3,
@@ -2475,90 +2418,96 @@ end
     end
 end
 
+# The phase of the farthest wave needs its integer part. The waves of a wire that is
+# short against the wavelength or the distance cancel, and so do those near its axis
+# beyond the ends. Each of these ratios enters squared.
 @inline function _monopole_exact_precision(
         r::Vec3,
         mono::MonopoleExcitation,
         k::Float64)
-    radial_precision = _source_radial_phase_precision(
-        k, r, mono.position)
-    height_exponent = iszero(mono.height) ? 0 : exponent(mono.height)
-    height_phase_exponent = exponent(abs(k)) + height_exponent + 2
-    return max(
-        _MONOPOLE_EXACT_BASE_PRECISION,
-        radial_precision,
-        _SOURCE_PHASE_PRODUCT_GUARD_BITS +
-            max(0, height_phase_exponent),
+    height_phase_exponent = exponent(k) + exponent(mono.height) + 2
+    smallest = largest = exponent(mono.height)
+    @inbounds for component in 1:3, value in (r[component], mono.position[component])
+        iszero(value) && continue
+        smallest = min(smallest, exponent(value))
+        largest = max(largest, exponent(value))
+    end
+    cancellation = max(largest - smallest + precision(Float64), -height_phase_exponent)
+    return 2 * cancellation + max(
+        _source_radial_phase_precision(k, r, mono.position),
+        _SOURCE_PHASE_PRODUCT_GUARD_BITS + max(0, height_phase_exponent),
     )
 end
 
-@inline function _monopole_exact_work_preflight(
-        intervals::Int,
-        precision::Int,
-        max_exact_work::Int)
-    terms = Base.checked_add(intervals, 1)
-    (iszero(precision) || terms <= div(max_exact_work, precision)) ||
-        throw(ArgumentError(
-            "monopole incident-field exact evaluation requires more than " *
-            "max_exact_work=$max_exact_work precision-weighted terms"))
-    return nothing
+# Field of the sinusoidal wire current, per unit of -amplitude/2 and without the phase
+# exp(-ik r0) of the foot. The current obeys I'' = -k²I, so two integrations by parts
+# along the wire leave only spherical waves from its ends. With the image, these are
+# the two tips and the foot, where the slope of the current jumps. Without it, the
+# current ends at the foot and leaves a charge there. `z` is the axial part of the
+# vector from the foot to the point, `transverse` the part across the axis.
+#
+# The second result is the size of the terms. It shows how many digits cancel.
+@inline function _monopole_end_waves(
+        z::T, transverse::SVector{3,T}, axis::SVector{3,T}, height::T, k::T,
+        include_image::Bool) where {T<:AbstractFloat}
+    rho2 = sum(abs2, transverse)
+    foot = sqrt(rho2 + z^2)
+    tip = sqrt(rho2 + (z - height)^2)
+    sine, cosine = sincos(k * height)
+    # The path differences to the foot, without subtracting two long distances.
+    upper = cis(-k * (height * (height - 2z) / (tip + foot))) / tip
+    if include_image
+        image_tip = sqrt(rho2 + (z + height)^2)
+        lower = cis(-k * (height * (height + 2z) / (image_tip + foot))) / image_tip
+        axial = upper + lower - 2cosine / foot
+        across = (z - height) * upper + (z + height) * lower - 2cosine * z / foot
+        charge = zero(axial)
+        magnitude = inv(tip) + inv(image_tip) + 2abs(cosine) / foot
+    else
+        axial = upper - cosine / foot
+        across = (z - height) * upper - complex(cosine * z / foot, sine)
+        charge = sine * complex(inv(k * foot), one(T)) / foot^2
+        magnitude = inv(tip) + (abs(cosine) + abs(sine)) / foot + abs(charge) * foot
+    end
+    # On the axis beyond the ends, the transverse field vanishes.
+    radial = iszero(rho2) ? zero(axial) : -across / rho2 - charge
+    magnitude += abs(radial) * foot + (iszero(rho2) ? zero(T) : 4 / sqrt(rho2))
+    return (axial - charge * z) * axis + radial * transverse, magnitude * (1 + k * height)
+end
+
+# Points on the wire within the precision of their coordinates.
+@inline function _on_monopole_wire(z, rho, r::Vec3, mono::MonopoleExcitation)
+    resolution = 4eps() * max(
+        maximum(abs, r), maximum(abs, mono.position), mono.height)
+    return rho <= resolution && z <= mono.height &&
+           z >= (mono.include_image ? -mono.height : 0.0)
 end
 
 @noinline function _monopole_incident_field_exact(
         r::Vec3,
         mono::MonopoleExcitation,
         k::Float64,
-        intervals::Int,
         max_exact_work::Int, ::Val{wide}=Val(false)) where {wide}
     precision = max(_monopole_exact_precision(r, mono, k),
                     wide ? Base.precision(BigFloat) : 0)
-    _monopole_exact_work_preflight(
-        intervals, precision, max_exact_work)
+    3precision <= max_exact_work ||
+        throw(ArgumentError(
+            "monopole incident-field exact evaluation requires more than " *
+            "max_exact_work=$max_exact_work precision-weighted terms"))
     return setprecision(BigFloat, precision) do
-        observation = SVector{3,BigFloat}(BigFloat.(Tuple(r)))
-        position = SVector{3,BigFloat}(BigFloat.(Tuple(mono.position)))
+        displacement = SVector{3,BigFloat}(BigFloat.(Tuple(r))) -
+                       SVector{3,BigFloat}(BigFloat.(Tuple(mono.position)))
         axis = SVector{3,BigFloat}(BigFloat.(Tuple(mono.axis)))
-        height = BigFloat(mono.height)
+        axis /= sqrt(sum(abs2, axis))
+        z = dot(displacement, axis)
+        transverse = displacement - z * axis
+        _on_monopole_wire(z, sqrt(sum(abs2, transverse)), r, mono) &&
+            return zero(CVec3)
         wavenumber = BigFloat(k)
-
-        eta = BigFloat(_ETA0)
-        current_scale = Complex{BigFloat}(0, -1) * 2 * BigFloat(pi) *
-                        Complex{BigFloat}(mono.amplitude) / eta
-        span = mono.include_image ? BigFloat(2) : one(BigFloat)
-        step = span * height / intervals
-        total = zero(SVector{3,Complex{BigFloat}})
-        @inbounds for index in 0:intervals
-            unit_position = mono.include_image ?
-                -one(BigFloat) + 2 * BigFloat(index) / intervals :
-                BigFloat(index) / intervals
-            axial_position = height * unit_position
-            source = position + axial_position * axis
-            current = current_scale * sin(
-                wavenumber * (height - abs(axial_position)))
-            displacement = observation - source
-            distance = sqrt(sum(abs2, displacement))
-            if !iszero(distance) && !iszero(current)
-                direction = displacement / distance
-                cosine = clamp(dot(direction, axis), -one(BigFloat), one(BigFloat))
-                phase = exp(Complex{BigFloat}(0, -wavenumber * distance))
-                kR = wavenumber * distance
-                radial = eta * current / (2 * BigFloat(pi)) * cosine *
-                         phase / distance^2 *
-                         (1 + inv(Complex{BigFloat}(0, 1) * kR))
-                contribution = radial * direction
-                theta_numerator = cross(
-                    displacement, cross(displacement, axis)) / distance^2
-                transverse_scale = Complex{BigFloat}(0, 1) * eta *
-                    wavenumber * current / (4 * BigFloat(pi)) *
-                    phase / distance *
-                    (1 + inv(Complex{BigFloat}(0, 1) * kR) -
-                     inv(kR^2))
-                contribution += transverse_scale * theta_numerator
-                weight = (iszero(index) || index == intervals) ?
-                         1 : (isodd(index) ? 4 : 2)
-                total += weight * contribution
-            end
-        end
-        value = (step / 3) * total
+        field, _ = _monopole_end_waves(
+            z, transverse, axis, BigFloat(mono.height), wavenumber, mono.include_image)
+        phase = cis(-wavenumber * sqrt(sum(abs2, displacement)))
+        value = (-Complex{BigFloat}(mono.amplitude) / 2 * phase) * field
         return wide ? value :
             _finite_source_vector(value, "monopole incident field")
     end
@@ -2570,62 +2519,27 @@ function _monopole_incident_field_unchecked(
         max_exact_work::Int=_MAX_MONOPOLE_EXACT_WORK)
     k = _frequency_to_wavenumber(
         mono.frequency, _C0, "MonopoleExcitation")
-    I_0 = -1im * 2π * mono.amplitude / _ETA0
-    h = mono.height
-    requires_exact = _monopole_incident_field_requires_exact(r, mono, k)
-
-    if mono.include_image
-        if requires_exact
-            _monopole_below_ground_exact(r, mono, k) && return zero(CVec3)
-        else
-            d = r - mono.position
-            proj = dot(d, mono.axis)
-            ref_len = max(
-                h, hypot(d[1], d[2], d[3]), 1.0)
-            proj < -1e-12 * ref_len && return zero(CVec3)
-        end
+    if _monopole_incident_field_requires_exact(r, mono, k)
+        mono.include_image && _monopole_below_ground_exact(r, mono, k) &&
+            return zero(CVec3)
+        return _monopole_incident_field_exact(r, mono, k, max_exact_work)
     end
 
-    span_factor = mono.include_image ? 2.0 : 1.0
-    minimum_intervals = mono.include_image ? 128 : 64
-    N = _monopole_simpson_interval_count(
-        h, k, span_factor, minimum_intervals,
-        "monopole incident field")
-    requires_exact &&
-        return _monopole_incident_field_exact(
-            r, mono, k, N, max_exact_work)
-
-    if mono.include_image
-        # Simpson on z' ∈ [-h, h]
-        dz = (2.0 / N) * h
-        E_sum = CVec3(0.0 + 0im, 0.0 + 0im, 0.0 + 0im)
-        @inbounds for i in 0:N
-            z_p = h * (-1.0 + 2.0 * (i / N))
-            r_p = mono.position + z_p * mono.axis
-            I_z = I_0 * sin(k * (h - abs(z_p)))
-            w = (i == 0 || i == N) ? 1.0 : (isodd(i) ? 4.0 : 2.0)
-            E_sum = E_sum + w * _hertzian_per_length_field(r, r_p, mono.axis, I_z, k)
-        end
-        return _check_finite_field(
-            (dz / 3.0) * E_sum,
-            "monopole incident field",
-        )
-    else
-        # physical half-wire only (no image): radiates into all 4π
-        dz = h / N
-        E_sum = CVec3(0.0 + 0im, 0.0 + 0im, 0.0 + 0im)
-        @inbounds for i in 0:N
-            z_p = h * (i / N)
-            r_p = mono.position + z_p * mono.axis
-            I_z = I_0 * sin(k * (h - z_p))
-            w = (i == 0 || i == N) ? 1.0 : (isodd(i) ? 4.0 : 2.0)
-            E_sum = E_sum + w * _hertzian_per_length_field(r, r_p, mono.axis, I_z, k)
-        end
-        return _check_finite_field(
-            (dz / 3.0) * E_sum,
-            "monopole incident field",
-        )
-    end
+    displacement = r - mono.position
+    distance = hypot(displacement[1], displacement[2], displacement[3])
+    z = dot(displacement, mono.axis)
+    mono.include_image && z < -1e-12 * max(mono.height, distance, 1.0) &&
+        return zero(CVec3)
+    transverse = displacement - z * mono.axis
+    _on_monopole_wire(z, hypot(transverse[1], transverse[2], transverse[3]), r, mono) &&
+        return zero(CVec3)
+    field, magnitude = _monopole_end_waves(
+        z, transverse, mono.axis, mono.height, k, mono.include_image)
+    value = (-mono.amplitude / 2 * cis(-k * distance)) * field
+    # Fewer than ten correct digits remain, or the numbers leave the Float64 range.
+    (all(isfinite, value) && 2eps() * magnitude <= 1e-10 * norm(field)) ||
+        return _monopole_incident_field_exact(r, mono, k, max_exact_work)
+    return CVec3(value)
 end
 
 @inline function _supported_incident_wavenumber_abs(k)
@@ -2820,11 +2734,8 @@ function _multi_incident_electric_field_wide(mono::MonopoleExcitation, r::Vec3, 
     mono_k = _frequency_to_wavenumber(mono.frequency, _C0, "MonopoleExcitation")
     mono.include_image && _monopole_below_ground_exact(r, mono, mono_k) &&
         return zero(CVec3)
-    intervals = _monopole_simpson_interval_count(mono.height, mono_k,
-        mono.include_image ? 2.0 : 1.0, mono.include_image ? 128 : 64,
-        "monopole incident field")
-    return _monopole_incident_field_exact(r, mono, mono_k, intervals,
-                                         _MAX_MONOPOLE_EXACT_WORK, Val(true))
+    return _monopole_incident_field_exact(
+        r, mono, mono_k, _MAX_MONOPOLE_EXACT_WORK, Val(true))
 end
 
 function _multi_incident_electric_field_wide(pat::PatternFeedExcitation, r::Vec3, k)

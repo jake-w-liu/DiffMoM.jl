@@ -38,7 +38,7 @@ implementation detail, so application code should use the constructors and
 | Port | `PortExcitation(edges, voltage, impedance)` | `-voltage * rwg.len[e]` on each listed edge, with the sign that aligns it with the first one |
 | Electric or magnetic dipole | `make_dipole(position, moment, orientation, type, frequency)` | Dipole electric field evaluated at quadrature points |
 | Current loop | `make_loop(center, normal, radius, current, frequency)` | Magnetic-dipole field with moment `current * pi * radius^2 * normal` |
-| Monopole | `make_monopole(position, axis, height, amplitude, frequency; include_image=true)` | Simpson-integrated wire field |
+| Monopole | `make_monopole(position, axis, height, amplitude, frequency; include_image=true)` | Exact field of a sinusoidal wire current |
 | Imported field | `make_imported_excitation(source_func; ...)` | User function evaluated at quadrature points |
 | Pattern feed | `make_pattern_feed(...)` | Interpolated complex spherical far-field coefficients |
 | Weighted sum | `make_multi_excitation(sources, weights)` | Weighted sum of child right-hand sides |
@@ -164,9 +164,12 @@ monopole = make_monopole(
 Einc = monopole_incident_field(observation_point, monopole)
 ```
 
-`monopole_incident_field` accepts `max_exact_work` to bound exceptional
-high-precision phase evaluation. Its exact default is rendered from the source
-in the [assembly docstrings](exported-assembly-1.md).
+The field is the closed form for a wire with the current
+$I(z)=I_0\sin(k(h-z))$, so it holds at every distance, also next to the wire.
+On the wire itself the function returns zero. Where the waves of a very short
+wire or next to the axis cancel, the function repeats the evaluation in higher
+precision. `max_exact_work` bounds this work. Its default is rendered from the
+source in the [assembly docstrings](exported-assembly-1.md).
 
 ### Imported fields
 
@@ -192,9 +195,9 @@ The surface-current mode is an equivalent-sheet RHS approximation, not a
 Green-function radiation solve. If the incident field is available from an
 external solver, import it as `kind=:electric_field`.
 
-`min_quad_order` must be from 1 through 7. Assembly selects the smallest
-supported rule in `(1, 3, 4, 7)` that is no lower than both the caller's
-`quad_order` and `min_quad_order`.
+`min_quad_order` must be from 1 through 112. Assembly selects the smallest
+supported rule in `(1, 3, 4, 7, 28, 112)` that is no lower than both the
+caller's `quad_order` and `min_quad_order`.
 
 ### Pattern feeds
 
@@ -209,6 +212,10 @@ F_\phi\hat{\boldsymbol\phi}\right).
 
 The theta grid must lie in `[0, pi]`. The phi grid must span less than one full
 period and must not repeat the endpoint. Both grids need at least two points.
+Outside the theta samples the pattern keeps its edge value, and it is
+interpolated across the open part of the phi circle. The constructor warns when
+the samples leave more than about one step open there. Add samples, or zeros
+where the source does not radiate.
 
 ```julia
 theta_deg = collect(0.0:2.0:180.0)
@@ -235,8 +242,9 @@ payload before allocation.
 
 The pattern-object overload accepts two objects with matching `.x`, `.y`, and
 `.U` fields. `make_analytic_dipole_pattern_feed` samples a `DipoleExcitation`
-onto a pattern grid. In either case, retain both complex polarizations; a power
-pattern does not contain enough phase or polarization information.
+onto a pattern grid, with the phase that belongs to the chosen `phase_center`.
+In either case, retain both complex polarizations; a power pattern does not
+contain enough phase or polarization information.
 
 The field is undefined at the phase center. `pattern_feed_field` returns the
 zero vector there, matching the behavior used during assembly.
@@ -273,8 +281,8 @@ v = assemble_excitation(
 )
 ```
 
-Supported quadrature orders are 1, 3, 4, and 7. Port and delta-gap models do not
-use surface quadrature. The function validates that `mesh` and `rwg` match and
+Supported quadrature orders are 1, 3, 4, 7, 28, and 112, the numbers of points
+per triangle. Port and delta-gap models do not use surface quadrature. The function validates that `mesh` and `rwg` match and
 that the returned vector is finite.
 
 For closed PEC surfaces, `formulation=:mfie` returns
