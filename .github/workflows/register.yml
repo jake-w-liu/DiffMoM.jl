@@ -1,0 +1,49 @@
+name: Register
+
+# Asks JuliaRegistrator to register the version in Project.toml in the General
+# registry. It runs by hand from the Actions tab, or on a push to main whose head
+# commit message contains "[register]". The release notes are the "notes" input or,
+# for a push, the commit message below the line "Release notes:".
+"on":
+  workflow_dispatch:
+    inputs:
+      notes:
+        description: Release notes (a breaking release must say that it is breaking)
+        required: true
+  push:
+    branches: [main]
+
+permissions:
+  contents: write
+
+jobs:
+  register:
+    name: Request registration
+    if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[register]')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Comment on the commit for JuliaRegistrator
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MESSAGE: ${{ github.event.head_commit.message }}
+          NOTES: ${{ inputs.notes }}
+        run: |
+          set -euo pipefail
+          version=$(sed -n 's/^version = "\([^"]*\)".*/\1/p' Project.toml | head -n 1)
+          test -n "$version" || { echo "::error::Project.toml has no version."; exit 1; }
+          registry=https://raw.githubusercontent.com/JuliaRegistries/General/master/D/DiffMoM/Versions.toml
+          curl -fsSL --retry 3 "$registry" -o versions.toml
+          if grep -qF "[\"$version\"]" versions.toml; then
+            echo "::error::DiffMoM $version is already registered."
+            exit 1
+          fi
+          if [ -z "$NOTES" ]; then
+            NOTES=$(printf '%s\n' "$MESSAGE" | tr -d '\r' | sed '1,/^Release notes:$/d' | sed '/^Co-Authored-By:/Id')
+          fi
+          if [ -z "$(printf '%s' "$NOTES" | tr -d '[:space:]')" ]; then
+            echo "::error::No release notes were given."
+            exit 1
+          fi
+          body=$(printf '@JuliaRegistrator register\n\nRelease notes:\n\n%s\n' "$NOTES")
+          gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/comments" -f body="$body" --jq .html_url
