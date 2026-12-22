@@ -73,6 +73,19 @@ end
 # 1/|k|. On larger ones the expansion is no longer dominated by its first terms.
 @inline _nearfield_second_order(k, size::Float64) = abs(k) * size < 1
 
+# In a strongly lossy medium the wave decays within a triangle. The kernel without its
+# static part is not smooth then, and farther away both parts are much larger than the
+# field. The closed forms cover the whole wave for such triangles.
+@inline _nearfield_whole_wave(k, size::Float64) = _decays_on_panel(k, size^2 / 2)
+
+# ∫ G dS', ∫ (r' - r'_*) G dS' and ∇_r ∫ G dS' over a triangle, with the projection r'_*
+# of the point `p` onto its plane.
+function _nearfield_wave_integrals(p::Vec3, V1::Vec3, V2::Vec3, V3::Vec3, k)
+    potential, moment, _ = _decaying_source_integrals(p, V1, V2, V3, k)
+    gradient = _wave_source_gradient(V1 - p, V2 - p, V3 - p, ComplexF64(k))
+    return potential / 4π, moment / 4π, gradient / 4π
+end
+
 @inline function _nearfield_quadrature_count(quad_order::Int)
     quad_order == 1 && return 1
     quad_order == 3 && return 3
@@ -1271,7 +1284,22 @@ function _compute_nearfield_matrix(mesh::TriMesh, rwg::RWGData,
             divt = div_samples[t]
 
             triangle = triangles[t]
-            if _in_static_zone(robs, triangle, sizes[t])
+            near = _in_static_zone(robs, triangle, sizes[t])
+            if near && _nearfield_whole_wave(k, sizes[t])
+                (; V1, V2, V3) = triangle
+                potential, moment, gradient =
+                    _nearfield_wave_integrals(robs, V1, V2, V3, k)
+                nhatT = triangle_normal(mesh, t)
+                r_star = robs - dot(robs - V1, nhatT) * nhatT
+                field, field_bounds = _nearfield_accumulate_vector_product(
+                    field, field_bounds, pref_vec,
+                    _eval_J_affine(J_verts, t, r_star, V1, V2, V3), potential)
+                field, field_bounds = _nearfield_accumulate_scalar_vector_product(
+                    field, field_bounds, pref_vec, divt, 0.5, moment)
+                field, field_bounds = _nearfield_accumulate_scalar_vector_product(
+                    field, field_bounds, pref_scl, divt, 1.0, gradient)
+                field_term_count += 3
+            elseif near
                 (; V1, V2, V3) = triangle
                 # ── Near-singular branch: singularity subtraction on BOTH the
                 #    vector (1/R) and scalar-gradient (1/R²) potential terms. ──
@@ -1621,7 +1649,21 @@ end
                     _nearfield_second_order(k, characteristic_length) ?
                     phase_rate^2 * inverse_four_pi / 2 : zero(complex_big)
 
-                if near_surface
+                if near_surface && _nearfield_whole_wave(k, characteristic_length)
+                    potential, moment, gradient =
+                        _nearfield_wave_integrals(observation, vertices..., k)
+                    normal = cross(second - first, third - first)
+                    projection = observation_big - normal *
+                        (dot(observation_big - first, normal) / dot(normal, normal))
+                    star_delta = is_plus ?
+                        projection - opposite : opposite - projection
+                    for component in 1:3
+                        total[component] += vector_prefactor *
+                            (current * basis_scale * star_delta[component] * potential +
+                             divergence * moment[component] / 2) +
+                            scalar_prefactor * divergence * gradient[component]
+                    end
+                elseif near_surface
                     static_integral, static_moment, _ =
                         _analytical_integral_1overR_unchecked(
                             observation_big, first, second, third, Val(true))
@@ -1855,7 +1897,9 @@ sign convention as the rest of the package:
 - This is a direct quadrature evaluator. On triangles within a few of their own
   sizes from the observation point, the static `1/R` and `∇(1/R)` parts of the
   kernel are integrated in closed form and only the smooth remainder uses the
-  quadrature rule, so the field stays accurate close to the surface.
+  quadrature rule, so the field stays accurate close to the surface. If the wave
+  decays within a triangle, as in a strongly lossy body, the closed forms cover
+  the whole wave there.
 - On-surface evaluation is not supported.
 """
 function compute_nearfield(mesh::TriMesh, rwg::RWGData,
@@ -2145,6 +2189,14 @@ function _compute_nearfield_h_matrix(mesh::TriMesh, rwg::RWGData,
             # the observation point.
             # The next kernel term is treated the same way.
             near = _in_static_zone(robs, triangle, sizes[t])
+            J_here = near ? (J_verts[1, t] + J_verts[2, t] + J_verts[3, t]) / 3 +
+                (div_samples[t] / 2) * (robs - triangle.center) : zero(CVec3)
+            if near && _nearfield_whole_wave(k, sizes[t])
+                _, _, gradient = _nearfield_wave_integrals(
+                    robs, triangle.V1, triangle.V2, triangle.V3, k)
+                field += cross(gradient, J_here)
+                continue
+            end
             second_order = near && _nearfield_second_order(k, sizes[t])
             for q in 1:Nq
                 separation = robs - quad_pts[t][q]
@@ -2159,8 +2211,6 @@ function _compute_nearfield_h_matrix(mesh::TriMesh, rwg::RWGData,
             end
             if near
                 (; V1, V2, V3) = triangle
-                J_here = (J_verts[1, t] + J_verts[2, t] + J_verts[3, t]) / 3 +
-                         (div_samples[t] / 2) * (robs - triangle.center)
                 gradient = grad_analytical_integral_1overR(robs, V1, V2, V3)
                 field += inv4pi * cross(gradient, J_here)
                 if second_order

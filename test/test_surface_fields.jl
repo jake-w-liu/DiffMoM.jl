@@ -46,7 +46,8 @@ function curl(field, r, h)
 end
 
 # Fields of a surface current by plain quadrature on triangles that are split
-# until each piece is smaller than a quarter of its distance from the point.
+# until each piece is smaller than a quarter of its distance from the point and
+# than 1/|k|.
 function reference_fields(mesh, rwg, current, r, k)
     E, H = zeros(ComplexF64, 3), zeros(ComplexF64, 3)
     nodes, weights = tri_quad_rule(7)
@@ -58,7 +59,7 @@ function reference_fields(mesh, rwg, current, r, k)
     function add(t, a, b, c)
         center = (a + b + c) / 3
         size = maximum(norm(v - center) for v in (a, b, c))
-        if size > 0.25 * (norm(r - center) - size)
+        if size > 0.25 * (norm(r - center) - size) || abs(k) * size > 1
             ab, bc, ca = (a + b) / 2, (b + c) / 2, (c + a) / 2
             add(t, a, ab, ca), add(t, ab, b, bc), add(t, ca, bc, c), add(t, ab, bc, ca)
             return
@@ -97,6 +98,29 @@ end
                 @test norm(compute_nearfield_h(mesh, rwg, current, r, k; quad_order=order) - H) < tolerance * norm(H)
             end
         end
+    end
+
+    # A wave that decays within a triangle, as in a strongly lossy body, needs the
+    # integral of the whole wave. Without it the errors were 30 to 100 %.
+    @testset "Near fields of a wave that decays within a triangle" begin
+        mesh = make_rect_plate(1.0, 1.0, 4, 4)
+        rwg = build_rwg(mesh)
+        current = [cis(1.7n) / n for n in 1:rwg.nedges]
+        size = sqrt(2 * triangle_area(mesh, 12))
+        for kh in (0.6 - 0.6im, 2.0 - 2.0im, 5.0 - 5.0im, 9.0 - 10.0im), height in (0.1, 0.7, 2.0, 3.5)
+            k = kh / size
+            r = triangle_center(mesh, 12) + size * Vec3(0.013, 0.007, height)
+            E, H = reference_fields(mesh, rwg, current, r, k)
+            # At the greatest height some triangles need the ordinary rule.
+            quad_order = height < 3 ? 3 : 7
+            @test norm(compute_nearfield(mesh, rwg, current, r, k; quad_order) - E) < 1e-3 * norm(E)
+            @test norm(compute_nearfield_h(mesh, rwg, current, r, k; quad_order) - H) < 1e-3 * norm(H)
+        end
+        # The repetition in extended precision uses the same integrals.
+        r = triangle_center(mesh, 12) + size * Vec3(0.013, 0.007, 0.4)
+        k = (5.0 - 5.0im) / size
+        @test DiffMoM._compute_total_field_point_exact(mesh, rwg, current, nothing, r,
+            zero(CVec3), k, ETA0, 3, 1) ≈ compute_nearfield(mesh, rwg, current, r, k) rtol=1e-12
     end
 
     @testset "Shortcuts for distant triangles change no digit" begin
