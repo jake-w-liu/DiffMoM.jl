@@ -264,8 +264,9 @@ model reproduces `Re epsr = epsr_ref` and `tand = tand_ref` exactly at
 | `passive` | `Bool` | `true` | Passed to the constructed model. |
 
 **Returns:** a `WidebandDebyePermittivity3D` instance. Throws if the fit
-requires `eps_inf <= 0` (pole span too narrow for the requested loss
-tangent).
+requires `eps_inf <= 0`. A loss over a wider band needs a larger drop of
+`Re epsr`, so the largest possible `tand_ref` is about 0.60, 0.34, and 0.23 for
+`half_decades` of 1, 2, and 3. Reduce `half_decades` for a higher loss tangent.
 
 ```julia
 fr4 = wideband_debye_3d(4.3, 0.02, 1.0e9)

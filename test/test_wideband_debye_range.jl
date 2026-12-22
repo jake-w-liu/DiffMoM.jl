@@ -21,3 +21,20 @@ using DiffMoM,Test
     wideband_debye_epsr_3d(1e9;eps_inf=1,delta=d,tau=t)
     @test (@allocated wideband_debye_epsr_3d(1e9;eps_inf=1,delta=d,tau=t)) <= 256
 end
+
+@testset "Largest loss tangent of the wideband Debye fit" begin
+    # Closed form for a continuum of poles in place of their sum: eps_inf
+    # vanishes at this loss tangent.
+    largest_loss(half_decades) =
+        (2atan(exp10(half_decades)) - pi / 2) / (half_decades * log(10))
+    for half_decades in 1:3
+        fit(loss) = wideband_debye_3d(4.3, loss, 1e9; half_decades=half_decades)
+        limit = largest_loss(half_decades)
+        @test real(fit(0.99limit).eps_inf) ≈ 0.01 * 4.3 rtol=0.05
+        @test_throws "reduce half_decades or tand_ref" fit(1.01limit)
+    end
+    # The advice of the message helps.
+    @test_throws "reduce half_decades or tand_ref" wideband_debye_3d(4.3, 0.3, 1e9)
+    @test material_epsr_3d(wideband_debye_3d(4.3, 0.3, 1e9; half_decades=2), 1e9) ≈
+          4.3 * (1 - 0.3im)
+end

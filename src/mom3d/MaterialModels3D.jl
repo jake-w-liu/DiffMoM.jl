@@ -459,8 +459,10 @@ loss tangent equals `tand_ref` at `freq_ref_hz` [Hz].  `npoles` Debye
 poles are placed with `omega_ref * tau_k` log-spaced over
 `[10^-half_decades, 10^half_decades]` (equal weights, matching the
 constant-log-density Djordjevic-Sarkar relaxation continuum).  Fails if
-`epsr_ref <= 0`, `tand_ref < 0`, or the fit yields `eps_inf <= 0`
-(span too narrow for the requested loss tangent).
+`epsr_ref <= 0`, `tand_ref < 0`, or the fit yields `eps_inf <= 0`.
+A loss over a wider band needs a larger drop of `Re epsr`, so the largest
+possible `tand_ref` is about 0.60, 0.34, and 0.23 for `half_decades` of 1, 2,
+and 3.
 """
 function wideband_debye_3d(epsr_ref, tand_ref, freq_ref_hz;
                            npoles::Integer=60, half_decades::Real=3.0,
@@ -486,7 +488,7 @@ function wideband_debye_3d(epsr_ref, tand_ref, freq_ref_hz;
     eps_inf = er - amp * s1
     eps_inf > 0 ||
         error("wideband Debye fit gives eps_inf = $eps_inf <= 0: " *
-              "increase half_decades or npoles, or reduce tand_ref")
+              "reduce half_decades or tand_ref")
     omegar = 2pi * fr
     return WidebandDebyePermittivity3D(
         ComplexF64(eps_inf), fill(amp, npoles), xk ./ omegar;

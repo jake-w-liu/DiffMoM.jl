@@ -178,7 +178,7 @@ A\,\sum_k \frac{\omega_{\rm ref}\tau_k}{1+\omega_{\rm ref}^2\tau_k^2} = \texttt{
 \varepsilon_\infty = \texttt{epsr\_ref} - A\sum_k \frac{1}{1+\omega_{\rm ref}^2\tau_k^2}.
 ```
 
-The pair is reproduced exactly at $f_{\rm ref}$. The fit throws when it would require $\varepsilon_\infty \le 0$ — that is the model saying the requested $\tan\delta$ cannot be causal over the chosen pole span; widen `half_decades` or check the data. The model evaluates through `material_epsr_3d` like any dispersive model and, once evaluated at each analysis frequency, feeds `PlanarLayer` or the volume solver unchanged.
+The pair is reproduced exactly at $f_{\rm ref}$. The fit throws when it would require $\varepsilon_\infty \le 0$ — that is the model saying the requested $\tan\delta$ cannot be causal over the chosen pole span. A constant loss over a wider band needs a larger drop of $\operatorname{Re}\varepsilon_r$, so the largest possible $\tan\delta$ is about 0.60, 0.34, and 0.23 for `half_decades` of 1, 2, and 3. Reduce `half_decades` or check the data. The model evaluates through `material_epsr_3d` like any dispersive model and, once evaluated at each analysis frequency, feeds `PlanarLayer` or the volume solver unchanged.
 
 ---
 
