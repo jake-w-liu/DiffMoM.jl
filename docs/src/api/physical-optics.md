@@ -74,7 +74,7 @@ wavevector. The spherical-grid arrays must have consistent nonempty shapes.
 **Physics:**
 
 For a plane wave `E_inc = E0 * pol * exp(-jk . r)`:
-1. **Illumination test:** Triangle `t` is illuminated if `k_hat . n_hat <= 0` (wave impinges on the outward-normal side). Turn the normals of an open sheet toward the source. A sheet lit from behind carries no current, and `solve_po` warns if no triangle is lit.
+1. **Illumination test:** Triangle `t` is illuminated if `k_hat . n_hat <= 0` (wave impinges on the outward-normal side). A triangle within `1e-6` rad of edge-on counts as exactly edge-on and is lit, so rounding cannot light one side of a box and leave the opposite side dark. Turn the normals of an open sheet toward the source. A sheet lit from behind carries no current, and `solve_po` warns if no triangle is lit.
 2. **PO currents:** On illuminated faces, `J_s = 2(n_hat x H_inc)` where `H_inc = (k_hat x E_inc) / eta0`.
 3. **Far-field integral:** `E_scat(r_hat) = (+jk E0 / 2pi) * sum_t [r_hat x (r_hat x V_t)] * I_t`, where `I_t` is the analytical phase integral over triangle `t` for the phase `exp(jk (r_hat - k_hat) . r')`. The positive prefactor follows the package-wide `exp(+j omega t)` convention.
 
@@ -145,9 +145,9 @@ for the magnetic and the electric field along the edge. On a lit face the PO
 values `2j/(κ(μ + cos φ'))` and `-2 sin φ'/(μ + cos φ')` are subtracted.
 
 !!! warning "Validity"
-    - As in `solve_po`, a triangle is lit when its normal faces the source.
-      Point the normals of a body outward and those of a sheet toward the
-      source.
+    - As in `solve_po`, a triangle is lit when its normal faces the source or
+      when it is edge-on. Point the normals of a body outward and those of a
+      sheet toward the source.
     - Convex edges and the open edges of a sheet are supported. A re-entrant
       edge raises an `ArgumentError`, because PO has no multiple reflections.
     - Raise `min_dihedral_deg` above the facet angle of a curved surface, so

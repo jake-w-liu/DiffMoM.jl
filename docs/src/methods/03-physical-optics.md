@@ -29,6 +29,10 @@ when
 \hat{\mathbf k}\cdot\hat{\mathbf n}_t\leq0.
 ```
 
+A triangle within $10^{-6}$ rad of edge-on counts as exactly edge-on, so it is
+illuminated. The rounding of the vertices and of the wave direction then cannot
+light one side of a box and leave the opposite side dark.
+
 The implemented current is
 
 ```math

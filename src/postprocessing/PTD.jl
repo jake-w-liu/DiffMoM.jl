@@ -631,9 +631,9 @@ the local angle minus the PO current, on both faces. Edges flatter than
 `min_dihedral_deg` are ignored. Raise it above the facet angle of a curved
 surface, so that only its true edges count.
 
-As in `solve_po`, a triangle is lit when its normal faces the source. Point the
-normals of a body outward and those of a sheet toward the source. An edge
-between two dark triangles adds nothing.
+As in `solve_po`, a triangle is lit when its normal faces the source or when it
+is edge-on. Point the normals of a body outward and those of a sheet toward the
+source. An edge between two dark triangles adds nothing.
 
 Limits: PO has no multiple reflections, so re-entrant edges raise an
 `ArgumentError`. Edges are treated one by one, without repeated diffraction and
