@@ -238,7 +238,7 @@ where `A11`/`A22` are the (row-weighted) EFIE `T` blocks for the electric/magnet
 | `eta0` | `Real` | `376.730313668` | Free-space impedance (Ohm). |
 | `mesh_precheck` | `Bool` | `true` | Assert closed-surface mesh quality before assembly. |
 | `area_tol_rel` | `Float64` | `1e-12` | Relative degenerate-triangle tolerance. |
-| `max_work_bytes` | `Integer` | `Sys.free_memory()` | Raw-payload ceiling for the six regional blocks plus the four-block returned matrix, checked before assembly. |
+| `max_work_bytes` | `Integer` | `Sys.free_memory()` | Raw-payload ceiling for the returned `2N x 2N` matrix and one regional `N x N` matrix at a time (`5 N^2` complex numbers), checked before assembly. |
 | `max_cache_bytes` | `Integer` | `Sys.free_memory()` | Estimated per-cache peak ceiling for regional EFIE and magnetic-field quadrature caches. |
 | `max_adjacency_pairs` | `Integer` | `20_000_000` | Maximum edge-derived EFIE triangle-pair records. |
 | `max_near_pairs` | `Integer` | `20_000_000` | Maximum vertex-derived magnetic-field triangle-pair records. |
@@ -403,7 +403,7 @@ The two currents and the two halves of the system differ by the wave impedance. 
 | `memory` | `Int` | `100` | GMRES restart memory; used only for `solver=:gmres`. |
 | `verbose` | `Bool` | `false` | If `true`, print GMRES progress; used only for `solver=:gmres`. |
 | `check_gmres_convergence` | `Bool` | `true` | Reject Krylov failure, non-finite currents, or an excessive unpreconditioned true residual instead of returning partial surface currents. |
-| `max_work_bytes` | `Integer` | `Sys.free_memory()` | Dense work-payload ceiling for `solver=:direct`; ignored by `:gmres`. |
+| `max_work_bytes` | `Integer` | `Sys.free_memory()` | Raw-payload ceiling for the matrix and its LU factors with `solver=:direct` (`8 N^2` complex numbers); ignored by `:gmres`. |
 | `max_gram_storage_bytes` | `Integer` | `Sys.free_memory()` | Compact Müller Gram triplet-payload ceiling for `solver=:gmres`; PMCHWT does not construct it. |
 | `max_cache_bytes` | `Integer` | `Sys.free_memory()` | Estimated per-transient-cache ceiling for `:direct`; aggregate shared-cache and work-vector ceiling for `:gmres`. |
 | `max_adjacency_pairs` | `Integer` | `20_000_000` | Maximum edge-derived EFIE triangle-pair records. |

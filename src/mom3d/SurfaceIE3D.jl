@@ -987,7 +987,7 @@ function _surface_sie_blocks_3d(mesh::TriMesh, rwg::RWGData, k0::Real,
                                     _DEFAULT_MAX_SURFACE_NEAR_PAIRS_3D)
     _validated_surface_sie_formulation_3d(formulation)
     work_limit = _validated_surface_sie_dense_work_3d(
-        rwg.nedges, 10, max_work_bytes,
+        rwg.nedges, 5, max_work_bytes,
         "dense dielectric SIE assembly")
     _assert_closed_surface_sie_3d(mesh, rwg;
                                   mesh_precheck=mesh_precheck,
@@ -996,63 +996,36 @@ function _surface_sie_blocks_3d(mesh::TriMesh, rwg::RWGData, k0::Real,
     exterior = dielectric_medium_3d(k0, epsr_ext, mur_ext; eta0=eta0)
     interior = dielectric_medium_3d(k0, epsr_in, mur_in; eta0=eta0)
 
-    Ze_ext = assemble_Z_efie(mesh, rwg, exterior.k;
-                             quad_order=quad_order,
-                             eta0=exterior.eta,
-                             mesh_precheck=false,
-                             max_output_bytes=work_limit,
-                             max_cache_bytes=max_cache_bytes,
-                             max_adjacency_pairs=max_adjacency_pairs)
-    Ze_int = assemble_Z_efie(mesh, rwg, interior.k;
-                             quad_order=quad_order,
-                             eta0=interior.eta,
-                             mesh_precheck=false,
-                             max_output_bytes=work_limit,
-                             max_cache_bytes=max_cache_bytes,
-                             max_adjacency_pairs=max_adjacency_pairs)
-    Zh_ext = assemble_Z_efie(mesh, rwg, exterior.k;
-                             quad_order=quad_order,
-                             eta0=1 / exterior.eta,
-                             mesh_precheck=false,
-                             max_output_bytes=work_limit,
-                             max_cache_bytes=max_cache_bytes,
-                             max_adjacency_pairs=max_adjacency_pairs)
-    Zh_int = assemble_Z_efie(mesh, rwg, interior.k;
-                             quad_order=quad_order,
-                             eta0=1 / interior.eta,
-                             mesh_precheck=false,
-                             max_output_bytes=work_limit,
-                             max_cache_bytes=max_cache_bytes,
-                             max_adjacency_pairs=max_adjacency_pairs)
-    K_ext = assemble_magnetic_field_operator_3d(
-        mesh, rwg, exterior.k;
-        quad_order=quad_order,
-        singular_quad_order=singular_quad_order,
-        mesh_precheck=false,
-        max_output_bytes=work_limit,
-        max_cache_bytes=max_cache_bytes,
-        max_near_pairs=max_near_pairs,
-    )
-    K_int = assemble_magnetic_field_operator_3d(
-        mesh, rwg, interior.k;
-        quad_order=quad_order,
-        singular_quad_order=singular_quad_order,
-        mesh_precheck=false,
-        max_output_bytes=work_limit,
-        max_cache_bytes=max_cache_bytes,
-        max_near_pairs=max_near_pairs,
-    )
+    # The T and K matrices of both regions first take the four blocks of the result,
+    # so that only one more N-by-N matrix exists at a time.
+    N = rwg.nedges
+    A = Matrix{ComplexF64}(undef, 2N, 2N)
+    J, M = 1:N, (N + 1):(2N)
+    for (medium, T_block, K_block) in ((exterior, (J, J), (J, M)),
+                                       (interior, (M, M), (M, J)))
+        A[T_block...] = assemble_Z_efie(
+            mesh, rwg, medium.k;
+            quad_order=quad_order,
+            eta0=medium.eta,
+            mesh_precheck=false,
+            max_output_bytes=work_limit,
+            max_cache_bytes=max_cache_bytes,
+            max_adjacency_pairs=max_adjacency_pairs)
+        A[K_block...] = assemble_magnetic_field_operator_3d(
+            mesh, rwg, medium.k;
+            quad_order=quad_order,
+            singular_quad_order=singular_quad_order,
+            mesh_precheck=false,
+            max_output_bytes=work_limit,
+            max_cache_bytes=max_cache_bytes,
+            max_near_pairs=max_near_pairs)
+    end
 
     # Row weights (PMCHWT => all 1; Muller => mu/eps weights). The SAME weights
     # multiply the diagonal T blocks and the off-diagonal K blocks of each region.
     c_ze_ext, c_ze_int, c_zh_ext, c_zh_int =
         _surface_sie_coefficients_3d(formulation, exterior, interior)
 
-    # Fill the returned block matrix in place. Together with the six regional
-    # operators above this keeps the dense resident payload to ten N-by-N
-    # matrices; scalar combinations do not create additional dense temporaries.
-    N = rwg.nedges
-    A = Matrix{ComplexF64}(undef, 2N, 2N)
     coefficients = (c_ze_ext, c_ze_int, c_zh_ext, c_zh_int)
     gram_coefficients = _surface_sie_gram_coefficients_3d(coefficients)
     Gram = if any(!iszero, gram_coefficients)
@@ -1064,8 +1037,8 @@ function _surface_sie_blocks_3d(mesh::TriMesh, rwg::RWGData, k0::Real,
     else
         nothing
     end
-    _surface_sie_fill_dense_blocks!(A, Ze_ext, Ze_int, Zh_ext, Zh_int,
-        K_ext, K_int, coefficients, Gram, gram_coefficients)
+    _surface_sie_combine_dense_blocks!(
+        A, exterior.eta, interior.eta, coefficients, Gram, gram_coefficients)
     all(isfinite, A) ||
         throw(OverflowError(
             "dielectric SIE matrix contains entries outside the " *
@@ -1073,16 +1046,17 @@ function _surface_sie_blocks_3d(mesh::TriMesh, rwg::RWGData, k0::Real,
     return A, exterior, interior
 end
 
-function _surface_sie_fill_dense_blocks!(
-        A::Matrix{ComplexF64}, Ze_ext::Matrix{ComplexF64},
-        Ze_int::Matrix{ComplexF64}, Zh_ext::Matrix{ComplexF64},
-        Zh_int::Matrix{ComplexF64}, K_ext::Matrix{ComplexF64},
-        K_int::Matrix{ComplexF64}, coefficients::NTuple{4,ComplexF64},
+# On input the diagonal blocks of `A` hold the electric T matrices of the exterior
+# and the interior, and the blocks above and below them the K matrices. The T matrix
+# of the magnetic rows is the electric one divided by eta^2.
+function _surface_sie_combine_dense_blocks!(
+        A::Matrix{ComplexF64}, eta_ext::ComplexF64, eta_int::ComplexF64,
+        coefficients::NTuple{4,ComplexF64},
         gram::Union{Nothing,LocalMassMatrix{ComplexF64}},
         gram_coefficients::NTuple{2,ComplexF64})
     c_ze_ext, c_ze_int, c_zh_ext, c_zh_int = coefficients
     c_g_e, c_g_h = gram_coefficients
-    N = size(Ze_ext, 1)
+    N = div(size(A, 1), 2)
     position = 1
     entries = gram === nothing ? 0 : length(gram.vals)
     # Stream the local Gram entries in column order. Regional and identity
@@ -1097,27 +1071,24 @@ function _surface_sie_fill_dense_blocks!(
                 position += 1
             end
         end
+        Ze_ext, Ze_int = A[row, column], A[N + row, N + column]
+        K_ext, K_int = A[row, N + column], A[N + row, column]
         A[row, column] = _surface_sie_pair_sum_3d((
-            (c_ze_ext, Ze_ext[row, column]),
-            (c_ze_int, Ze_int[row, column])), row, column)
+            (c_ze_ext, Ze_ext), (c_ze_int, Ze_int)), row, column)
         A[N + row, N + column] = _surface_sie_pair_sum_3d((
-            (c_zh_ext, Zh_ext[row, column]),
-            (c_zh_int, Zh_int[row, column])), N + row, N + column)
+            (c_zh_ext, (Ze_ext / eta_ext) / eta_ext),
+            (c_zh_int, (Ze_int / eta_int) / eta_int)), N + row, N + column)
         if gram === nothing
             A[row, N + column] = _surface_sie_pair_sum_3d((
-                (-c_ze_ext, K_ext[row, column]),
-                (-c_ze_int, K_int[row, column])), row, N + column)
+                (-c_ze_ext, K_ext), (-c_ze_int, K_int)), row, N + column)
             A[N + row, column] = _surface_sie_pair_sum_3d((
-                (c_zh_ext, K_ext[row, column]),
-                (c_zh_int, K_int[row, column])), N + row, column)
+                (c_zh_ext, K_ext), (c_zh_int, K_int)), N + row, column)
         else
             A[row, N + column] = _surface_sie_pair_sum_3d((
-                (-c_ze_ext, K_ext[row, column]),
-                (-c_ze_int, K_int[row, column]),
+                (-c_ze_ext, K_ext), (-c_ze_int, K_int),
                 (c_g_e, gram_value)), row, N + column)
             A[N + row, column] = _surface_sie_pair_sum_3d((
-                (c_zh_ext, K_ext[row, column]),
-                (c_zh_int, K_int[row, column]),
+                (c_zh_ext, K_ext), (c_zh_int, K_int),
                 (c_g_h, gram_value)), N + row, column)
         end
     end
@@ -1777,7 +1748,7 @@ function solve_dielectric_sie_3d(mesh::TriMesh, rwg::RWGData, k0::Real,
     _validated_surface_sie_formulation_3d(formulation)
     if solver == :direct
         _validated_surface_sie_dense_work_3d(
-            rwg.nedges, 10, max_work_bytes,
+            rwg.nedges, 8, max_work_bytes,
             "direct dielectric SIE solve")
     end
     rhsv = _copy_finite_complex_vector_3d(
@@ -1875,7 +1846,7 @@ function solve_dielectric_sie_3d(mesh::TriMesh, rwg::RWGData, k0::Real,
     _validated_surface_sie_formulation_3d(formulation)
     if solver == :direct
         _validated_surface_sie_dense_work_3d(
-            rwg.nedges, 10, max_work_bytes,
+            rwg.nedges, 8, max_work_bytes,
             "direct dielectric SIE solve")
     end
     exterior = dielectric_medium_3d(k0, epsr_ext, mur_ext; eta0=eta0)

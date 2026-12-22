@@ -492,7 +492,8 @@ end
                               mur_in=mu_in,
                               quad_order=1,
                               singular_quad_order=3)
-    dense_sie_work_bytes = 10 * dense_block_bytes
+    # The result and one regional matrix at a time.
+    dense_sie_work_bytes = 5 * dense_block_bytes
     @test_throws ArgumentError assemble_pmchwt_3d(
         mesh, rwg, k0, eps_in;
         mur_in=mu_in,
@@ -801,7 +802,8 @@ end
         formulation=:pmchwt,
         quad_order=1,
         singular_quad_order=3,
-        max_work_bytes=dense_sie_work_bytes - 1)
+        # The matrix and its LU factors.
+        max_work_bytes=8 * dense_block_bytes - 1)
     rhs_nonfinite = copy(rhs0)
     rhs_nonfinite[1] = ComplexF64(NaN, 0.0)
     @test_throws ArgumentError solve_dielectric_sie_3d(
