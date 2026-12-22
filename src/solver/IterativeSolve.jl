@@ -72,9 +72,10 @@ function _check_complex_rhs_range(converted, rhs)
     return converted
 end
 
+# Last residual of GMRES relative to the first, which is that of the solution zero
 @inline function _gmres_final_residual(stats)
     return hasproperty(stats, :residuals) && !isempty(stats.residuals) ?
-           stats.residuals[end] : NaN
+           stats.residuals[end] / stats.residuals[begin] : NaN
 end
 
 function _assert_gmres_converged(stats, label::AbstractString; tol::Float64, maxiter::Int)
@@ -88,7 +89,7 @@ function _assert_gmres_converged(stats, label::AbstractString; tol::Float64, max
     throw(GMRESConvergenceError(
         "$label GMRES did not converge consistently: niter=$niter, " *
         "status=$status, solved=$solved, inconsistent=$inconsistent, " *
-        "final_residual=$resid, tol=$tol, maxiter=$maxiter"))
+        "relative_residual=$resid, tol=$tol, maxiter=$maxiter"))
 end
 
 @inline function _validate_gmres_options(tol::Float64, maxiter::Int,
@@ -1446,7 +1447,8 @@ If `preconditioner` is an `AbstractPreconditionerData`, it is applied via:
 GMRES is restarted after `memory` inner iterations, so the preflighted Krylov
 basis size remains an actual workspace bound rather than an allocation hint.
 
-Returns `(x, stats)` where `stats` is the Krylov.jl convergence info.
+Returns `(x, stats)` where `stats` is the Krylov.jl convergence info. Divide
+`stats.residuals` by its first element for the relative residual of each iteration.
 By default, an unconverged, non-finite, or excessive true-residual result throws.
 Set both checks to `false` only when intentionally inspecting a partial iterate
 and its `stats`.
@@ -1492,7 +1494,7 @@ function solve_gmres(Z::AbstractMatrix{<:Number}, rhs::AbstractVector{<:Number};
                                  memory=memory,
                                  restart=true,
                                  rtol=tol, atol=0.0,
-                                 itmax=maxiter,
+                                 itmax=maxiter, history=true,
                                  verbose=(verbose ? 1 : 0))
         solution_shift += _gmres_operator_shift(operator)
     elseif precond_side == :right
@@ -1502,7 +1504,7 @@ function solve_gmres(Z::AbstractMatrix{<:Number}, rhs::AbstractVector{<:Number};
                                  memory=memory,
                                  restart=true,
                                  rtol=tol, atol=0.0,
-                                 itmax=maxiter,
+                                 itmax=maxiter, history=true,
                                  verbose=(verbose ? 1 : 0))
     elseif precond_side == :left
         M = _gmres_inverse(NearFieldOperator(preconditioner), operator_exponent)
@@ -1511,7 +1513,7 @@ function solve_gmres(Z::AbstractMatrix{<:Number}, rhs::AbstractVector{<:Number};
                                  memory=memory,
                                  restart=true,
                                  rtol=tol, atol=0.0,
-                                 itmax=maxiter,
+                                 itmax=maxiter, history=true,
                                  verbose=(verbose ? 1 : 0))
     end
     _gmres_recover_solution!(x, solution_shift, "forward GMRES")
@@ -1592,7 +1594,7 @@ function solve_gmres_adjoint(Z::AbstractMatrix{<:Number}, rhs::AbstractVector{<:
                                  memory=memory,
                                  restart=true,
                                  rtol=tol, atol=0.0,
-                                 itmax=maxiter,
+                                 itmax=maxiter, history=true,
                                  verbose=(verbose ? 1 : 0))
         solution_shift += _gmres_operator_shift(operator)
     elseif precond_side == :right
@@ -1602,7 +1604,7 @@ function solve_gmres_adjoint(Z::AbstractMatrix{<:Number}, rhs::AbstractVector{<:
                                  memory=memory,
                                  restart=true,
                                  rtol=tol, atol=0.0,
-                                 itmax=maxiter,
+                                 itmax=maxiter, history=true,
                                  verbose=(verbose ? 1 : 0))
     elseif precond_side == :left
         M_adj = _gmres_inverse(NearFieldAdjointOperator(preconditioner), operator_exponent)
@@ -1611,7 +1613,7 @@ function solve_gmres_adjoint(Z::AbstractMatrix{<:Number}, rhs::AbstractVector{<:
                                  memory=memory,
                                  restart=true,
                                  rtol=tol, atol=0.0,
-                                 itmax=maxiter,
+                                 itmax=maxiter, history=true,
                                  verbose=(verbose ? 1 : 0))
     end
     _gmres_recover_solution!(x, solution_shift, "adjoint GMRES")

@@ -500,9 +500,9 @@ Solve `Z * x = rhs` using GMRES from Krylov.jl, with optional near-field precond
 | `true_residual_factor` | `Float64` | `100.0` | Maximum allowed true residual as a multiple of `tol` when `check_true_residual=true`. |
 | `max_true_residual_exact_terms` | `Integer` | `2_000_000` | Work limit of one residual check: the number of matrix terms it may evaluate in extended precision. A higher limit does not relax the check. |
 
-**Returns:** Tuple `(x, stats)` where `x` is the verified solution and `stats` is the Krylov.jl convergence info. Access iteration count with `stats.niter`.
+**Returns:** Tuple `(x, stats)` where `x` is the verified solution and `stats` is the Krylov.jl convergence info. `stats.niter` is the number of iterations, and `stats.residuals ./ stats.residuals[1]` is the convergence history. These relative residuals belong to the preconditioned system if the preconditioner is on the left side.
 
-**Errors:** Both checks throw a `GMRESConvergenceError`. The optimizers catch it for a trial step and continue with a shorter step.
+**Errors:** Both checks throw a `GMRESConvergenceError`. The message of an unconverged solve contains the last relative residual. The optimizers catch it for a trial step and continue with a shorter step.
 
 Stored dense and sparse systems with extreme global scale are normalized by
 exact powers of two before iteration. This prevents absolute Krylov breakdown

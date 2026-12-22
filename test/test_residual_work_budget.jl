@@ -141,3 +141,26 @@ end
         check_true_residual=false, check_resolution=false, verbose=false)
     @test unchecked.gmres_residual < 1e-10
 end
+
+@testset "GMRES reports its residuals" begin
+    A = Matrix(Diagonal(range(1.0, 5.0, 40) .+ 0.5im))
+    b = ComplexF64.(1:40)
+    # GMRES minimizes the residual over the Krylov space.
+    residual(M, steps) = begin
+        products = reduce(hcat, [M^p * b for p in 1:steps])
+        norm(b - products * (products \ b)) / norm(b)
+    end
+    for (solve, M) in ((solve_gmres, A), (solve_gmres_adjoint, A'))
+        failure = try
+            solve(A, b; tol=1e-10, maxiter=4)
+        catch err
+            err
+        end
+        @test failure isa GMRESConvergenceError
+        reported = match(r"relative_residual=([^,]+),", failure.message)
+        @test parse(Float64, reported[1]) ≈ residual(M, 4) rtol=1e-8
+        _, stats = solve(A, b; tol=1e-10)
+        @test stats.residuals[1:5] / stats.residuals[1] ≈
+              [1; [residual(M, steps) for steps in 1:4]] rtol=1e-8
+    end
+end
