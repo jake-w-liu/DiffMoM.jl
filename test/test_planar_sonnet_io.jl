@@ -1260,10 +1260,15 @@ NUM 2""")
         @test gcal.y≈transpose(gcal.y)
 
         # A coupled group whose members carry opposite rails of one
-        # external label folds the member-space junction into label
-        # space by rail sign: the pair removes J11+J22−2J12 at label 1
-        # rather than dropping all but the last member through a
-        # duplicate-index block assignment.
+        # external label is the network of separately numbered members,
+        # each without its own junction, joined afterwards: opposite
+        # currents, and the port voltage between terminals `p` and `n`.
+        function pair(y,p,n,other)
+            A=[1 -1;sum(y[[p,n],[p,n]];dims=1)]
+            V=zeros(ComplexF64,3,2);V[other,2]=1
+            V[[p,n],:]=A\ComplexF64[1 0;0 -y[p,other]-y[n,other]]
+            return (y*V)[[p,other],:]
+        end
         diff=replace(coupled,"""POLY 10 1
 3
 2 50"""=>"""POLY 10 1
@@ -1278,19 +1283,18 @@ NUM 2""")
         @test dstd.standard.kind===:marginal
         dcal=solve(read_sonnet_project(path),1e9)
         draw=solve(read_sonnet_project(path),1e9;raw=true)
-        ddy=dcal.y-draw.y
-        # J11+J22−2J12 ≈ 2·9uS with the small mutual term subtracting.
-        @test imag(ddy[1,1])<-1e-5
+        @test draw.y≈pair(graw.y,1,2,3) rtol=1e-10
+        @test dcal.y≈pair(gcal.y,1,2,3) rtol=1e-10
         # Column 2 is the wall STD port's label — launch de-embedded by `-d`.
-        @test !iszero(ddy[2,2])
+        @test !iszero((dcal.y-draw.y)[2,2])
         @test diff_model.labels==[1,3]
 
         # Two members sharing one pad leave no contact cell outside
         # every launch's neighborhood — adjacent contacts measure
         # column-lateral coupling, not junction capacitance — so the
-        # standard degenerates to the feed-column form and the sign
-        # fold still applies to its member-space block. The second
-        # member launches off the pad's east edge: its AUTO resolves to
+        # standard degenerates to the feed-column form, whose junctions
+        # come off at the single members, too. The second member
+        # launches off the pad's east edge: its AUTO resolves to
         # the top cover like the first member's — the north and south
         # edges resolve below and a mixed-reference group rejects
         # natively.
@@ -1319,9 +1323,10 @@ NUM 2""")
         @test spstd.indices==[1,1]
         @test spstd.signs==[1,-1]
         @test spstd.standard.kind===:column
-        sp_d=imag((solve(read_sonnet_project(path),1e9;raw=true).y-
-            solve(read_sonnet_project(path),1e9).y)[1,1])
-        @test sp_d>1e-5
+        sp=solve(read_sonnet_project(path),1e9)
+        @test imag((solve(read_sonnet_project(path),1e9;raw=true).y-sp.y)[1,1])>1e-5
+        write(path,replace(samepad,"\n-1 50"=>"\n3 50"))
+        @test sp.y≈pair(solve(read_sonnet_project(path),1e9).y,1,3,2) rtol=1e-10
 
         # Lite rejects a named group whose members resolve to different
         # covers ("mixed ground references"): the level-1 member's AUTO

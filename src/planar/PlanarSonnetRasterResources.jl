@@ -158,10 +158,11 @@ function _sonnet_raster_response_workspace(model)
     nc=BigInt(size(model.floating_common,2))
     # Balanced/common-mode elimination, optional launch de-embedding and
     # power-wave conversion retain their output and factorization workspace.
-    # Wall ports that share a number are de-embedded before they are joined.
-    joined=isempty(_sonnet_joined_wall_ports(model)) ? 0 : 8nr^2
+    # Wall ports that share a number and the members of calibration groups are
+    # de-embedded before the terminals are joined.
+    single=isempty(_sonnet_joined_wall_ports(model)) && isempty(model.cup_standards) ? 0 : 8nr^2
     return _checked_array_payload_bytes(ComplexF64,
-        24np^2+8nr*np+8nc^2+8nc*np+8(nr+np+nc)+joined)
+        24np^2+8nr*np+8nc^2+8nc*np+8(nr+np+nc)+single)
 end
 
 # The raw result remains part of SonnetPlanarResult while launch standards

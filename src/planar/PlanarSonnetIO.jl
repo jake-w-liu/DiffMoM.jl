@@ -792,8 +792,7 @@ function _sonnet_cup_column_standard(st,gr,sheets,terminals,paths,surface_zs;
         pad
     end
     remap=Dict(lv=>i for (i,lv) in enumerate(lvls))
-    std_terms=[PlanarPort(remap[t.level],t.wall,t.cells,t.z0;
-        edge=t.edge,polarity=t.polarity) for t in terminals]
+    std_terms=[PlanarPort(remap[t.level],t.wall,t.cells,t.z0;edge=t.edge) for t in terminals]
     basis=build_planar_basis(gr,std_sheets,PlanarPort[];vias=ViaLevel[],bricks=bricks)
     planar_basis_count(basis)>0 || throw(ArgumentError("native CUP standard has no basis functions"))
     bare=PlanarProblem(st,gr,std_sheets,PlanarPort[],ViaLevel[],basis,VolLevel[],bricks)
@@ -904,7 +903,7 @@ end
 
 # Retained workspace for one group's standard problems, its contraction
 # and the additional solve workspace the de-embed consumes per call.
-function _sonnet_cup_standard_payload(std,labels)
+function _sonnet_cup_standard_payload(std,ports)
     probs=std.kind===:marginal ? std.problems : (std.problem,)
     first_prob=first(probs);nr=length(first_prob.ports);k=size(std.contraction,2)
     solves=_checked_payload_sum("native CUP standard problems",
@@ -916,10 +915,10 @@ function _sonnet_cup_standard_payload(std,labels)
             _checked_array_payload_bytes(ComplexF64,16,length(prob.ports),
                 length(prob.ports)+1)) for prob in probs]...)
     return _checked_payload_sum("native CUP standard retention",solves,
-        _checked_array_payload_bytes(Float64,nr,k),
+        _checked_array_payload_bytes(Float64,nr+ports,k),
         _checked_array_payload_bytes(ComplexF64,first_prob.grid.nx,first_prob.grid.ny,
             length(std.sheet_zs)),
-        _checked_array_payload_bytes(ComplexF64,8,labels,labels+1))
+        _checked_array_payload_bytes(ComplexF64,8,k+ports,k+1))
 end
 
 function _sonnet_math_real(value,quantity)
@@ -3333,6 +3332,7 @@ function sonnet_planar_problem(p::SonnetProject;freq::Real=1e9,grid=nothing,
                     "native CUP terminal label is missing from the solved network"))
                 push!(cup_standards,(;indices,
                     signs=[cup_terminals[k].terminal.polarity for k in members],
+                    ports=returns.contraction[:,np.+members],
                     standard=_sonnet_cup_standard(st,gr,sheets,group_members,
                         [cup_paths[k] for k in members],surface_zs;
                         max_bytes=limit-geometry_workspace-port_workspace,
@@ -3344,7 +3344,7 @@ function sonnet_planar_problem(p::SonnetProject;freq::Real=1e9,grid=nothing,
             scalar_files=_sonnet_scalar_files(variables),cup_standards,feed_drp)
         payload=_checked_payload_sum("native retained raster model",
             _sonnet_raster_retained_payload(model,source),scalar_workspace,
-            [_sonnet_cup_standard_payload(std.standard,length(labels))
+            [_sonnet_cup_standard_payload(std.standard,length(ports))
                 for std in cup_standards]...)
         _enforce_payload_limit(payload,limit,"native retained raster model","max_bytes")
         return merge(model,(;payload))
@@ -3710,10 +3710,6 @@ function solve_sonnet_project(p::SonnetProject,freq::Real;
     feeds=feed_active ? _sonnet_wall_feed_chains(model,freq;
         deembed=deembed_requested,remaining...) : (;labels=nothing,ports=nothing)
     port_y=feeds.ports===nothing ? result.y : deembed_ports(result.y,feeds.ports)
-    terminal=_sonnet_balanced_y(port_y,model)
-    y=terminal.y;voltage_transfer=terminal.voltage_transfer
-    feeds.ports===nothing || (voltage_transfer=[c[1,1] for c in feeds.ports].*voltage_transfer .+
-        [c[1,2] for c in feeds.ports].*(port_y*voltage_transfer))
     if !raw && !isempty(model.cup_standards)
         # Co-calibrated groups remove their launch-junction admittance.
         # A marginal standard's junction column m is the contracted
@@ -3740,16 +3736,19 @@ function solve_sonnet_project(p::SonnetProject,freq::Real;
                     surface_zs=s.sheet_zs,via_sigma=s.via_sigma,remaining...)
                 block=transpose(s.contraction)*std_result.y*s.contraction
             end
-            # Fold the member-space junction block into label space with
-            # the members' rail signs: rail b carries voltage s_b·V and
-            # rail a's signed current contributes s_a·I_a, so
-            # J_label = s'·J·s — a differential pair removes
-            # J_++ + J_-- - 2·J_+- rather than the plain block sum.
-            for (a,ia) in enumerate(std.indices),(b,ib) in enumerate(std.indices)
-                y[ia,ib]-=std.signs[a]*std.signs[b]*block[a,b]
-            end
+            # The junctions belong to the members, so they come off before
+            # members of one number are joined: only a part of the voltage of
+            # a ± pair lies across each of its two junctions. The ports along
+            # a return share its voltage, those of a negative rail count it
+            # with the opposite sign.
+            weights=std.ports./sum(abs2,std.ports;dims=1).*transpose(std.signs)
+            port_y=port_y-weights*block*transpose(weights)
         end
     end
+    terminal=_sonnet_balanced_y(port_y,model)
+    y=terminal.y;voltage_transfer=terminal.voltage_transfer
+    feeds.ports===nothing || (voltage_transfer=[c[1,1] for c in feeds.ports].*voltage_transfer .+
+        [c[1,2] for c in feeds.ports].*(port_y*voltage_transfer))
     if calibration!==nothing
         y=deembed_ports(y,calibration)
         A,B,_,_=_calibration_chain_blocks(calibration,length(model.labels))
