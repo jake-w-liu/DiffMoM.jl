@@ -13,8 +13,8 @@ at_frequency = planar_network_response(data, 1.5e9; z0=[50., 75.])
 planar_write_touchstone("response.s2p", data; z0=[50., 75.])
 ```
 
-`samples` must be calculated with the declared references at each sample
-frequency. The constructor evaluates providers once per sample, after its
+`samples` is a vector with one S matrix per frequency, calculated with the
+declared references at this frequency. The constructor evaluates providers once per sample, after its
 numeric payload preflight. Interpolation first converts adjacent matrices
 to a common basis; it is not an electromagnetic analysis or an accuracy
 certificate.

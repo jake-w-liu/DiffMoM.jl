@@ -238,8 +238,8 @@ hashes and acceptance gates.
 
 ```julia
 artwork = read_gerber("top_copper.gbr"; layer="top")
-stack = PlanarStackup([PlanarLayer(3.5, 1.0, 0.5e-3)],
-    TERM_GND, TERM_GND, grid.a, grid.b)
+stack = PlanarStackup([PlanarLayer(3.5, 1.0, 0.5e-3), PlanarLayer(1.0, 1.0, 3e-3)],
+    TERM_GND, TERM_GND, grid.a, grid.b)   # substrate, then air below the cover
 technology = Dict("top" => (; kind=:sheet, interface=1))
 ports = [PlanarPort(1, :west, 40:60, 50.0),
          PlanarPort(1, :east, 40:60, 50.0)]
@@ -248,7 +248,9 @@ result = solve_planar(problem, 1e9; method=:ufft)
 ```
 
 Ports must cover actual connected conductor cells on the selected grid.
-Sheet mappings use explicit bottom-to-top interface indices; via mappings
+Sheet mappings use explicit bottom-to-top interface indices, with 0 for the
+bottom cover and the number of layers for the top cover. Metal on a grounded
+cover is shorted, and the solver fails. Via mappings
 use `(; kind=:via, from_interface, to_interface)`. Multiple artwork layers
 mapped to one sheet are combined after each layer's ordered polarity has
 been evaluated. Material impedances/conductivities and port calibration
