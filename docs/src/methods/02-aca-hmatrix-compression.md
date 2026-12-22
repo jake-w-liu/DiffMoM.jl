@@ -447,10 +447,10 @@ The matrix-vector product $\mathbf{y} = \mathbf{A}\mathbf{x}$ is implemented in 
 
 All steps use `Float64`. A row whose contributions cancel, for example by
 symmetry, therefore holds rounding noise, as in a product with the dense matrix.
-The same holds for contributions that vanish in a medium with losses. Only if the
-largest numbers of the matrix or of the input are so large or so small that products
-could overflow or lose digits, the same blocks are multiplied in extended precision,
-in bounded output chunks.
+Very small numbers beside larger ones do no harm. They are normal in a medium with
+losses. Extended precision is used, in bounded output chunks, only if the largest
+numbers of the matrix or of the input are so large or so small that products could
+overflow or lose digits.
 
 **Step 1: Permute input to tree order**
 
