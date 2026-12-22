@@ -79,8 +79,10 @@ Explicit `stream_layer`/`datatype` metadata survives roundtrip.
 
 The box has `width` and `length`, or `auto_margin`, which translates the
 complete layout into a positive box. `[mesh]` sets `nx,ny`; `grid=(nx,ny)`
-overrides them. The default is 64 by 64. Features and terminal planes that
-cannot be represented on that grid reject.
+overrides them. The default is 64 by 64. A cell is metal when its center
+lies inside the polygon, so an edge between the grid lines moves by up to
+half a cell. A polygon that covers no cell center and a port edge inside the
+box that is not on a grid line reject.
 
 Dielectrics accept separate transverse/axial permittivity, permeability,
 loss tangent and conductivity. Named custom `[materials]` provide defaults.
