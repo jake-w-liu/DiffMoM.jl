@@ -787,8 +787,8 @@ function _validate_binary_stl_quantization(mesh::TriMesh)
          vertex_ids[2] != vertex_ids[3] &&
          vertex_ids[3] != vertex_ids[1]) ||
             throw(ArgumentError(
-                "Triangle $triangle has two corners in the same place in Float32, " *
-                "the precision of a binary STL file; use ascii=true if they differ."))
+                "Triangle $triangle has two corners in the same place. Remove it " *
+                "before the file is written."))
         original_normal = triangle_normal(mesh, triangle)
         quantized_normal = _validated_binary_stl_unit_normal(
             first, second, third, triangle)
@@ -811,9 +811,8 @@ function _validate_binary_stl_quantization(mesh::TriMesh)
         face = _sorted_stl_face(vertex_ids...)
         face in faces &&
             throw(ArgumentError(
-                "Triangle $triangle has the same three corners as another one in " *
-                "Float32, the precision of a binary STL file. Remove one of them, or " *
-                "use ascii=true if their coordinates differ."))
+                "Triangle $triangle has the same three corners as another one. " *
+                "Remove one of them, or write both with ascii=true."))
         push!(faces, face)
     end
     return nothing

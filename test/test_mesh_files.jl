@@ -160,7 +160,9 @@ end
     square = make_rect_plate(1.0, 1.0, 1, 1)
     twice = TriMesh(square.xyz, square.tri[:, [1, 2, 1]])
     @test_throws "same three corners" write_stl_mesh(joinpath(FOLDER, "b.stl"), twice)
-    thin = TriMesh([0 1 1; 0 0 1e-12; 1 1 1.0], [1; 2; 3;;])
+    path = write_stl_mesh(joinpath(FOLDER, "b.stl"), twice; ascii=true)
+    @test ntriangles(read_stl_mesh(path)) == 3
+    thin = TriMesh([0 1 1; 0 1 1; 1 1 1.0], [1; 2; 3;;])
     @test_throws "two corners in the same place" write_stl_mesh(joinpath(FOLDER, "b.stl"), thin)
 end
 
