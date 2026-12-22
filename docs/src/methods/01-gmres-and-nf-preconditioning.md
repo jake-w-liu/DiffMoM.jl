@@ -51,7 +51,8 @@ sequence; the implementation does not assume an `N`-independent value.
 ### 1.3 Selecting the solve method
 
 `solve_scattering(method=:auto)` selects among dense direct, dense GMRES, ACA,
-and MLFMA branches from the unknown count and its configurable thresholds. The
+and MLFMA branches from the unknown count, its configurable thresholds and, for
+medium counts, the share of near-field entries in the matrix. The
 `solve_scattering` docstring owns the exact branch conditions and defaults;
 they are dispatch rules, not performance guarantees. Override them after
 measuring memory, setup time, solve time, observable accuracy, and the checked

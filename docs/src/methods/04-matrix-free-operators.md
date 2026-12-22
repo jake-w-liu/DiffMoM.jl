@@ -226,7 +226,8 @@ z_mn = A[m, n]                # standard indexing
 | Adjoint solve | All four representations support adjoint application | --- | --- |
 
 `solve_scattering(method=:auto)` dispatches from configurable unknown-count
-thresholds. The `solve_scattering` docstring owns their exact branch conditions
+thresholds and, for medium counts, from the share of near-field entries in the
+matrix. The `solve_scattering` docstring owns their exact branch conditions
 and defaults. They select code paths; benchmark before treating them as
 performance crossovers.
 

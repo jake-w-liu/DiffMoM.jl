@@ -135,8 +135,9 @@ result = solve_scattering(
 )
 ```
 
-Automatic selection uses configured RWG-count thresholds. It does not prove
-that the selected ACA tolerance, MLFMA settings, preconditioner, or mesh is
+Automatic selection uses configured RWG-count thresholds and, for medium counts,
+the share of near-field entries in the matrix. It does not prove that the
+selected ACA tolerance, MLFMA settings, preconditioner, or mesh is
 adequate. Record the selected method, setup memory, iteration count, convergence
 status, and true residual.
 
