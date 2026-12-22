@@ -26,6 +26,47 @@ const _NEARFIELD_STATIC_ZONE = 4
     max(sqrt(area) * sqrt(2.0),
         max(norm(V2 - V1), norm(V3 - V2), norm(V1 - V3)) / sqrt(2.0))
 
+# The vertices of a triangle and a sphere that encloses it.
+struct _NearfieldTriangle
+    V1::Vec3
+    V2::Vec3
+    V3::Vec3
+    center::Vec3
+    radius::Float64
+end
+
+function _nearfield_triangles(mesh::TriMesh)
+    return map(1:ntriangles(mesh)) do t
+        V1 = _mesh_vertex(mesh, mesh.tri[1, t])
+        V2 = _mesh_vertex(mesh, mesh.tri[2, t])
+        V3 = _mesh_vertex(mesh, mesh.tri[3, t])
+        center = V1 / 3 + V2 / 3 + V3 / 3
+        radius = max(norm(V1 - center), norm(V2 - center), norm(V3 - center))
+        _NearfieldTriangle(V1, V2, V3, center, radius)
+    end
+end
+
+_nearfield_triangle_sizes(triangles::Vector{_NearfieldTriangle}, areas::Vector{Float64}) =
+    [_nearfield_triangle_size(area, triangle.V1, triangle.V2, triangle.V3)
+     for (triangle, area) in zip(triangles, areas)]
+
+# Whether `p` is certainly farther than `distance` from the triangle. This settles most
+# triangles at a fraction of the cost of the exact distance. Squares outside the
+# number range decide nothing.
+@inline function _nearfield_beyond(
+        p::Vec3, triangle::_NearfieldTriangle, distance::Float64)
+    offset = p - triangle.center
+    reach = (1 + 1e-12) * (triangle.radius + distance)
+    return 1e-280 < reach^2 < dot(offset, offset)
+end
+
+@inline function _in_static_zone(
+        p::Vec3, triangle::_NearfieldTriangle, size::Float64)
+    zone = _NEARFIELD_STATIC_ZONE * size
+    return !_nearfield_beyond(p, triangle, zone) && _point_triangle_distance(
+        p, triangle.V1, triangle.V2, triangle.V3) < zone
+end
+
 # The kernel is (1/R - ik - k²R/2 + ...)/4π. The gradient of its third term
 # keeps unit direction (r - r')/R, which jumps at the observation point, so it
 # is integrated in closed form as well. This pays on triangles smaller than
@@ -57,7 +98,7 @@ function _nearfield_work_bytes(
     total += BigInt(
         quadrature_count * (sizeof(Vec3) + sizeof(CVec3)) +
         3sizeof(CVec3) + sizeof(Float64) + sizeof(ComplexF64) +
-        3sizeof(Vec3) + sizeof(Float64) + sizeof(Vector{Vec3}) +
+        sizeof(_NearfieldTriangle) + sizeof(Float64) + sizeof(Vector{Vec3}) +
         sizeof(Vector{Int}),
     ) * triangle_count
     # Every RWG belongs to two triangle adjacency lists.  Include their stored
@@ -194,14 +235,11 @@ end
     return distance
 end
 
-function _surface_distance(mesh::TriMesh, p::Vec3)
+function _surface_distance(triangles::Vector{_NearfieldTriangle}, p::Vec3)
     dmin = Inf
-    Nt = ntriangles(mesh)
-    @inbounds for t in 1:Nt
-        a = _mesh_vertex(mesh, mesh.tri[1, t])
-        b = _mesh_vertex(mesh, mesh.tri[2, t])
-        c = _mesh_vertex(mesh, mesh.tri[3, t])
-        d = _point_triangle_distance(p, a, b, c)
+    for triangle in triangles
+        _nearfield_beyond(p, triangle, dmin) && continue
+        d = _point_triangle_distance(p, triangle.V1, triangle.V2, triangle.V3)
         dmin = min(dmin, d)
     end
     return dmin
@@ -304,8 +342,9 @@ end
 end
 
 @inline function _surface_within_tolerance(
-        mesh::TriMesh, point::Vec3, tolerance::Float64)
-    distance = _surface_distance(mesh, point)
+        mesh::TriMesh, triangles::Vector{_NearfieldTriangle},
+        point::Vec3, tolerance::Float64)
+    distance = _surface_distance(triangles, point)
     isfinite(distance) || return false, distance
     scale = max(distance, tolerance)
     uncertainty = 64 * eps(scale)
@@ -897,6 +936,40 @@ end
         observation, source, k, area, quadrature_weight)
 end
 
+@inline _nearfield_weighted_green_and_gradient(
+        observation, source, k, area, quadrature_weight) =
+    (_nearfield_weighted_green(observation, source, k, area, quadrature_weight),
+     _nearfield_weighted_grad_green(observation, source, k, area, quadrature_weight))
+
+# The same two values, bit for bit, with one distance, one set of range checks and, beyond
+# small arguments, one exponential.
+@inline function _nearfield_weighted_green_and_gradient(
+        observation::Vec3, source::Vec3, k::_GreenFloatWavenumber,
+        area::Float64, quadrature_weight::Float64)
+    dx, dy, dz, distance = _green_float_geometry(observation, source)
+    phase_argument = ComplexF64(imag(k), -real(k)) * distance
+    surface_weight = area * (2 * quadrature_weight)
+    if iszero(distance) ||
+       _green_float_component_requires_fallback(surface_weight) ||
+       _green_float_requires_fallback(
+           observation, source, dx, dy, dz, distance, k, phase_argument)
+        return _nearfield_weighted_green(
+                   observation, source, k, area, quadrature_weight),
+               _nearfield_weighted_grad_green(
+                   observation, source, k, area, quadrature_weight)
+    end
+    exponential = exp(phase_argument)
+    radial_factor = abs(phase_argument) > 0.5 ?
+        exponential * (phase_argument - one(phase_argument)) :
+        _green_radial_exponential_factor(phase_argument)
+    gradient = CVec3(
+        _green_gradient_component(dx, distance, radial_factor),
+        _green_gradient_component(dy, distance, radial_factor),
+        _green_gradient_component(dz, distance, radial_factor))
+    return surface_weight * (exponential * (_INV_FOUR_PI / distance)),
+           surface_weight * gradient
+end
+
 @noinline function _nearfield_weighted_smooth_grad_green_exact(
     observation::Vec3,
     source::Vec3,
@@ -1066,9 +1139,11 @@ function _compute_nearfield_matrix(mesh::TriMesh, rwg::RWGData,
         max_work_bytes, max_interaction_terms)
     Nobs == 0 && return zeros(ComplexF64, 3, 0)
 
+    triangles = _nearfield_triangles(mesh)
     if check_surface
         for (i, p) in enumerate(observation_points)
-            within_tolerance, d = _surface_within_tolerance(mesh, p, tol)
+            within_tolerance, d =
+                _surface_within_tolerance(mesh, triangles, p, tol)
             if within_tolerance
                 error(
                     "compute_nearfield does not support observation points on the surface " *
@@ -1156,6 +1231,7 @@ function _compute_nearfield_matrix(mesh::TriMesh, rwg::RWGData,
         )
 
     Nt = ntriangles(mesh)
+    sizes = _nearfield_triangle_sizes(triangles, areas)
     E = zeros(ComplexF64, 3, Nobs)
     exact_retry = exact_retry_output === nothing ?
         zeros(Bool, Nobs) : exact_retry_output
@@ -1180,19 +1256,6 @@ function _compute_nearfield_matrix(mesh::TriMesh, rwg::RWGData,
 
     inv4pi = 1.0 / (4π)
 
-    # Precompute triangle vertices to avoid repeated mesh lookups
-    V1_all = Vector{Vec3}(undef, Nt)
-    V2_all = Vector{Vec3}(undef, Nt)
-    V3_all = Vector{Vec3}(undef, Nt)
-    h_t_all = Vector{Float64}(undef, Nt)
-    @inbounds for t in 1:Nt
-        V1_all[t] = _mesh_vertex(mesh, mesh.tri[1, t])
-        V2_all[t] = _mesh_vertex(mesh, mesh.tri[2, t])
-        V3_all[t] = _mesh_vertex(mesh, mesh.tri[3, t])
-        h_t_all[t] = _nearfield_triangle_size(
-            areas[t], V1_all[t], V2_all[t], V3_all[t])
-    end
-
     # The scaling setup may replace both prefactors. Snapshot their final
     # values so the threaded kernel captures concrete scalars rather than
     # Core.Box cells, which otherwise allocate on every quadrature reaction.
@@ -1208,13 +1271,9 @@ function _compute_nearfield_matrix(mesh::TriMesh, rwg::RWGData,
             At = areas[t]
             divt = div_samples[t]
 
-            V1 = V1_all[t]
-            V2 = V2_all[t]
-            V3 = V3_all[t]
-            dist = _point_triangle_distance(robs, V1, V2, V3)
-
-            h_t = h_t_all[t]
-            if dist < _NEARFIELD_STATIC_ZONE * h_t
+            triangle = triangles[t]
+            if _in_static_zone(robs, triangle, sizes[t])
+                (; V1, V2, V3) = triangle
                 # ── Near-singular branch: singularity subtraction on BOTH the
                 #    vector (1/R) and scalar-gradient (1/R²) potential terms. ──
                 #
@@ -1238,7 +1297,7 @@ function _compute_nearfield_matrix(mesh::TriMesh, rwg::RWGData,
                 h_proj = dot(robs - V1, nhatT)
                 r_star = robs - h_proj * nhatT
                 J_star = _eval_J_affine(J_verts, t, r_star, V1, V2, V3)
-                second_order = _nearfield_second_order(k, h_t)
+                second_order = _nearfield_second_order(k, sizes[t])
 
                 for q in 1:Nq
                     rq = quad_pts[t][q]
@@ -1338,10 +1397,14 @@ function _compute_nearfield_matrix(mesh::TriMesh, rwg::RWGData,
                 end
             else
                 # ── Standard quadrature (far from surface) ──
+                charged = abs(divt) > 0.0
                 for q in 1:Nq
                     rq = quad_pts[t][q]
-                    weighted_green = _nearfield_weighted_green(
-                        robs, rq, k, At, wq[q])
+                    weighted_green, weighted_gradient = charged ?
+                        _nearfield_weighted_green_and_gradient(
+                            robs, rq, k, At, wq[q]) :
+                        (_nearfield_weighted_green(robs, rq, k, At, wq[q]),
+                         zero(CVec3))
                     Jq = J_samples[q, t]
 
                     field, field_bounds =
@@ -1354,9 +1417,7 @@ function _compute_nearfield_matrix(mesh::TriMesh, rwg::RWGData,
                         )
                     field_term_count += 1
 
-                    if abs(divt) > 0.0
-                        weighted_gradient = _nearfield_weighted_grad_green(
-                            robs, rq, k, At, wq[q])
+                    if charged
                         field, field_bounds =
                             _nearfield_accumulate_scalar_vector_product(
                                 field,
@@ -2053,9 +2114,11 @@ function _compute_nearfield_h_matrix(mesh::TriMesh, rwg::RWGData,
         Nt, rwg.nedges, Nobs, Nq, max_work_bytes, max_interaction_terms)
     H = zeros(ComplexF64, 3, Nobs)
     Nobs == 0 && return H
+    triangles = _nearfield_triangles(mesh)
     if check_surface
         for (i, p) in enumerate(observation_points)
-            within_tolerance, d = _surface_within_tolerance(mesh, p, tol)
+            within_tolerance, d =
+                _surface_within_tolerance(mesh, triangles, p, tol)
             within_tolerance && error(
                 "compute_nearfield_h does not support observation points on the " *
                 "surface or within surface_tol=$tol of it. Point $i has minimum " *
@@ -2068,27 +2131,22 @@ function _compute_nearfield_h_matrix(mesh::TriMesh, rwg::RWGData,
     quad_pts, areas, J_samples, div_samples, J_verts =
         _precompute_nearfield_triangle_data(
             mesh, rwg, I_coeffs, xi; max_exact_work=max_exact_work)
+    sizes = _nearfield_triangle_sizes(triangles, areas)
     ik = ComplexF64(1im * k)
     inv4pi = 1.0 / (4π)
     Threads.@threads for i in 1:Nobs
         robs = observation_points[i]
         field = zero(CVec3)
         @inbounds for t in 1:Nt
-            V1 = _mesh_vertex(mesh, mesh.tri[1, t])
-            V2 = _mesh_vertex(mesh, mesh.tri[2, t])
-            V3 = _mesh_vertex(mesh, mesh.tri[3, t])
-            center = V1 / 3 + V2 / 3 + V3 / 3
-            offset = robs - center
+            triangle = triangles[t]
             # Within a few triangle sizes the static part of the kernel is
             # integrated in closed form. On a triangle J(r') = J(r) + c (r' - r),
             # and the second part is parallel to ∇(1/R), so it drops out:
             # ∫ ∇(1/R) × J dS' = ∇[∫ dS'/R] × J(r), with J continued linearly to
             # the observation point.
             # The next kernel term is treated the same way.
-            size = _nearfield_triangle_size(areas[t], V1, V2, V3)
-            near = _point_triangle_distance(robs, V1, V2, V3) <
-                   _NEARFIELD_STATIC_ZONE * size
-            second_order = near && _nearfield_second_order(k, size)
+            near = _in_static_zone(robs, triangle, sizes[t])
+            second_order = near && _nearfield_second_order(k, sizes[t])
             for q in 1:Nq
                 separation = robs - quad_pts[t][q]
                 R = norm(separation)
@@ -2101,8 +2159,9 @@ function _compute_nearfield_h_matrix(mesh::TriMesh, rwg::RWGData,
                 field += weight * cross(separation / R, J_samples[q, t])
             end
             if near
+                (; V1, V2, V3) = triangle
                 J_here = (J_verts[1, t] + J_verts[2, t] + J_verts[3, t]) / 3 +
-                         (div_samples[t] / 2) * offset
+                         (div_samples[t] / 2) * (robs - triangle.center)
                 gradient = grad_analytical_integral_1overR(robs, V1, V2, V3)
                 field += inv4pi * cross(gradient, J_here)
                 if second_order

@@ -2,6 +2,7 @@ module SurfaceFieldTests
 
 using Test
 using LinearAlgebra
+using Random
 using DiffMoM
 
 const ETA0 = 376.730313668
@@ -95,6 +96,28 @@ end
                 @test norm(compute_nearfield(mesh, rwg, current, r, k; quad_order=order) - E) < tolerance * norm(E)
                 @test norm(compute_nearfield_h(mesh, rwg, current, r, k; quad_order=order) - H) < tolerance * norm(H)
             end
+        end
+    end
+
+    @testset "Shortcuts for distant triangles change no digit" begin
+        rng = MersenneTwister(31)
+        body = sphere(0.4, 1)
+        # Lengths whose squares leave the number range must not mislead them either.
+        for scale in (1e-160, 1e-3, 1.0, 1e160)
+            triangles = DiffMoM._nearfield_triangles(TriMesh(scale * body.xyz, body.tri))
+            size = 0.2 * scale
+            for _ in 1:100
+                r = scale * 5 * rand(rng)^2 * normalize(Vec3(randn(rng, 3)))
+                distances = [DiffMoM._point_triangle_distance(r, t.V1, t.V2, t.V3) for t in triangles]
+                @test DiffMoM._surface_distance(triangles, r) === minimum(distances)
+                @test DiffMoM._in_static_zone.(Ref(r), triangles, size) == (distances .< 4 * size)
+            end
+        end
+        for k in (2.0, 2.0 - 0.3im, 3f0), distance in (1e-150, 1e-3, 0.1, 0.4, 30.0, 1e200)
+            r, source = distance * normalize(Vec3(randn(rng, 3))), Vec3(0, 0, 0.1distance)
+            @test DiffMoM._nearfield_weighted_green_and_gradient(r, source, k, 0.02, 0.3) ===
+                (DiffMoM._nearfield_weighted_green(r, source, k, 0.02, 0.3),
+                 DiffMoM._nearfield_weighted_grad_green(r, source, k, 0.02, 0.3))
         end
     end
 

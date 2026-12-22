@@ -4263,10 +4263,12 @@ nearfield_surface_outside =
     Vec3(-nearfield_surface_x, -nearfield_surface_y, 0.0)
 nearfield_surface_inside = Vec3(
     -nearfield_surface_x, -prevfloat(nearfield_surface_y), 0.0)
+nearfield_surface_triangles =
+    DiffMoM._nearfield_triangles(nearfield_surface_mesh)
 @test DiffMoM._surface_distance(
-    nearfield_surface_mesh, nearfield_surface_outside) == 1.0
+    nearfield_surface_triangles, nearfield_surface_outside) == 1.0
 @test DiffMoM._surface_distance(
-    nearfield_surface_mesh, nearfield_surface_inside) == 1.0
+    nearfield_surface_triangles, nearfield_surface_inside) == 1.0
 @test compute_nearfield(
     nearfield_surface_mesh,
     nearfield_surface_rwg,
