@@ -64,6 +64,18 @@ end
     end
 end
 
+@testset "The layout of MSH 4.0 is not taken for 4.1" begin
+    # The same square in both layouts, as in the Gmsh manual
+    new = "\$MeshFormat\n4.1 0 8\n\$EndMeshFormat\n\$Nodes\n1 4 1 4\n2 1 0 4\n1\n2\n3\n4\n" *
+          "0 0 0\n1 0 0\n1 1 0\n0 1 0\n\$EndNodes\n" *
+          "\$Elements\n1 2 1 2\n2 1 2 2\n1 1 2 3\n2 1 3 4\n\$EndElements\n"
+    old = "\$MeshFormat\n4 0 8\n\$EndMeshFormat\n\$Nodes\n1 4\n1 2 0 4\n" *
+          "1 0 0 0\n2 1 0 0\n3 1 1 0\n4 0 1 0\n\$EndNodes\n" *
+          "\$Elements\n1 2\n1 2 2 2\n1 1 2 3\n2 1 3 4\n\$EndElements\n"
+    @test read_text(read_msh_mesh, "new.msh", new).tri == [1 1; 2 3; 3 4]
+    @test_throws "Unsupported MSH version 4.0" read_text(read_msh_mesh, "old.msh", old)
+end
+
 @testset "A byte-order mark does not hide the first record" begin
     # The last vertex is not used, so a lost first vertex would shift all faces.
     obj = "v 0 0 0\nv 1 0 0\nv 1 1 0\nv 0 1 0\nv 5 5 5\nf 1 2 3\nf 1 3 4\n"

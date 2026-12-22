@@ -935,8 +935,9 @@ end
 """
     read_msh_mesh(path; resource_limits...)
 
-Read a triangle surface mesh from a Gmsh MSH file (ASCII v2.x or v4.x).
-The parser streams each section and rejects binary or unsupported versions.
+Read a triangle surface mesh from a Gmsh MSH file (ASCII v2.x or v4.1).
+The parser streams each section and rejects binary or unsupported versions,
+among them v4.0, which has a different layout.
 
 Only 3-node triangle elements (Gmsh type 2) are extracted; all other
 element types (lines, quads, tetrahedra, etc.) are silently ignored.
@@ -969,12 +970,14 @@ function read_msh_mesh(path::AbstractString;
             return _read_msh_v2(
                 reader, path; max_vertices=vertex_limit,
                 max_triangles=triangle_limit, max_raw_bytes=byte_limit)
-        elseif 4.0 <= version < 5.0
+        elseif 4.1 <= version < 5.0
             return _read_msh_v4(
                 reader, path; max_vertices=vertex_limit,
                 max_triangles=triangle_limit, max_raw_bytes=byte_limit)
         end
-        error("Unsupported MSH version $version in $path; supported ASCII versions are 2.x and 4.x.")
+        error("Unsupported MSH version $version in $path; supported ASCII " *
+              "versions are 2.x and 4.1. Open the file in Gmsh and save it " *
+              "again in one of them.")
     end
 end
 
