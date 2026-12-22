@@ -314,16 +314,22 @@ function _mie2d_besselj_values_miller_float!(
     result[1] = reference_zero
     maximum_order == 0 && return result
     result[2] = reference_one
+    # Next to a zero of J_1 its relative error is large, and every higher order
+    # would inherit it.  J_0 is not small there, so J_0 * (J_1/J_0) replaces J_1
+    # as the first factor of the products.
+    current = abs(reference_zero) > abs(reference_one) ?
+        reference_zero * ratios[1] : reference_one
     @inbounds for order in 2:maximum_order
         ratio = ratios[order]
-        result[order + 1] = if isfinite(ratio)
-            result[order] * ratio
+        current = if isfinite(ratio)
+            current * ratio
         else
             # A cylindrical-Bessel zero makes J_n/J_{n-1} genuinely
             # infinite.  Evaluate that isolated numerator directly, then
             # continue with the stable downward ratios at later orders.
             besselj(order, argument)
         end
+        result[order + 1] = current
     end
     return result
 end

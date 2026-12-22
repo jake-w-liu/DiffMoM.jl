@@ -679,6 +679,19 @@ end
             bessel_zero_size, 1.0, 1.0, [Vec2(2.0, 0.0)];
             nmax=65, pec=true))
 
+        # The coefficient of one order does not depend on how many orders are
+        # requested, also next to a zero of J1.
+        for size_parameter in (3.8317059702075125, 51.0435351835715, 101.31266182303874)
+            for conductor in (true, false)
+                few, few_N = mie_coefficients_2d(
+                    1.0, size_parameter, 4.0; nmax=60, pec=conductor)
+                many, many_N = mie_coefficients_2d(
+                    1.0, size_parameter, 4.0; pec=conductor,
+                    nmax=max(80, ceil(Int, size_parameter) + 10))
+                @test few[few_N .+ (1:41)] ≈ many[many_N .+ (1:41)] rtol=1e-11
+            end
+        end
+
         # Total field on cylinder surface should be near zero for PEC
         # Tolerance limited by Mie series truncation at finite nmax
         r_surf = [Vec2(a * cos(phi), a * sin(phi)) for phi in range(0, 2π, length=37)[1:36]]
