@@ -202,8 +202,8 @@ end
     fine["variables"]["yc"]="0.97 mm";fine["sweep"]=Dict("frequencies"=>["1 GHz"])
     fine=planar_project_from_dict(fine)
     @test_throws ArgumentError planar_project_layout(fine)
-    @test planar_project_sweep(fine;grid=(6,100),mx=8,my=100).s[1]≈
-        solve_planar_project(fine,1e9;grid=(6,100),mx=8,my=100).s rtol=1e-12
+    @test planar_project_sweep(fine;grid=(6,100),mx=8,my=102).s[1]≈
+        solve_planar_project(fine,1e9;grid=(6,100),mx=8,my=102).s rtol=1e-12
     for sweep in (Dict("start"=>1e9),Dict("start"=>1e9,"stop"=>2e9,"points"=>1),nothing)
         incomplete=planar_project_dict(project);delete!(incomplete,"sweep")
         sweep===nothing || (incomplete["sweep"]=sweep)
