@@ -409,9 +409,9 @@ function _aca_normalized_dot(
 end
 
 @inline function _validate_aca_options(tol::Float64, max_rank::Int)
-    (isfinite(tol) && tol > 0.0) ||
+    0.0 < tol < 1.0 ||
         throw(ArgumentError(
-            "ACA tolerance must be finite and positive, got $tol"))
+            "ACA tolerance must be positive and below one, got $tol"))
     max_rank >= 1 ||
         throw(ArgumentError(
             "ACA max_rank must be at least 1, got $max_rank"))

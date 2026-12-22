@@ -114,6 +114,7 @@ end
     @test_throws ErrorException G.solve_planar_ufft(prob, 5e9;
         rtol=1e-10, memory=1, max_memory=2, maxiter=40, kw...)
     @test_throws ArgumentError G.solve_planar_ufft(prob, 5e9; max_memory=-1, kw...)
+    @test_throws ArgumentError G.solve_planar_ufft(prob, 5e9; rtol=1, kw...)
     # The escalated ceiling is reserved at preflight: a budget fitting the
     # declared subspace but not the ceiling rejects up front.
     fits(b;mm)=try G.solve_planar_ufft(prob,5e9;rtol=1e-10,memory=1,

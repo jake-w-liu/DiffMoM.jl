@@ -704,7 +704,7 @@ function solve_planar_ufft(prob::PlanarProblem, freq::Number;
     omega=2pi*ComplexF64(freq)
     isfinite(omega) && real(omega)>0 || throw(ArgumentError("FFT solve frequency must be finite with positive real part"))
     tolerance = Float64(something(rtol, _PLANAR_UFFT_RTOL))
-    isfinite(tolerance) && tolerance > 0 || throw(ArgumentError("rtol must be finite and positive"))
+    0 < tolerance < 1 || throw(ArgumentError("rtol must be positive and below one"))
     maxiter >= 0 && memory >= 1 || throw(ArgumentError("invalid Krylov iteration limits"))
     declared = something(max_memory, 0)
     declared >= 0 || throw(ArgumentError("invalid Krylov memory ceiling"))

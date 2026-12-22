@@ -295,7 +295,7 @@ function solve_planar_conformal_ufft(prob::PlanarConformalProblem,freq::Number;
     omega=2pi*ComplexF64(freq)
     isfinite(omega) && real(omega)>0 || throw(ArgumentError("conformal FFT solve frequency must be finite with positive real part"))
     nb=length(prob.basis.width);np=length(prob.ports)
-    isfinite(rtol) && rtol>0 && 0<=maxiter<=typemax(Int) && 1<=memory<=typemax(Int) && nb>0 && np>0 ||
+    0<rtol<1 && 0<=maxiter<=typemax(Int) && 1<=memory<=typemax(Int) && nb>0 && np>0 ||
         throw(ArgumentError("conformal FFT solve needs ports and valid Krylov limits"))
     mem=restart ? min(BigInt(memory),BigInt(nb)) : max(BigInt(memory),maxiter==0 ? 2BigInt(nb) : BigInt(maxiter))
     reserve=_checked_payload_sum("conformal FFT solve",

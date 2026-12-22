@@ -253,7 +253,7 @@ function solve_planar_hybrid_ufft(prob::PlanarHybridProblem,freq::Number;
     isfinite(omega) && real(omega)>0 || throw(ArgumentError("hybrid FFT solve frequency must be finite with positive real part"))
     _planar_check_mode_counts(prob.bulk.grid;kw...)
     n=length(prob.conformal.basis.width)+planar_basis_count(prob.bulk.basis);np=length(prob.ports)
-    isfinite(rtol) && rtol>0 && 0<=maxiter<=typemax(Int) && 1<=memory<=typemax(Int) && n>0 && np>0 ||
+    0<rtol<1 && 0<=maxiter<=typemax(Int) && 1<=memory<=typemax(Int) && n>0 && np>0 ||
         throw(ArgumentError("hybrid FFT solve needs ports and valid Krylov limits"))
     mem=restart ? min(BigInt(memory),BigInt(n)) : max(BigInt(memory),maxiter==0 ? 2BigInt(n) : BigInt(maxiter))
     reserve=_checked_payload_sum("hybrid FFT solve",

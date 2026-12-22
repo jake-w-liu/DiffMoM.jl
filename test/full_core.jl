@@ -10504,8 +10504,10 @@ println("  PASS ✓")
 # ─────────────────────────────────────────────────
 println("\n── Test 26: ACA operator matvec accuracy ──")
 
-@test_throws ArgumentError build_aca_operator(
-    mesh, rwg, k; aca_tol=Inf, mesh_precheck=false)
+for aca_tol in (0.0, 1.0, Inf, NaN)
+    @test_throws ArgumentError build_aca_operator(
+        mesh, rwg, k; aca_tol, mesh_precheck=false)
+end
 @test_throws ArgumentError build_aca_operator(
     mesh, rwg, k; max_rank=0, mesh_precheck=false)
 @test_throws ArgumentError build_aca_operator(

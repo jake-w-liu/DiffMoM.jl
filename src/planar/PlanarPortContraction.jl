@@ -292,7 +292,7 @@ function solve_planar_contracted(prob::PlanarProblem,freq::Number,C::AbstractMat
         "original problem port metadata must match contraction columns"))
     declared=something(max_memory,0)
     tolerance=Float64(something(rtol,_PLANAR_UFFT_RTOL))
-    isfinite(tolerance) && tolerance>0 && 0<=maxiter<=typemax(Int) && 1<=memory<=typemax(Int) && declared>=0 ||
+    0<tolerance<1 && 0<=maxiter<=typemax(Int) && 1<=memory<=typemax(Int) && declared>=0 ||
         throw(ArgumentError("invalid Krylov tolerance or iteration limits"))
     _planar_check_mode_counts(prob.grid;kw...)
     mem=restart ? min(BigInt(max(declared,memory)),BigInt(nb)) :
