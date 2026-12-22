@@ -694,8 +694,11 @@ function _sonnet_cup_terminal(p::SonnetProject,ps,poly,mask,padmask,level,gr,var
     length(ps.values)>=7 || throw(ArgumentError("incomplete native CUP port row"))
     transverse=parse(Float64,ps.values[xaxis ? 7 : 6])*p.length_scale
     isfinite(transverse) || throw(ArgumentError("native CUP port position is invalid"))
+    # One side of the edge is metal. Which one is checked below.
+    beside(cell)=any(side->get(mask,xaxis ? (side,cell) : (cell,side),false),edge:edge+1)
     first_cell,last_cell=_sonnet_termw_cells(p,first(ps.records),termw,lo,hi,
-        clamp(transverse,lo,hi),xaxis ? gr.dy : gr.dx,variables,freq)
+        clamp(transverse,lo,hi),xaxis ? gr.dy : gr.dx,beside,variables,freq)
+    first_cell<=last_cell || throw(ArgumentError("native CUP port vanished at raster resolution"))
     span=first_cell:last_cell
     axis_count=xaxis ? gr.nx : gr.ny
     metal(shift)=1<=edge+shift<=axis_count &&

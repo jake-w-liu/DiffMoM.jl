@@ -44,6 +44,11 @@ include(joinpath(@__DIR__, "helpers", "synthetic_smd_project.jl"))
     width=_native_floating_pad_project();width.components[1][3]=SonnetRecord(1,["TERMW","CELL"])
     cellmodel=sonnet_floating_model(width,1e9)
     @test only(cellmodel.bridges).signal.cells==9:9
+    # Editors write rounded numbers: here 1e-4 of a cell beside the grid.
+    rounded=_native_floating_pad_project(;cup=true)
+    rounded.polygons[1].vertices[1,2]+=6e-9;rounded.polygons[1].vertices[2,3]-=6e-9
+    rounded.polygons[2].vertices[:,1].-=6e-9
+    @test solve_sonnet_project(rounded,1e9;raw=true,mx=32,my=32).s==b.s
     badmode=_native_floating_pad_project();badmode.components[1][3]=SonnetRecord(1,["TERMW","BOGUS"])
     @test_throws ArgumentError sonnet_floating_model(badmode,1e9)
     badcup=_native_floating_pad_project(;cup=true);badcup.ports[1].records[3]=SonnetRecord(1,["TERMW","ODD"])

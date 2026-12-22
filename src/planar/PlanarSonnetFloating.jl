@@ -119,10 +119,11 @@ function _sonnet_float_cup_pin(p,port,problem,variables,freq)
     v=poly.vertices;n=size(v,2);k=port.edge+1
     1<=k<=n || throw(ArgumentError("floating CUP polygon edge is invalid"))
     q=k==n ? 1 : k+1;dx,dy=v[1,q]-v[1,k],v[2,q]-v[2,k]
-    iszero(dx)!=iszero(dy) || throw(ArgumentError("floating CUP requires an axial straight edge"))
+    (dx!=0 || dy!=0) && min(abs(dx)/problem.grid.dx,abs(dy)/problem.grid.dy)<=_SONNET_EDGE_TOLERANCE ||
+        throw(ArgumentError("floating CUP requires an axial straight edge"))
     area=sum(v[1,j]*v[2,j==n ? 1 : j+1]-v[1,j==n ? 1 : j+1]*v[2,j] for j in 1:n)
     !iszero(area) || throw(ArgumentError("floating CUP polygon has zero area"))
-    orient=iszero(dx) ? (-sign(area)*sign(dy)>0 ? "R" : "L") :
+    orient=abs(dx)<abs(dy) ? (-sign(area)*sign(dy)>0 ? "R" : "L") :
         (sign(area)*sign(dx)>0 ? "B" : "T")
     record=SonnetRecord(first(port.records).line,["SMDP",string(poly.level),
         port.values[6],port.values[7],orient,string(port.number),"1"])

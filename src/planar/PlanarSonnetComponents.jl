@@ -287,27 +287,31 @@ function _sonnet_component_floating(p::SonnetProject,component)
     return length(t)==2 && uppercase(t[1])=="TYPE" && t[2]=="NONE" || (length(t)==4 && t[2]=="IDEAL")
 end
 
-function _sonnet_termw_cells(p,record,termw,lo,hi,transverse,h,variables,freq)
-    m=split(termw)
-    edge_first=floor(Int,lo/h+1e-8)+1;edge_last=ceil(Int,hi/h-1e-8)
+# Cells of a terminal on the pad edge `lo` to `hi`. `metal(cell)` says which
+# cells the raster gave to the pad there: it decides where the pad ends inside
+# a cell.
+function _sonnet_termw_cells(p,record,termw,lo,hi,transverse,h,metal,variables,freq)
+    m=split(termw);tol=_SONNET_EDGE_TOLERANCE
+    edge_first=floor(Int,lo/h+tol)+1;edge_last=ceil(Int,hi/h-tol)
     if m==["FEED"]
         first_cell,last_cell=edge_first,edge_last
     elseif m==["CELL"]
-        first_cell=last_cell=floor(Int,transverse/h+1e-8)+1
+        first_cell=last_cell=floor(Int,transverse/h+tol)+1
     elseif length(m)==2 && m[1]=="CUST"
         w=sonnet_variable_value(p,m[2];variables,freq)*p.length_scale
         isfinite(w) && w>0 || _sonnet_error(p.source,record.line,
             "custom SMD terminal width must be positive")
-        first_cell=floor(Int,(transverse-w/2)/h+1e-8)+1
-        last_cell=ceil(Int,(transverse+w/2)/h-1e-8)
+        first_cell=floor(Int,(transverse-w/2)/h+tol)+1
+        last_cell=ceil(Int,(transverse+w/2)/h-tol)
         (first_cell<edge_first || last_cell>edge_last) &&
             _sonnet_error(p.source,record.line,"custom SMD terminal width exceeds its pad edge")
     else
         _sonnet_error(p.source,record.line,"unsupported SMD terminal width $termw")
     end
-    first_cell=clamp(first_cell,edge_first,edge_last)
-    last_cell=clamp(last_cell,edge_first,edge_last)
-    return first_cell,last_cell
+    while edge_first<=edge_last && !metal(edge_first);edge_first+=1;end
+    while edge_first<=edge_last && !metal(edge_last);edge_last-=1;end
+    edge_first<=edge_last || return edge_first,edge_last
+    return clamp(first_cell,edge_first,edge_last),clamp(last_cell,edge_first,edge_last)
 end
 
 function _sonnet_component_pin(p,record,problem,variables,freq;termw="FEED")
@@ -330,9 +334,9 @@ function _sonnet_component_pin(p,record,problem,variables,freq;termw="FEED")
     axial=xaxis ? x : y;transverse=xaxis ? y : x
     spacing=xaxis ? problem.grid.dx : problem.grid.dy
     edge=round(Int,axial/spacing)
-    abs(edge*spacing-axial)<=1e-7*spacing || _sonnet_error(p.source,record.line,
+    abs(edge*spacing-axial)<=_SONNET_EDGE_TOLERANCE*spacing || _sonnet_error(p.source,record.line,
         "SMD edge is not aligned to this grid; retain or refine the native raster")
-    tol=1e-9*max(problem.grid.a,problem.grid.b)
+    tol=_SONNET_EDGE_TOLERANCE*min(problem.grid.dx,problem.grid.dy)
     candidates=Tuple{Float64,Float64}[]
     for poly in p.polygons
         poly.kind===:sheet && poly.level==native_level || continue
@@ -352,7 +356,9 @@ function _sonnet_component_pin(p,record,problem,variables,freq;termw="FEED")
         "SMD pin must identify one straight polygon edge; found $(length(candidates))")
     lo,hi=only(candidates)
     h=xaxis ? problem.grid.dy : problem.grid.dx
-    first_cell,last_cell=_sonnet_termw_cells(p,record,termw,lo,hi,transverse,h,variables,freq)
+    mask=problem.sheets[lv].mask;side=positive ? edge+1 : edge
+    metal(cell)=get(mask,xaxis ? (side,cell) : (cell,side),false)
+    first_cell,last_cell=_sonnet_termw_cells(p,record,termw,lo,hi,transverse,h,metal,variables,freq)
     first_cell<=last_cell || _sonnet_error(p.source,record.line,"SMD pad vanished on raster")
     terminal=PlanarPort(lv,xaxis ? :terminal_x : :terminal_y,edge,first_cell:last_cell,50;
         metal_side=positive ? :positive : :negative,polarity=number<0 ? -1 : 1)

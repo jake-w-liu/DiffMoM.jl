@@ -1087,6 +1087,45 @@ end
     end
 end
 
+@testset "component pins and calibrated ports take the metal cells of their pads" begin
+    fixture(names...)=replace(read(joinpath(@__DIR__,"fixtures",names...),String),"\r\n"=>"\n")
+    mktempdir() do directory
+        function response(text)
+            path=joinpath(directory,"pads.son");write(path,text)
+            return solve_sonnet_project(read_sonnet_project(path),1e9;raw=true).s
+        end
+        # A resistor between two pads. The cells are 0.5 mm wide.
+        component=fixture("native_gndref_probes","pinonly_below.son")
+        function resistor(y0,y1;pad="2.5",pin="2.5")
+            text=replace(component,"SMDP 0 2.5 2 L"=>"SMDP 0 $pin 2 L",
+                "0 1.5\n2.5 1.5\n2.5 2.5\n0 2.5\n0 1.5"=>"0 $y0\n$pad $y0\n$pad $y1\n0 $y1\n0 $y0",
+                "3.5 1.5\n6 1.5\n6 2.5\n3.5 2.5\n3.5 1.5"=>"3.5 $y0\n6 $y0\n6 $y1\n3.5 $y1\n3.5 $y0")
+            return response(text)
+        end
+        # A co-calibrated port on a pad with cells of 0.05 mm.
+        port=fixture("native_cup_junction","cup.son")
+        launch(y0,y1;x="0.45",above="0.45")=response(replace(port,
+            "0.3 0.45\n0.45 0.45\n0.45 0.55\n0.3 0.55\n0.3 0.45"=>
+            "0.3 $y0\n$x $y0\n$above $y1\n0.3 $y1\n0.3 $y0"))
+        exact=resistor("1.5","2.5")
+        @test abs(exact[2,1])>.8
+        # Rounded coordinates, then edges inside a cell and through cell centres.
+        for s in (resistor("1.499999","2.500001"),resistor("1.500001","2.499999"),
+                resistor("1.5","2.5";pad="2.500001"),resistor("1.5","2.5";pin="2.499999"),
+                resistor("1.4","2.6"),resistor("1.6","2.4"))
+            @test s==exact
+        end
+        @test resistor("1.25","2.25")==resistor("1","2")
+        exact=launch("0.45","0.55")
+        for s in (launch("0.4499999","0.5500001"),launch("0.45","0.55";x="0.4500001"),
+                launch("0.45","0.55";above="0.4499999"),launch("0.44","0.56"))
+            @test s==exact
+        end
+        @test launch("0.425","0.525")==launch("0.4","0.5")
+        @test_throws ArgumentError resistor("1.5","2.5";pad="2.6",pin="2.6")
+    end
+end
+
 @testset "Native CUP calibration-group solve (E2)" begin
     # Lite 18.53 archived evidence: an interior open-edge simplified
     # co-calibrated port de-embeds a pure lumped launch-junction

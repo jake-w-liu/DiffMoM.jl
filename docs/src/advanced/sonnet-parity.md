@@ -1812,6 +1812,7 @@ ladder remain open.
 | Component projects refused by a preflight that counted an array for every polygon, layer and pin / memory preflight | installed examples of 40000 to 3.1 million cells asked for 3.3 to 57 GB: `param_combline` 6.1 GB, `rfid_tag_pro` 54 GB, although their models keep 2 and 112 MB | the preflight uses the raster estimate of the actual levels and via spans (1.4 and 133 MB) plus the pins; the basis is still checked before it is built |
 | A chain of dependent variables needs exponential time / expressions | every use of a variable evaluated its definition again: 20 variables that each use the one before twice took 3.7 s, 40 would take days | the value of each variable is kept during one evaluation; the same 20 take 0.3 ms |
 | Unit records in lower case fell back to the default unit / file reader | `res koh` in the DIM section made a component of 10 ohms out of 10 kilohms, without a message | the names of the unit records are read in either case, like all other keywords |
+| Component pins and co-calibrated ports refused on pads beside the grid / attachment | a pad edge 1e-7 cell beside the grid, a pad that ends inside a cell and a pad between cell centres stopped the project with "floating bridge endpoints must span occupied pad edge cells" or "native CUP port edge is not an open polygon edge" | pins and pads may lie 1e-3 cell beside the grid, and the terminal takes the cells that the raster gave to its pad |
 
 ## Completion gates
 
