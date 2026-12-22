@@ -242,6 +242,7 @@ function read_gerber(path::AbstractString;layer::AbstractString=splitext(basenam
     image_point(p)=_artwork_affine_point(p,frame()...)
     function emit(shape,polarity=dark,attributes=objattrs)
         isempty(contexts) && !iszero(image_rotation) && (shape=_artwork_transform(shape;rotation=image_rotation))
+        shape=_artwork_merged(shape)
         allocated=_checked_payload_sum("Gerber geometry",allocated,256,Base.summarysize(shape))
         _enforce_payload_limit(allocated,limit,"Gerber geometry","max_bytes")
         destination=isempty(contexts) ? objects : contexts[end].objects

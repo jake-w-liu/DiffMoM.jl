@@ -171,6 +171,14 @@ function _artwork_transform(shape::_ArtworkShape;origin=(0.,0.),rotation=0.,scal
     return _ArtworkTransform(shape,matrix,_artwork_inverse_matrix(matrix),(Float64(origin[1]),Float64(origin[2])))
 end
 
+# One transform instead of several. Each depth of nested transforms, for
+# example for blocks in blocks, would be a type of its own to compile.
+_artwork_merged(s::_ArtworkShape)=s
+function _artwork_merged(s::_ArtworkTransform{<:_ArtworkTransform})
+    inner=s.shape;origin=s.matrix*SVector(inner.origin)+SVector(s.origin)
+    return _artwork_merged(_ArtworkTransform(inner.shape,s.matrix*inner.matrix,inner.inverse*s.inverse,Tuple(origin)))
+end
+
 _artwork_contains(::_ArtworkEmpty,x,y)=false
 _artwork_contains(s::_ArtworkCircle,x,y)=_artwork_canonical_contains(s,Float64(x),Float64(y))
 @inline function _artwork_point_on_segment(ax,ay,bx,by,x,y)

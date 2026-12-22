@@ -322,6 +322,7 @@ function read_odb_features(path::AbstractString;layer::AbstractString=basename(d
         payload=required;report()
     end
     function emit(shape,dark,attributes)
+        shape=_artwork_merged(shape)
         reserve(_checked_payload_sum("ODB feature payload",256,Base.summarysize(shape),
             Base.summarysize(attributes)),"ODB feature geometry and attributes")
         _artwork_object!(objects,layer,shape,dark,attributes,max_objects)
@@ -822,7 +823,7 @@ function read_odb(path::AbstractString;step=nothing,layers=nothing,
                 datum=parse.(Float64,child.attributes["ODB.datum"])
                 for j in 0:ny-1,i in 0:nx-1,object in child.objects
                     displacement=transform.matrix*SVector(i*dx-datum[1],j*dy-datum[2])+SVector(x,y)
-                    shape=_odb_orientation(object.shape,mirror ? 9 : 8,angle,Tuple(displacement))
+                    shape=_artwork_merged(_odb_orientation(object.shape,mirror ? 9 : 8,angle,Tuple(displacement)))
                     _artwork_object!(objects,flip ? mapping[object.layer] : object.layer,shape,object.dark,object.attributes,max_objects)
                 end
             end

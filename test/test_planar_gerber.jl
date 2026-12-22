@@ -259,6 +259,22 @@ end
     end
 end
 
+@testset "Gerber blocks in blocks" begin
+    # The same pads from a repeated block in a block and one by one. The inner
+    # block is mirrored in x and then turned by 90 degrees.
+    point(x,y)="X$(round(Int,1e6x))Y$(round(Int,1e6y))"
+    pads=((0,0),(1.2,.4),(.3,-.8));copies=[(x,y) for x in (0,3.1) for y in (0,2.7)]
+    inner="%ADD10R,.6X.2*%%ABD20*%D10*"*join(point(p...)*"D03*" for p in pads)*"%AB*%"
+    outer="%ABD21*%%LMX*%%LR90*%D20*"*point(.5,1.5)*"D03*%LMN*%%LR0*%%AB*%"
+    nested=_test_gerber_text(inner*outer*"%SRX2Y2I3.1J2.7*%D21*"*point(1,.5)*"D03*%SR*%M02*")
+    single=_test_gerber_text("%ADD10R,.2X.6*%D10*"*
+        join(point(1.5+u-y,2+v-x)*"D03*" for (u,v) in copies for (x,y) in pads)*"M02*")
+    @test typeof.(getproperty.(nested.objects,:shape))==typeof.(getproperty.(single.objects,:shape))
+    grid=CellGrid(6e-3,6e-3,97,97)
+    mask=artwork_cell_masks(nested,grid)["metal"]
+    @test count(mask)>0 && mask==artwork_cell_masks(single,grid)["metal"]
+end
+
 @testset "Gerber file attribute for negative polarity" begin
     # A plane layer: the drawn circle is a clearance of 1 mm.
     grid=CellGrid(4e-3,4e-3,40,40);flash="%ADD10C,1*%D10*X2000000Y2000000D03*M02*"
