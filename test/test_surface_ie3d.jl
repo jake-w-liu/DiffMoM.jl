@@ -327,19 +327,11 @@ end
         mesh, rwg, 1.0 + 1000.0im;
         quad_order=1, singular_quad_order=1)
     @test_throws OverflowError growing_K_mf[1, 1]
-    growing_dense_error = try
-        assemble_magnetic_field_operator_3d(
+    @test_throws OverflowError(
+        "magnetic-field operator entry (1, 1) is outside the representable " *
+        "ComplexF64 range") assemble_magnetic_field_operator_3d(
             mesh, rwg, 1.0 + 1000.0im;
             quad_order=1, singular_quad_order=1)
-        nothing
-    catch err
-        err
-    end
-    @test growing_dense_error isa CompositeException
-    @test occursin(
-        "outside the ComplexF64 range",
-        sprint(showerror, growing_dense_error),
-    )
     vertex_incidence = zeros(Int, nvertices(mesh))
     for vertex in mesh.tri
         vertex_incidence[vertex] += 1
