@@ -298,7 +298,7 @@ function planar_project_layout(project::PlanarProject;freq::Real=1e9,grid=nothin
                 throw(ArgumentError("axial source span lies outside the grid"))
             for c in firstcell:lastcell
                 i=mod1(c,cellgrid.nx);j=(c-1)÷cellgrid.nx+1
-                _p2_point_in_poly(_P2((i-.5)*cellgrid.dx,(j-.5)*cellgrid.dy),via.vertices,
+                _p2_point_in_poly(_P2(_planar_sample(cellgrid,1,i),_planar_sample(cellgrid,2,j)),via.vertices,
                     1e-10*min(cellgrid.dx,cellgrid.dy)) ||
                     throw(ArgumentError("axial source span lies outside its named via footprint"))
             end

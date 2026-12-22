@@ -47,6 +47,14 @@ end
     @test solve_planar_project(via,1e9;mx=16,my=12).em isa PlanarCalibratedResult
     via.data["ports"][1]["cells"]=[1,1]
     @test_throws ArgumentError planar_project_layout(via)
+    # A cell whose centre lies on the right edge of a via belongs to the next via.
+    via.data["vias"][1]["vertices"]=[[1.,.5],[1.75,.5],[1.75,1.],[1.,1.]]
+    push!(via.data["vias"],Dict("name"=>"next","tech_layer"=>"hole",
+        "vertices"=>[[1.75,.5],[2.5,.5],[2.5,1.],[1.75,1.]]))
+    via.data["ports"][1]["cells"]=[9,9]
+    @test planar_project_layout(via).layout.problem.ports[1].cells==9:9
+    via.data["ports"][1]["cells"]=[9,10]
+    @test_throws "outside its named via footprint" planar_project_layout(via)
     for specification in (
             Dict("type"=>"capacitor","value"=>"=1e-12*(freq/1e8)"),
             Dict("type"=>"inductor","value"=>"1 nH"),
