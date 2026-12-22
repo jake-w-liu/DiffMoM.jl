@@ -42,12 +42,15 @@ end
 layout_test_element(kind,points;layer=1,fields=())=vcat(layout_test_record(kind,0),
     layout_test_record(13,2,layout_test_u16(layer)),layout_test_record(14,2,layout_test_u16(0)),
     (layout_test_record(f...) for f in fields)...,layout_test_record(16,3,layout_test_xy(points)),layout_test_record(17,0))
+layout_test_path(points,width)=layout_test_element(9,points;fields=((15,3,layout_test_i32(width)),))
 layout_test_boundary(points;layer=1)=layout_test_element(8,hcat(points,points[:,1]);layer)
 layout_test_cell(name,elements...)=vcat(layout_test_record(5,2,zeros(UInt8,24)),
     layout_test_record(6,6,layout_test_string(name)),elements...,layout_test_record(7,0))
 layout_test_library(cells...)=vcat(layout_test_record(0,2,layout_test_u16(600)),
     layout_test_record(1,2,zeros(UInt8,24)),layout_test_record(2,6,layout_test_string("TEST")),
     layout_test_record(3,5,vcat(layout_test_real(1e-3),layout_test_real(1e-9))),cells...,layout_test_record(4,0))
+layout_test_dxf(entities...)="0\nSECTION\n2\nHEADER\n9\n\$INSUNITS\n70\n4\n0\nENDSEC\n0\nSECTION\n2\nENTITIES\n"*
+    join(entities)*"0\nENDSEC\n0\nEOF\n"
 layout_test_read(reader,content;kw...)=mktempdir() do dir
     file=joinpath(dir,"layout"); write(file,content); reader(file;kw...)
 end
@@ -79,6 +82,22 @@ layout_test_cells(elements::Vector{UInt8}...)=layout_test_cells(layout_test_read
     @test_throws ArgumentError layout_test_cells(um([0 10 10 0;0 10 0 9]))
     @test_throws ArgumentError layout_test_cells(um([10 10 5 0 0 10 10 15 15 5 5 5;5 10 10 10 0 0 5 5 15 15 10 5]))
     @test_throws ArgumentError layout_test_cells(um([0 10 10 0 0 3 3 7 7 3 3 0;0 0 10 10 5 5 3 3 7 7 5 5]))
+end
+
+@testset "Drawn paths with small bends" begin
+    # Two parts of 50 um with a bend of 5.7 degrees, 6 um wide. The join at the
+    # bend has an area of 0.45 um^2 and covers no cell center.
+    @test abs(layout_test_cells(layout_test_path([50000 100000 149750;100000 100000 105000],6000))-600)<=12
+    # Wide DXF polyline: 50 um straight, a quarter circle of radius 20 um, 30 um.
+    vertex(x,y,bulge=0)="10\n$x\n20\n$y\n42\n$bulge\n"
+    line="0\nLWPOLYLINE\n8\nCu\n90\n4\n70\n0\n43\n0.006\n"*vertex(.02,.1)*vertex(.07,.1,tan(pi/8))*vertex(.09,.12)*vertex(.09,.15)
+    for curve_tolerance in (1e-7,1e-9)
+        document=layout_test_read(read_dxf,layout_test_dxf(line);curve_tolerance)
+        @test abs(layout_test_cells(document)-6*(80+10pi))<=12
+    end
+    # A path that covers no cell center at all, and one that leaves the box.
+    @test_throws ArgumentError layout_test_cells(layout_test_path([50100 50900;100000 100000],100))
+    @test_throws ArgumentError layout_test_cells(layout_test_path([50000 100000 100000;100000 100000 230000],6000))
 end
 
 @testset "GDSII/DXF physical layout import" begin

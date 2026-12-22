@@ -5,11 +5,15 @@ import LinearAlgebra: det
 export LayoutPolygon, PlanarLayoutDocument, read_gdsii, read_dxf
 export layout_planar_layout, layout_planar_problem
 
-"""Filled layout polygon with its original layer/datatype key and SI vertices."""
+"""Filled layout polygon with its original layer/datatype key and SI vertices.
+The pieces of one drawn path (straight parts, joins and caps) share a positive
+number `element`; it is zero for a polygon of its own."""
 struct LayoutPolygon
     layer::Union{String,Tuple{Int,Int}}
     vertices::Matrix{Float64}
+    element::Int
 end
+LayoutPolygon(layer,vertices)=LayoutPolygon(layer,vertices,0)
 """Flattened planar layout with SI polygons and retained text/point annotations."""
 struct PlanarLayoutDocument
     source::String
@@ -29,11 +33,11 @@ function _gds_real(b,i)
 end
 _gds_string(b)=String(collect(Iterators.takewhile(!iszero,b)))
 
-function _layout_polygon!(out,key,vertices,max_elements)
+function _layout_polygon!(out,key,vertices,max_elements;element=0)
     size(vertices,1)==2 && size(vertices,2)>=3 && all(isfinite,vertices) ||
         throw(ArgumentError("layout polygon requires finite 2D vertices"))
     length(out)<max_elements || throw(ArgumentError("layout exceeds max_elements"))
-    push!(out,LayoutPolygon(key,Matrix{Float64}(vertices)))
+    push!(out,LayoutPolygon(key,Matrix{Float64}(vertices),element))
 end
 
 function _layout_curve_count(angle,half_step_sine,max_bytes;extra_vertex=0,minimum=1)
@@ -82,7 +86,7 @@ function _layout_stroke!(out,key,points,width,pathtype,tolerance,max_elements;
     width>0 || throw(ArgumentError("zero-width paths cannot form planar metal"))
     size(points,2)>=2 || throw(ArgumentError("path needs two points"))
     pathtype in (0,1,2,4) || throw(ArgumentError("unsupported GDSII path type $pathtype"))
-    h=width/2; n=size(points,2)
+    h=width/2; n=size(points,2); element=length(out)+1
     for i in 1:(closed ? n : n-1)
         next=i==n ? 1 : i+1
         a=copy(points[:,i]); b=copy(points[:,next]); d=b-a; length=norm(d)
@@ -90,7 +94,7 @@ function _layout_stroke!(out,key,points,width,pathtype,tolerance,max_elements;
         tangent=d/length; normal=[-tangent[2],tangent[1]]
         !closed && i==1 && (a-=(pathtype==2 ? h : pathtype==4 ? begin_extension : 0.)*tangent)
         !closed && i==n-1 && (b+=(pathtype==2 ? h : pathtype==4 ? end_extension : 0.)*tangent)
-        _layout_polygon!(out,key,hcat(a+h*normal,b+h*normal,b-h*normal,a-h*normal),max_elements)
+        _layout_polygon!(out,key,hcat(a+h*normal,b+h*normal,b-h*normal,a-h*normal),max_elements;element)
     end
     # Miter joins close the outer corner without filling the path's interior.
     for i in (closed ? (1:n) : (2:n-1))
@@ -103,11 +107,11 @@ function _layout_stroke!(out,key,points,width,pathtype,tolerance,max_elements;
         denom=1+dot(u,w)
         denom>1e-12 || throw(ArgumentError("path doubles back at a join"))
         miter=v+h*(n1+n2)/denom
-        _layout_polygon!(out,key,hcat(v,v+h*n1,miter,v+h*n2),max_elements)
+        _layout_polygon!(out,key,hcat(v,v+h*n1,miter,v+h*n2),max_elements;element)
     end
     if pathtype==1 && !closed
-        _layout_polygon!(out,key,_layout_circle(points[:,1],h,tolerance;max_bytes),max_elements)
-        _layout_polygon!(out,key,_layout_circle(points[:,end],h,tolerance;max_bytes),max_elements)
+        _layout_polygon!(out,key,_layout_circle(points[:,1],h,tolerance;max_bytes),max_elements;element)
+        _layout_polygon!(out,key,_layout_circle(points[:,end],h,tolerance;max_bytes),max_elements;element)
     end
 end
 
@@ -408,6 +412,17 @@ function read_dxf(path::AbstractString;unit_m=nothing,curve_tolerance=nothing,ci
     return PlanarLayoutDocument(abspath(path),polygons,annotations,unit)
 end
 
+# Whether a piece of a path covers a cell center. A piece that leaves the box
+# counts as well, its own footprint reports that. `sheet` starts and ends empty.
+function _layout_piece_covers!(sheet,grid,vertices)
+    x0,x1=extrema(@view vertices[1,:]); y0,y1=extrema(@view vertices[2,:])
+    tol=1e-10*min(grid.dx,grid.dy)
+    -tol<=x0 && x1<=grid.a+tol && -tol<=y0 && y1<=grid.b+tol || return true
+    rasterize_poly!(sheet,grid,@view(vertices[1,:]),@view(vertices[2,:]))
+    covers=any(sheet.mask); fill!(sheet.mask,false)
+    return covers
+end
+
 """Map drawing layers to a physical solve-ready [`PlanarLayout`](@ref).
 An integer mapping creates a PEC sheet on that interface. A named tuple
 `(interface=1,metal="Cu")` preserves a conductor model from `metals`.
@@ -416,8 +431,10 @@ An integer mapping creates a PEC sheet on that interface. A named tuple
 The optional fourth tuple entry selects `:ring`, `:vertices`, or `:center`
 meshing instead of the full footprint.
 `nothing` explicitly skips a drawing layer; unknown mappings and geometry
-lost at the selected grid fail. `origin` is subtracted after the dimensionless
-`linear_transform` acts on SI coordinates, so drawing-axis reflection is explicit.
+lost at the selected grid fail. A drawn path is lost if none of its pieces
+covers a cell center; the joins at small bends often cover none.
+`origin` is subtracted after the dimensionless `linear_transform` acts on
+SI coordinates, so drawing-axis reflection is explicit.
 Holes may be joined to the outline of their polygon by cut lines, as in GDSII.
 Use `solve_planar(layout,f)` to evaluate the preserved material models."""
 function layout_planar_layout(layout::PlanarLayoutDocument,stack::PlanarStackup,grid::CellGrid,
@@ -431,10 +448,16 @@ function layout_planar_layout(layout::PlanarLayoutDocument,stack::PlanarStackup,
     size(linear_transform)==(2,2) && all(isfinite,linear_transform) && !iszero(det(linear_transform)) ||
         throw(ArgumentError("layout transform must be a finite nonsingular 2x2 matrix"))
     polygons=PlanarShapePolygon[]; vias=PlanarShapeVia[]
+    paths=Dict{Int,Bool}(); footprint=sheet_level(0,grid.nx,grid.ny)
     for (index,polygon) in enumerate(layout.polygons)
         haskey(layer_map,polygon.layer) || throw(ArgumentError("unmapped drawing layer $(polygon.layer)"))
         mapping=layer_map[polygon.layer]; mapping===nothing && continue
         transformed=linear_transform*polygon.vertices.-collect(origin)
+        if polygon.element>0
+            covers=_layout_piece_covers!(footprint,grid,transformed)
+            paths[polygon.element]=covers || get(paths,polygon.element,false)
+            covers || continue
+        end
         v=[_P2(transformed[:,i]) for i in axes(transformed,2)]
         name="imported_$index"
         if mapping isa Integer
@@ -465,6 +488,7 @@ function layout_planar_layout(layout::PlanarLayoutDocument,stack::PlanarStackup,
             throw(ArgumentError("invalid drawing-layer mapping"))
         end
     end
+    all(values(paths)) || throw(ArgumentError("a drawn path vanished at this grid resolution"))
     shape=PlanarShape("imported",polygons,vias,PlanarPin[],Dict{String,Float64}())
     return build_planar_layout(stack,grid,[shape],ports;metals=metals,via_types=via_types,max_bytes=max_bytes)
 end
