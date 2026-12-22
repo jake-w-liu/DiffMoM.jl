@@ -205,6 +205,14 @@ end
         commented=planar_spice_model(planar_read_spice(path),"line")
         @test only(values(commented.lines)).r==12.45
         @test occursin("retained comment",only(values(commented.lines)).model_card.text)
+        # `type(name=value ...)` without a blank is the general model form.
+        write(path,body("O1 a ga b gb m\n.model m LTRA(R=12.45 C=.468p LEN=16)"))
+        joined=only(values(planar_spice_model(planar_read_spice(path),"line").lines))
+        @test (joined.r,joined.c,joined.length)==(12.45,.468e-12,16.)
+        write(path,".subckt line a ga b gb\nW1 a ga b gb RLGCMODEL=m N=1 L=.02\n"*
+            ".model m W(MODELTYPE=RLGC N=1 Lo=2.5e-7 Co=1e-10)\n.ends line\n")
+        joined=only(values(planar_spice_model(planar_read_spice(path),"line").coupled))
+        @test (only(joined.l),only(joined.c),joined.length)==(2.5e-7,1e-10,.02)
         # Several independent small line instances keep separate namespaces.
         write(path,".subckt cell a ga b gb\nT1 a ga b gb Z0=50 TD=1n\n.ends cell\n.subckt line p1 g1 p2 g2\n"*
             join(("X$i a$i ga$i b$i gb$i cell\n" for i in 1:128))*".ends line\n")

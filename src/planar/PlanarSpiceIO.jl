@@ -238,6 +238,11 @@ function planar_read_spice(path::AbstractString;root=dirname(abspath(path)),max_
                 push!(includes,(full,line,String(text),String(name)))
                 visit(joinpath(dirname(full),name),depth+1)
             else
+                # The parameter list may follow the model type without a blank.
+                if lowercase(first(fields))==".model" && length(fields)>=3 && occursin(r"^[^(]+\(",fields[3])
+                    type,list=split(fields[3],'(';limit=2)
+                    splice!(fields,3,[String(type),"("*list])
+                end
                 b.records+=1;b.records<=max_records || throw(ArgumentError("SPICE record count exceeds limit"))
                 _spice_reserve!(b,256+128length(fields)+2ncodeunits(text))
                 push!(cards,_SpiceCard(full,line,text,fields))
