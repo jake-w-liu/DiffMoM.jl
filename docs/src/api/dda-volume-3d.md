@@ -596,8 +596,11 @@ methods are available:
   `eps_r` and `mu_r` specifications. Voxels with unequal edges are treated as in
   `dda_polarizabilities`.
 - `em_dda_polarizabilities(grid, k0, alpha6; radiative_correction=false)`:
-  coerce explicit per-voxel `6x6` polarizabilities (a single matrix, a
-  `BianisotropicPolarizability3D`, or a vector of either).
+  explicit per-voxel `6x6` polarizabilities (a single matrix, a
+  `BianisotropicPolarizability3D`, or a vector of either). With
+  `radiative_correction=true` they become
+  `alpha6 * inv(I + im * k0^3 / (6pi) * alpha6)`, so leave the correction off if
+  your polarizabilities already contain the radiation reaction.
 - `em_dda_polarizabilities(grid, k0, material; radiative_correction=false, eta0=376.730313668)`:
   build from a `BianisotropicMaterial3D` (or a vector of them); see
   [material-models-3d.md](material-models-3d.md).

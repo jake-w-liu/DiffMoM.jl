@@ -316,8 +316,14 @@ end
 
 function em_dda_polarizabilities(grid::VoxelGrid3D, k0::Real, alpha6;
                                  radiative_correction::Bool=false)
-    _finite_nonnegative_k0_3d(k0)
-    return _coerce_alpha6_3d(alpha6, grid.nvoxels)
+    k = _finite_nonnegative_k0_3d(k0)
+    alpha = _coerce_alpha6_3d(alpha6, grid.nvoxels)
+    radiative_correction || return alpha
+    reaction = 1im * k^3 / (6pi)
+    corrected = [value / (I + reaction * value) for value in alpha]
+    all(value -> all(isfinite, value), corrected) || throw(OverflowError(
+        "a radiation-corrected 6x6 polarizability is outside the representable ComplexF64 range."))
+    return corrected
 end
 
 function em_dda_polarizabilities(grid::VoxelGrid3D, k0::Real,
@@ -506,11 +512,12 @@ function em_dda_operator_3d(grid::VoxelGrid3D, k0::Real, eps_r, mu_r;
 end
 
 """
-    em_dda_operator_3d(grid, k0, alpha6)
+    em_dda_operator_3d(grid, k0, alpha6; radiative_correction=false)
 
 Construct a matrix-free coupled electric-magnetic DDA operator from explicit
-per-voxel `6 x 6` polarizabilities. Use `BianisotropicMaterial3D` when starting
-from a normalized bianisotropic constitutive tensor instead.
+per-voxel `6 x 6` polarizabilities. `radiative_correction=true` adds the
+radiation reaction to them. Use `BianisotropicMaterial3D` when starting from a
+normalized bianisotropic constitutive tensor instead.
 """
 function em_dda_operator_3d(grid::VoxelGrid3D, k0::Real, alpha6;
                             radiative_correction::Bool=false)
@@ -973,6 +980,7 @@ end
 
 Solve coupled electric-magnetic volume DDA from explicit `6 x 6`
 polarizabilities. Use this for bianisotropic voxel polarizabilities.
+`radiative_correction=true` adds the radiation reaction to them.
 """
 function solve_em_dda_3d(grid::VoxelGrid3D, k0::Real, alpha6,
                          E_inc::AbstractVector, H_inc::AbstractVector;
