@@ -43,6 +43,18 @@ include(joinpath(@__DIR__, "helpers", "floating_project.jl"))
     p.data["ports"][1]["refplane"]=Dict("length"=>".1 mm","zc"=>50.,"gamma"=>"=complex(0,freq/1e8)")
     @test solve_planar_project(p,1e9;mx=36,my=24).em isa PlanarCalibratedResult
     @test_throws ArgumentError planar_project_layout(p;max_bytes=1)
+    # The bridge is one sheet with the whole film, with and without other
+    # polygons that carry half of the same film on each face.
+    plated=_floating_project();plated.data["ports"][1]["bridge_metal"]="plate"
+    plated.data["metals"]["plate"]=Dict("type"=>"thick","conductivity"=>"1e5 S/m","thickness"=>"10 um")
+    for other in (false,true)
+        other && push!(plated.data["polygons"],Dict("name"=>"other","level"=>1,"metal"=>"plate",
+            "vertices"=>[[0.,0.],[.5,0.],[.5,.5],[0.,.5]]))
+        layout=planar_project_layout(plated;freq=1e6).layout
+        sheet=findfirst(s->s.mask[6,4],layout.problem.sheets)
+        zs=layout.materials[layout.sheet_materials[sheet][6,4]](1e6)
+        @test real(zs)≈1/(1e5*10e-6) rtol=1e-6
+    end
     invalid=_floating_project();invalid.data["ports"][1]["ref_edge"]=4
     @test_throws ArgumentError planar_project_layout(invalid)
     invalid=_floating_project();invalid.data["ports"][1]["source_edge"]=2

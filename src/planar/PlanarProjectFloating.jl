@@ -33,7 +33,10 @@ function _project_floating_layout(project,layout,entries,ordinary;variables,max_
         next[built.old_port_map,:].=C;next[built.port_index,k]=1
         C=next;source=built.problem;metadata[k]=source.ports[built.port_index]
         metal=spec.metal
-        id=findfirst(==(metal),names)
+        # Thick polygons carry half of the film on each face. The bridge is
+        # one sheet with the whole film, so it cannot share their entry.
+        thick=get(get(_project_metals(project),metal,Dict()),"type","")=="thick"
+        id=thick ? nothing : findfirst(==(metal),names)
         if id===nothing
             push!(names,metal)
             push!(materials,lowercase(metal)=="pec" ? 0. :
