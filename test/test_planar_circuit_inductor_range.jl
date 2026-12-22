@@ -83,5 +83,24 @@ end
         @test result.y===nothing
         @test all(isfinite,result.voltages) && all(isfinite,result.currents)
     end
+    # An ideal connection has no admittance for any reference impedances:
+    # zero resistance, common node, scattering thru, half wavelength.
+    thru=ComplexF64[0 1;1 0]
+    connections=(c->circuit_add_rlc!(c,1,2;r=0.),c->circuit_add_network!(c,[1,2],thru;z0=50.),
+        c->circuit_add_line!(c,[1,2],70.,1im*pi),c->circuit_add_transformer!(c,[(1,0),(2,0)],3.))
+    for refs in ([50.,50.],[37.1,51.7],[10. + 5im,75. - 20im],[5.,400.]),connect in connections
+        circuit=PlanarCircuit(2,[1,2];z0=refs);connect(circuit)
+        @test solve_planar_circuit(circuit,1e9).y===nothing
+        common=PlanarCircuit(1,[1,1];z0=refs);circuit_add_rlc!(common,1,0;r=50.)
+        @test solve_planar_circuit(common,1e9).y===nothing
+    end
+    # Small finite impedances keep theirs, also beside an ordinary port.
+    for r in (1.,1e-3,1e-6,1e-9)
+        circuit=PlanarCircuit(2,[1,2];z0=[37.1,51.7]);circuit_add_rlc!(circuit,1,2;r)
+        @test solve_planar_circuit(circuit,1e9).y*r≈[1 -1;-1 1] atol=1e-4
+    end
+    circuit=PlanarCircuit(2,[1,2];z0=[37.1,51.7])
+    circuit_add_rlc!(circuit,1,0;r=1e-20);circuit_add_rlc!(circuit,2,0;r=20.)
+    @test solve_planar_circuit(circuit,1e9).y≈[1e20 0;0 .05] rtol=1e-12
 end
 end

@@ -188,8 +188,9 @@ end
 """Circuit result: `s` is the external power-wave response, `voltages`
 are node potentials, `currents` are external currents into the circuit,
 and `y` is the port admittance when it has a finite ComplexF64
-representation. An ideal thru/short or an impedance below that range can
-have a finite S response with `y=nothing`.
+representation. An ideal thru/short, or an impedance below that range or
+below the rounding errors of the port voltages, has a finite S response
+with `y=nothing`.
 `gauge_nodes` lists coordinate anchors selected for floating circuit
 components; their zero potential does not add a physical ground path."""
 struct PlanarCircuitResult
@@ -580,9 +581,21 @@ function solve_planar_circuit(circuit::PlanarCircuit,f::Real;
                      (negative == 0 ? 0.0im : voltages[negative,q])
     end
     F = lu(Vports;check=false)
-    Y = issuccess(F) ? Matrix{ComplexF64}(currents / F) : nothing
+    Y = issuccess(F) && _circuit_independent_voltages(Vports,N) ?
+        Matrix{ComplexF64}(currents / F) : nothing
     Y!==nothing && !all(isfinite,Y) && (Y=nothing)
     return PlanarCircuitResult(Float64(f),S,Y,voltages,currents,gauges,refs)
+end
+
+# Ideal connections make the port voltages linearly dependent. Rounding in
+# the solution of N equations leaves small differences between them, which
+# are no finite admittance: ask for about three certain digits. Row and
+# column scaling keeps the small voltage of a nearly shorted port valid.
+function _circuit_independent_voltages(voltages,N)
+    scaled=voltages./maximum(abs,voltages;dims=2)
+    scaled./=maximum(abs,scaled;dims=1)
+    sigma=LinearAlgebra.svdvals!(scaled)
+    return last(sigma)>1000N*eps(Float64)*first(sigma)
 end
 
 """Sweep the external power-wave S-matrix of a combined circuit/EM model."""
