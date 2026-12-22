@@ -973,6 +973,26 @@ end
     end
 end
 
+@testset "native edge vias and component blocks are not skipped" begin
+    source=replace(read(joinpath(@__DIR__,"fixtures","native_gndref_probes","pinonly_below.son"),String),"\r\n"=>"\n")
+    mktempdir() do dir
+        project(text)=(path=joinpath(dir,"project.son");write(path,text);read_sonnet_project(path))
+        failure(f)=try f();"" catch error;sprint(showerror,error) end
+        plain=project(source)
+        @test length(plain.components)==1
+        # The order of the rows of a block carries no meaning.
+        moved=project(replace(source,r"\n(ID \d+)\n([^\n]+)\n"=>s"\n\2\n\1\n"))
+        @test uppercase(moved.components[1][2].tokens[1])!="ID"
+        @test solve_sonnet_project(moved,1e9;raw=true).s==solve_sonnet_project(plain,1e9;raw=true).s
+        @test occursin("exactly one ID",failure(()->project(replace(source,r"\nID \d+\n"=>"\n"))))
+        # The project opens, but a solve without its edge vias must not succeed.
+        text=replace(source,"\nNUM "=>"\nEVIA1\nPOLY 1 1\n1\nTOLEVEL GND\nNUM ";count=1)
+        message=failure(()->solve_sonnet_project(project(text),1e9;raw=true))
+        line=findfirst(==("EVIA1"),split(text,'\n'))
+        @test occursin("edge vias",message) && occursin(":$line:",message)
+    end
+end
+
 @testset "Native CUP calibration-group solve (E2)" begin
     # Lite 18.53 archived evidence: an interior open-edge simplified
     # co-calibrated port de-embeds a pure lumped launch-junction

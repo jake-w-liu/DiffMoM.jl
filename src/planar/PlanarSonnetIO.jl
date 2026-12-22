@@ -385,14 +385,17 @@ function _sonnet_read_records(source::String,records::Vector{SonnetRecord})
             i=j
         elseif uppercase(r.tokens[1])=="CUPGRP"
             _sonnet_error(source,r.line,"CUPGRP calibration group requires its co-calibrated port adapter")
-        elseif uppercase(r.tokens[1])=="SMD" && i+1<ni && uppercase(geo[i+1].tokens[1])=="ID"
+        elseif uppercase(r.tokens[1])=="SMD"
             j=i+1
             while j<ni && !(length(geo[j].tokens)==1 && uppercase(geo[j].tokens[1])=="END")
                 j+=1
             end
             j<ni || _sonnet_error(source,r.line,"unterminated SMD component")
             cr=geo[i:j]
-            count(x->uppercase(x.tokens[1])=="TYPE",cr)==1 || _sonnet_error(source,r.line,"component requires exactly one TYPE")
+            for tag in ("ID","TYPE")
+                count(x->uppercase(x.tokens[1])==tag,cr)==1 ||
+                    _sonnet_error(source,r.line,"component requires exactly one $tag")
+            end
             push!(components,cr); i=j+1
         else
             i+=1
@@ -2670,6 +2673,10 @@ function _sonnet_stack_geometry(p::SonnetProject,freq::Real,grid,variables;
         expand_thick::Bool=true,max_bytes::Integer=_default_max_dense_payload_bytes())
     isfinite(freq) && freq>0 || throw(ArgumentError("frequency must be positive and finite"))
     freq=_circuit_stored_real(freq,"native geometry frequency")
+    # Without its edge vias the project would be solved as another circuit.
+    edgevia=findfirst(r->_sonnet_ieq(r.tokens[1],"EVIA1"),p.records)
+    edgevia===nothing || _sonnet_error(p.source,p.records[edgevia].line,
+        "edge vias (EVIA1) are not supported; draw a via polygon along that edge")
     if !(variables isa SonnetScalarVariables) && _sonnet_has_scalar_tables(p)
         variables=_sonnet_scalar_variables(p,variables)
         p=_sonnet_scalar_project(p,variables)
@@ -2735,8 +2742,8 @@ anisotropy fields are parsed but inert. The internal material details used by
 `solve_sonnet_project` additionally preserve supported sheet models, physical
 two-face TMM geometry, and constant VOL/ARR resistance-per-via loss.
 Independent anchored/symmetric unscaled X/Y geometry dimensions are supported.
-Co-calibration, other geometry-variable modes, dielectric bricks, general via
-skin loss and unsupported material semantics reject explicitly. Components
+Co-calibration, other geometry-variable modes, dielectric bricks, edge vias,
+general via skin loss and unsupported material semantics reject explicitly. Components
 require the circuit wrapper. Parsed unsupported data remain in `SonnetProject`.
 `max_bytes` bounds owned raster masks, material maps, source and basis workspace
 before allocation. It uses the same raw-payload convention as `solve_planar`.
