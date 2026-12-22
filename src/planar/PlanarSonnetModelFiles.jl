@@ -339,27 +339,18 @@ function _sonnet_files_data_payload(data)
         _subdivision_retained_payload(data.s),_subdivision_retained_payload(data.z0),
         _subdivision_retained_payload(data.reference_series),256+128length(data.s)+2sum(ncodeunits,data.port_names))
 end
+# What the raster of a project with components needs before its masks exist.
+# The basis is counted later, when they do.
 function _sonnet_files_geometry_payload(p,grid)
-    nx,ny=if grid===nothing
-        hx=tryparse(Int,p.box[4]);hy=tryparse(Int,p.box[5])
-        hx!==nothing && hy!==nothing && hx>0 && hy>0 && iseven(hx) && iseven(hy) ||
-            throw(ArgumentError("native BOX half-cell counts must be positive even integers"))
-        hx÷2,hy÷2
-    else
-        grid isa Tuple && length(grid)==2 && all(x->x isa Integer && !(x isa Bool) && 0<x<=typemax(Int),grid) ||
-            throw(ArgumentError("native component grid must contain two positive machine integers"))
-        Int(grid[1]),Int(grid[2])
-    end
-    # Upper bounds include thick-face expansion, native/synthetic via masks,
-    # all rooftop/via basis indices and physical voltage contractions.
-    nl=BigInt(length(p.layers))+2length(p.polygons)
-    ns=BigInt(2length(p.polygons)+1)
+    nx,ny=_sonnet_raster_grid(p,grid)
     np=BigInt(length(p.ports))+sum(count(r->uppercase(first(r.tokens))=="SMDP",c) for c in p.components;init=0)
-    cells=BigInt(nx)*ny
-    rawports=BigInt(length(p.ports))+np*max(nl,1)
-    needed=BigInt(4096)+cells*(BigInt(128)*ns+BigInt(256)*max(nl,1)*max(np,1))+
-        BigInt(32)*rawports*max(np,1)+BigInt(512)*rawports
-    return _checked_payload_sum("native component geometry preflight",needed)
+    # The ground column of a pin can pass every layer.
+    rawports=length(p.ports)+np*length(p.layers)
+    return _checked_payload_sum("native component geometry preflight",4096,
+        _sonnet_raster_source_workspace(p),_sonnet_raster_mask_workspace(p,(;nx,ny)),
+        # Second face, side wall and masks of a thick polygon.
+        24BigInt(_sonnet_raster_thick(p))*nx*ny,
+        512rawports,32rawports*np)
 end
 
 include("PlanarSonnetProjectFiles.jl")

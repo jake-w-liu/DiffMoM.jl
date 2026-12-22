@@ -1,6 +1,5 @@
 # Raster lowering owns masks, material maps, source metadata and basis arrays.
-# These estimates use the actual physical sheet levels and via spans, rather
-# than the component adapter's polygon-by-grid worst-case estimate.
+# These estimates use the actual physical sheet levels and via spans.
 function _sonnet_raster_grid(p,grid)
     hx=tryparse(Int,p.box[4]);hy=tryparse(Int,p.box[5])
     hx!==nothing && hy!==nothing && hx>0 && hy>0 && iseven(hx) && iseven(hy) ||
@@ -12,15 +11,16 @@ function _sonnet_raster_grid(p,grid)
     return (Int(grid[1]),Int(grid[2]))
 end
 
+_sonnet_raster_thick(p)=count(q->q.kind===:sheet && 0<=q.material<length(p.metals) &&
+    length(p.metals[q.material+1])>=3 && p.metals[q.material+1][3]=="TMM",p.polygons)
+
 function _sonnet_raster_source_workspace(p)
     # Coordinate movement and wall normalization can copy vertices. TMM can
     # add two polygons per sheet and split host-layer records. Reserve their
     # bounded source workspace before calling those transformations.
-    thick=count(q->q.kind===:sheet && 0<=q.material<length(p.metals) &&
-        length(p.metals[q.material+1])>=3 && p.metals[q.material+1][3]=="TMM",p.polygons)
     rowbytes=maximum(row->sum(t->64+ncodeunits(t),row;init=0),p.layers;init=0)
     return _checked_payload_sum("native raster source workspace",
-        3BigInt(_sonnet_scalar_project_payload(p)),2BigInt(thick)*rowbytes)
+        3BigInt(_sonnet_scalar_project_payload(p)),2BigInt(_sonnet_raster_thick(p))*rowbytes)
 end
 
 function _sonnet_raster_mask_workspace(p,grid;surfaces::Bool=true)

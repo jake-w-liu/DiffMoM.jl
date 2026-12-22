@@ -97,6 +97,18 @@ end
     end
 end
 
+@testset "The geometry preflight follows the metal levels of the project" begin
+    # Installed examples of 43000 and 786000 cells. An array for every polygon,
+    # layer and pin would be 3.3 and 10.4 GB; their models keep 2 and 29 MB.
+    for name in ("component_lpf","rfid_tag_lite")
+        p=read_sonnet_project(joinpath(@__DIR__,"fixtures","native_sonnet_geometry_variables",
+            "compatibility",name*".son"))
+        model=sonnet_component_model(p,1e9;max_bytes=2*10^9)
+        needed=DiffMoM._sonnet_files_geometry_payload(p,nothing)
+        @test Base.summarysize((model.problem.sheets,model.problem.vias,model.sheet_zs))<=needed<10^8
+    end
+end
+
 @testset "Native FLOAT uses shared stored IDEAL units and preflight" begin
     waves=ComplexF64[.3+.2im,-.1im]
     @testset "Equivalent physical units, oriented source nodes and currents" begin
