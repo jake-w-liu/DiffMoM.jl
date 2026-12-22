@@ -167,16 +167,40 @@ function _gerber_arc(a,b,i,j,clockwise,single,resolution)
     for c in unique(vec(candidates))
         r0=hypot(a[1]-c[1],a[2]-c[2]);r1=hypot(b[1]-c[1],b[2]-c[2]);r0>0 || continue
         mismatch=abs(r0-r1);mismatch<=2sqrt(2)*resolution+32eps(max(r0,r1)) || continue
-        dx,dy=b[1]-a[1],b[2]-a[2];d2=dx*dx+dy*dy
+        dx,dy=b[1]-a[1],b[2]-a[2];d2=dx*dx+dy*dy;stop=b
         if d2>0
-            correction=(r1*r1-r0*r0)/(2d2);c=(c[1]+correction*dx,c[2]+correction*dy)
+            # Rounded coordinates give two slightly different radii. A center
+            # moved along the chord removes the difference up to half a
+            # circle. A longer arc follows its center, by up to the radius
+            # if the endpoints nearly coincide. There the center stays and
+            # the stop point moves onto the circle.
+            correction=(r1*r1-r0*r0)/(2d2)
+            span=abs(_artwork_arc_angles(_ArtworkRoundArc(a,b,c,clockwise,0.))[2])
+            if span<=pi || abs(correction)*sqrt(d2)<=4resolution
+                c=(c[1]+correction*dx,c[2]+correction*dy)
+            else
+                stop=(c[1]+(b[1]-c[1])*r0/r1,c[2]+(b[2]-c[2])*r0/r1)
+            end
         end
-        arc=_ArtworkRoundArc(a,b,c,clockwise,0.)
+        arc=_ArtworkRoundArc(a,stop,c,clockwise,0.)
         single && abs(_artwork_arc_angles(arc)[2])>pi/2+8resolution/r0 && continue
         push!(valid,(mismatch,arc))
     end
     isempty(valid) && throw(ArgumentError("Gerber arc has inconsistent center/radius or quadrant"))
     sort!(valid;by=first);return valid[1][2]
+end
+# A short line joins a stop point that was moved onto its circle to the next
+# segment, so that the contour stays closed.
+_gerber_gap(segments,i)=segments[i].stop!=segments[mod1(i+1,length(segments))].start
+_gerber_contour_length(segments)=length(segments)+count(i->_gerber_gap(segments,i),eachindex(segments))
+function _gerber_contour(segments)
+    contour=similar(segments,_gerber_contour_length(segments));k=0
+    for i in eachindex(segments)
+        contour[k+=1]=segments[i]
+        _gerber_gap(segments,i) && (contour[k+=1]=
+            _ArtworkRoundLine(segments[i].stop,segments[mod1(i+1,length(segments))].start,0.))
+    end
+    return contour
 end
 
 """Read extended Gerber fabrication artwork in SI without polygonizing curves.
@@ -217,10 +241,10 @@ function read_gerber(path::AbstractString;layer::AbstractString=splitext(basenam
         destination=isempty(contexts) ? objects : contexts[end].objects
         _artwork_object!(destination,layer,shape,polarity,attributes,max_objects)
     end
-    function finish_contour()
+    function finish_contour(stop)
         isempty(segments) && return
-        segments[end].stop==regionstart || throw(ArgumentError("Gerber region contour is not closed"))
-        sx,sy,origin=frame();shape=_ArtworkRegion(copy(segments))
+        stop==regionstart || throw(ArgumentError("Gerber region contour is not closed"))
+        sx,sy,origin=frame();shape=_ArtworkRegion(_gerber_contour(segments))
         transformed=(sx==1 && sy==1 && origin==(0.,0.)) ? shape : _artwork_affine(shape,sx,sy,origin)
         emit(transformed,dark,regionattrs);empty!(segments)
     end
@@ -364,7 +388,7 @@ function read_gerber(path::AbstractString;layer::AbstractString=splitext(basenam
                     !region || throw(ArgumentError("nested Gerber region"));region=true;regionstart=position
                     regionattrs=merge(deepcopy(apattrs),deepcopy(objattrs))
                 else
-                    region || throw(ArgumentError("unmatched Gerber region end"));finish_contour();region=false
+                    region || throw(ArgumentError("unmatched Gerber region end"));finish_contour(position);region=false
                 end
             elseif command in ("G74","G75")
                 single=command=="G74"
@@ -404,7 +428,7 @@ function read_gerber(path::AbstractString;layer::AbstractString=splitext(basenam
                 y=haskey(coordinates,'Y') ? _gerber_coordinate(coordinates['Y'],ydigits,zero,unit) : incremental ? 0. : a[2]
                 b=incremental ? (a[1]+x,a[2]+y) : (x,y)
                 if action==2
-                    region && (finish_contour();regionstart=b)
+                    region && (finish_contour(position);regionstart=b)
                 elseif action==3
                     !region && selected>0 || throw(ArgumentError("invalid Gerber flash"))
                     shape,kind=apertures[selected]

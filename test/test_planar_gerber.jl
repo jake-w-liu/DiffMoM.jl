@@ -131,3 +131,26 @@ end
     @test !_gerber_member(toggled,.7,0)
     @test_throws ArgumentError _test_gerber_text("%ADD10C,1*%%ABD20*%D10*X0Y0D03*%AB*%D20*X0D03*M02*")
 end
+
+@testset "Gerber arcs with a short chord" begin
+    # One unit of the file between the endpoints: a ring and a disc around zero.
+    arc="G75*X10000000Y0D02*G03*X10000001Y-1I-10000000J0D01*"
+    ring=_test_gerber_text("%ADD10C,0.1*%D10*"*arc*"M02*")
+    disc=_test_gerber_text("G36*"*arc*"G01*X10000000Y0D01*G37*M02*")
+    for angle in range(0,2pi;length=61),radius in (9.94,9.96,10.04,10.06)
+        x,y=radius*cos(angle),radius*sin(angle)
+        @test _gerber_member(ring,x,y)==(9.95<radius<10.05)
+        @test _gerber_member(disc,x,y)==(radius<10)
+    end
+    # Slit of 10 mil in a ring, stop point rounded by one unit of 0.1 mil.
+    inch="%FSLAX24Y24*%%MOIN*%"
+    slit=_test_gerber_text("%ADD10C,0.01*%D10*G75*X5000Y0D02*G03*X5000Y-101I-5000J0D01*M02*";header=inch)
+    @test all(isapprox.(25.4e-3.*(-.505,.505,-.505,.505),slit.objects[1].bounds;atol=2.54e-6))
+    # Disc of 0.1 inch radius from 800 short arcs with rounded endpoints.
+    p(k)=round.(Int,1000 .*(cospi(k/400),sinpi(k/400)))
+    pieces=join("X$(p(k)[1])Y$(p(k)[2])I$(-p(k-1)[1])J$(-p(k-1)[2])D01*" for k in 1:800 if p(k)!=p(k-1))
+    disc=_test_gerber_text("G36*G75*X1000Y0D02*G03*"*pieces*"G37*M02*";header=inch)
+    for angle in range(0,2pi;length=61),radius in (.5,.9,.995,1.005,1.1)
+        @test _gerber_member(disc,2.54radius*cos(angle),2.54radius*sin(angle))==(radius<1)
+    end
+end

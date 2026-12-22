@@ -74,6 +74,17 @@ SE
     @test_throws ArgumentError _test_odb_features("UNITS=MM\n\$0 strange\nP 0 0 0 P 0 0")
 end
 
+@testset "ODB contour arc with a short chord" begin
+    # The endpoints differ by one unit of the last decimal: a disc around zero.
+    text="UNITS=MM\nS P 0\nOB 10 0 I\nOC 10.000000001 -0.000000001 0 0 N\nOS 10 0\nOE\nSE\n"
+    observed=Int[];doc=_test_odb_features(text;_payload_observer=p->push!(observed,p))
+    for angle in range(0,2pi;length=61),radius in (5,9.99,10.01)
+        @test _odb_member(doc,radius*cos(angle),radius*sin(angle))==(radius<10)
+    end
+    @test length(_test_odb_features(text;max_bytes=last(observed)).objects)==1
+    @test_throws ArgumentError _test_odb_features(text;max_bytes=last(observed)-1)
+end
+
 @testset "ODB standard analytic symbol families" begin
     G=DiffMoM
     for (name,inside,outside) in [("r2000",(.5,.5),(1.,1.)),("s2000",(.9,.9),(1.1,0.)),

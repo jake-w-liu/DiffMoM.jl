@@ -447,6 +447,12 @@ function read_odb_features(path::AbstractString;layer::AbstractString=basename(d
                     segment_used+=1;segments[segment_used]=segment;position=stop
                 elseif kind=="OE"
                     length(p)==1 && contour && segment_used==length(segments) && !isempty(segments) && position==start || throw(ArgumentError("unclosed ODB contour"))
+                    joined=_gerber_contour_length(segments)
+                    if joined>length(segments)
+                        reserve(_checked_payload_sum("ODB contour segment storage",
+                            _checked_array_payload_bytes(eltype(segments),1,joined),joined),"ODB contour segment storage")
+                        segments=_gerber_contour(segments)
+                    end
                     push!(surfaceparts,(island,_ArtworkRegion(segments)));contour=false
                 elseif kind=="SE"
                     length(p)==1 && surface && !contour && any(first,surfaceparts) || throw(ArgumentError("invalid ODB surface end"))
