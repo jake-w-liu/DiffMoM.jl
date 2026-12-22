@@ -403,29 +403,28 @@ end
     @test (@allocated mul!(yk, K_mf, xk)) < 1024
     @test norm(yk - K * xk) / max(norm(K * xk), eps()) < 1e-13
 
-    surface_cancellation_row = 1
-    surface_cancellation_columns = findall(
-        column -> !iszero(K_mf[surface_cancellation_row, column]),
-        axes(K_mf, 2),
-    )[1:3]
+    # Most entries of the regular tetrahedron vanish by symmetry and hold rounding
+    # noise. Those of a skew one do not.
+    skew_mesh = TriMesh(mesh.xyz + [0.6 0 0 0; 0 0.4 0 0; 0 0 0 0.5], mesh.tri)
+    skew_K_mf = matrixfree_magnetic_field_operator_3d(
+        skew_mesh,
+        build_rwg(skew_mesh; allow_boundary=false, require_closed=true),
+        k0;
+        quad_order=1)
+    surface_cancellation_entries = skew_K_mf[1, :]
     surface_cancellation_input = zeros(ComplexF64, N)
-    surface_cancellation_targets = ComplexF64[1e16, 3.0, -1e16]
-    for target_index in eachindex(surface_cancellation_columns)
-        column = surface_cancellation_columns[target_index]
+    for (column, target) in zip(
+            sortperm(abs.(surface_cancellation_entries); rev=true),
+            ComplexF64[1e16, 3.0, -1e16])
         surface_cancellation_input[column] =
-            surface_cancellation_targets[target_index] /
-            K_mf[surface_cancellation_row, column]
+            target / surface_cancellation_entries[column]
     end
     surface_cancellation_reference = setprecision(BigFloat, 4352) do
-        sum(
-            Complex{BigFloat}(
-                K_mf[surface_cancellation_row, column]) *
-            Complex{BigFloat}(surface_cancellation_input[column])
-            for column in axes(K_mf, 2)
-        )
+        sum(Complex{BigFloat}.(surface_cancellation_entries) .*
+            surface_cancellation_input)
     end
     # The row keeps the rounding error of its terms 1e16, 3 and -1e16.
-    @test abs((K_mf * surface_cancellation_input)[surface_cancellation_row] -
+    @test abs((skew_K_mf * surface_cancellation_input)[1] -
               ComplexF64(surface_cancellation_reference)) <=
           64eps(Float64) * 2.0e16
 
