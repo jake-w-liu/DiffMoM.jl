@@ -52,6 +52,16 @@ end
     @test isempty(uneven)
 end
 
+# The start page lists every chapter, and the lists of docstrings with one entry.
+@testset "Start page of the manual" begin
+    start_page = manual_text[joinpath(@__DIR__, "..", "docs", "src", "index.md")]
+    navigation = read(joinpath(@__DIR__, "..", "docs", "make.jl"), String)
+    chapters = [match[1] for match in eachmatch(r"\"([^\"]+\.md)\"", navigation)
+                if match[1] != "index.md" && !startswith(match[1], "api/exported-")]
+    @test length(chapters) > 50
+    @test filter(page -> !occursin("]($page)", start_page), chapters) == []
+end
+
 @testset "Struct definitions of the manual" begin
     outdated = String[]
     for (page, text) in manual_text,
