@@ -74,6 +74,13 @@ SE
     @test_throws ArgumentError _test_odb_features("UNITS=MM\n\$0 strange\nP 0 0 0 P 0 0")
 end
 
+@testset "ODB symbol r0 has no area" begin
+    grid=CellGrid(4e-3,4e-3,41,41);offset=20.5 .*(grid.dx,grid.dy)
+    lines="P 0 0 0 P 0 0\nL -1 0 1 0 0 P 0\nL 0 -1 0 1 0 P 0\n"
+    cells(symbol)=count(artwork_cell_masks(_test_odb_features("UNITS=MM\n\$0 $symbol\n"*lines),grid;offset)["metal"])
+    @test cells("r0")==0 && cells("r1")==41
+end
+
 @testset "ODB arcs with rounded coordinates" begin
     # Example record of the specification (8.1 Update 3, p181): its two radii
     # differ by 2.1e-9 inch.
@@ -340,6 +347,10 @@ end
         @test_throws ArgumentError read_odb(directory;step="board",layers=["comp_+_bot"])
         entity(["matrix","matrix"],matrix)
         @test_throws ArgumentError read_odb(directory;step="board",max_bytes=1)
+        # Lines of the symbol r0 mark places in a user symbol; they are no copper.
+        entity(["symbols","pad","features"],"UNITS=MM\n\$0 r1000\n\$1 r0\nP 0 0 0 P 0 0\nL -2 0 2 0 1 P 0")
+        doc=read_odb(directory;step="board",layers=["top"])
+        @test _odb_member(doc,1,1) && !_odb_member(doc,2.5,1)
         entity(["symbols","pad","features"],"UNITS=MM\n\$0 pad\nP 0 0 0 P 0 0")
         @test_throws ArgumentError read_odb(directory;step="board",layers=["top"])
         @test_throws ArgumentError DiffMoM._odb_name("../escape")

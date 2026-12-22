@@ -732,7 +732,8 @@ function read_odb(path::AbstractString;step=nothing,layers=nothing,
             doc=features(file;layer=name,symbol_resolver=custom_symbol,_defer_text=true)
             allocated=_checked_payload_sum("ODB product geometry",allocated,Base.summarysize(doc))
             _enforce_payload_limit(allocated,limit,"ODB retained user symbols","max_bytes")
-            shape=_ArtworkComposite(Tuple{Bool,_ArtworkShape}[(o.dark,o.shape) for o in doc.objects]);symbolcache[name]=shape
+            shape=_ArtworkComposite(Tuple{Bool,_ArtworkShape}[(o.dark,o.shape) for o in doc.objects if !_artwork_zero_size(o.shape)])
+            symbolcache[name]=shape
             return shape
         finally
             delete!(active_symbols,name)
