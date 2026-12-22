@@ -141,9 +141,15 @@ dipole = make_dipole(
 v_dipole = assemble_excitation(mesh, rwg, dipole)
 ```
 
-Dipole and loop fields are singular at their source location. Assembly rejects
-non-finite results, but the caller must choose source positions that do not
-coincide with mesh quadrature points.
+Dipole and loop fields are singular at their source location. For the right-hand side,
+a triangle closer to a dipole, loop, or monopole than three times its own radius is
+divided into parts that are small against their distance from the source. The source can
+therefore stand at any distance from the metal. A dipole or loop on the metal itself, or
+a monopole that lies along it, is an error.
+
+The error of the mesh remains. The fields of a horizontal electric dipole close to the
+metal and of the currents below it nearly cancel. To resolve the small remainder, the
+triangles there must not be larger than about twice the distance of the dipole.
 
 ### Monopoles
 
@@ -164,8 +170,13 @@ monopole = make_monopole(
 Einc = monopole_incident_field(observation_point, monopole)
 ```
 
-The field is the closed form for a wire with the current
-$I(z)=I_0\sin(k(h-z))$, so it holds at every distance, also next to the wire.
+Without the image, the current $I(z)=I_0\sin(k(h-z))$ ends at the foot and leaves a point
+charge there. If the foot stands on the meshed plate, the plate collects this charge.
+Assembly integrates its potential instead of its field, so the foot can stand anywhere on
+the plate, also inside a triangle.
+
+The field is the closed form for this current, so it holds at every distance, also next
+to the wire.
 On the wire itself the function returns zero. Where the waves of a very short
 wire or next to the axis cancel, the function repeats the evaluation in higher
 precision. `max_exact_work` bounds this work. Its default is rendered from the
@@ -318,7 +329,8 @@ V = assemble_multiple_excitations(
 The result has size `rwg.nedges x length(sources)`, with one RHS per column.
 The batch path shares cached mesh quadrature between compatible sources.
 Resource limits are checked before the dense output and retained quadrature
-caches are allocated.
+caches are allocated. They include the additional points on triangles close to
+dipoles, loops, and monopoles.
 
 ## Total-field compatibility
 

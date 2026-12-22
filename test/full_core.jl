@@ -7606,9 +7606,9 @@ println("  Electric-dipole axial quasi-static rel. error: $rel_e_quasi")
 @assert rel_e_quasi < 0.05
 
 # Loop field must match equivalent magnetic dipole field and RHS exactly
-loop_eq = make_loop(Vec3(0.0, 0.0, 0.0), Vec3(0.0, 0.0, 1.0), 0.01, 2.0 + 0im, freq_exc)
+loop_eq = make_loop(Vec3(0.0, 0.0, 0.01), Vec3(0.0, 0.0, 1.0), 0.01, 2.0 + 0im, freq_exc)
 m_eq = (2.0 + 0im) * π * (0.01)^2
-dip_eq = make_dipole(Vec3(0.0, 0.0, 0.0), CVec3(0.0 + 0im, 0.0 + 0im, m_eq), Vec3(0.0, 0.0, 1.0), :magnetic, freq_exc)
+dip_eq = make_dipole(Vec3(0.0, 0.0, 0.01), CVec3(0.0 + 0im, 0.0 + 0im, m_eq), Vec3(0.0, 0.0, 1.0), :magnetic, freq_exc)
 E_loop_eq = DiffMoM.loop_incident_field(Vec3(Rfar, 0.0, 0.0), loop_eq)
 E_dip_eq = DiffMoM.dipole_incident_field(Vec3(Rfar, 0.0, 0.0), dip_eq)
 rel_loop_field = norm(E_loop_eq - E_dip_eq) / max(norm(E_dip_eq), 1e-30)

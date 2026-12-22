@@ -323,6 +323,7 @@ const FULL_REFERENCE_AFTER_CORE = [
     "test_periodic_close_images.jl",
     "test_periodic_cells.jl",
     "test_monopole_fields.jl",
+    "test_near_sources.jl",
     "test_edge_diffraction.jl",
     "test_loop_currents.jl",
     "test_mie_large_spheres.jl",

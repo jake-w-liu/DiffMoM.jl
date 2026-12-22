@@ -124,18 +124,10 @@ function _assemble_mfie_rhs(mesh::TriMesh, rwg::RWGData,
     _closed_surface_triangle_bases(mesh, rwg)
     eta = _validated_cfie_eta(eta0)
     normals = _closed_surface_outward_normals(mesh, rwg)
-    wq, quad_pts, areas = quad_cache === nothing ?
-        _excitation_quadrature_cache(mesh, quad_order) :
-        _quad_cache_for(quad_cache, mesh, quad_order)
-    Nt = ntriangles(mesh)
-    Nq = length(wq)
-    tangential = Matrix{CVec3}(undef, Nq, Nt)
-    @inbounds for t in 1:Nt
-        normal = normals[t]
-        for q in 1:Nq
-            H = _incident_magnetic_field(excitation, quad_pts[t][q], eta)
-            tangential[q, t] = CVec3(cross(normal, H))
-        end
+    rules, areas = _source_rules(mesh, excitation, quad_order, quad_cache)
+    tangential = map(rules, normals) do rule, normal
+        [CVec3(cross(normal, _incident_magnetic_field(excitation, r, eta)))
+         for r in rule.points]
     end
     N = rwg.nedges
     v = zeros(ComplexF64, N)
@@ -143,11 +135,11 @@ function _assemble_mfie_rhs(mesh::TriMesh, rwg::RWGData,
         acc = zero(ComplexF64)
         for t in (rwg.tplus[n], rwg.tminus[n])
             twice_area = 2 * areas[t]
-            for q in 1:Nq
-                r = quad_pts[t][q]
-                f = eval_rwg(rwg, n, r, t)
-                nxH = tangential[q, t]
-                acc += (wq[q] * twice_area) *
+            rule = rules[t]
+            for q in eachindex(rule.weights, rule.points)
+                f = eval_rwg(rwg, n, rule.points[q], t)
+                nxH = tangential[t][q]
+                acc += (rule.weights[q] * twice_area) *
                        (f[1] * nxH[1] + f[2] * nxH[2] + f[3] * nxH[3])
             end
         end

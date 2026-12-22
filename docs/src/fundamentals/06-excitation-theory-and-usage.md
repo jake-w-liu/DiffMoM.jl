@@ -127,6 +127,11 @@ when a finite ground plane is explicitly meshed and only the physical half-wire
 source is wanted. The field is the closed form for the sinusoidal wire current,
 three spherical waves from the ends of the wire, and holds at every distance.
 
+These sources can stand close to the metal. Assembly divides the triangles near them
+until every part is small against its distance from the source. A dipole or loop on the
+metal itself, or a monopole that lies along it, is an error. The foot of a monopole
+without image can stand on the plate.
+
 ## Delta-gap and port sources
 
 These sources put a voltage $V$ across a thin gap along mesh edges. In a gap of

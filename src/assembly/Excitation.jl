@@ -107,9 +107,10 @@ end
 
 function _multiple_excitation_profile_work_bytes(
         N::Int, Nt::Int, quadrature_point_counts,
-        temporary_rhs_count::Int, output_bytes::Int)
-    total = BigInt(output_bytes)
-    max_quadrature_points = 0
+        temporary_rhs_count::Int, output_bytes::Int;
+        rule_bytes::Int=0, rule_points::Int=0)
+    total = BigInt(output_bytes) + rule_bytes
+    max_quadrature_points = rule_points
     # Each effective quadrature order is cached independently and retained for
     # the batch. Outer vector references, areas, and rule arrays are charged.
     for Nq in quadrature_point_counts
@@ -2171,6 +2172,157 @@ function _quad_cache_for(cache::ExcitationQuadCache, mesh::TriMesh, quad_order::
     end
 end
 
+# The field of a dipole, loop or monopole changes over the distance to the source. A
+# triangle closer to it than this multiple of its own radius is divided into four, and
+# so are its parts. The parts use at least seven points, because the contributions
+# around the source nearly cancel.
+const _SOURCE_CLEARANCE = 3.0
+const _MAX_SOURCE_DIVISIONS = 12
+_source_part_rule(quad_order::Int) = tri_quad_rule(max(quad_order, 7))
+
+_source_distance(::AbstractExcitation, ::Vec3) = Inf
+_source_distance(dipole::DipoleExcitation, r::Vec3) = norm(r - dipole.position)
+_source_distance(loop::LoopExcitation, r::Vec3) = norm(r - loop.center)
+function _source_distance(mono::MonopoleExcitation, r::Vec3)
+    displacement = r - mono.position
+    lowest = mono.include_image ? -mono.height : 0.0
+    z = clamp(dot(displacement, mono.axis), lowest, mono.height)
+    return norm(displacement - z * mono.axis)
+end
+_source_distance(multi::MultiExcitation, r::Vec3) =
+    minimum(child -> _source_distance(child, r), multi.excitations; init=Inf)
+
+# Call `visit(corners, divisions)` for every part of a triangle.
+function _visit_source_parts(visit, source::AbstractExcitation,
+                             corners::NTuple{3,Vec3}, divisions::Int=0)
+    center = sum(corners) / 3
+    close = _source_distance(source, center) <
+            _SOURCE_CLEARANCE * _panel_radius(corners, center)
+    if !close || divisions == _MAX_SOURCE_DIVISIONS
+        visit(corners, divisions)
+        return nothing
+    end
+    a, b, c = corners
+    ab, bc, ca = (a + b) / 2, (b + c) / 2, (c + a) / 2
+    for part in ((a, ab, ca), (ab, b, bc), (ca, bc, c), (ab, bc, ca))
+        _visit_source_parts(visit, source, part, divisions + 1)
+    end
+    return nothing
+end
+
+# A dipole or loop must keep off the metal. A wire can end on it or pass through it, but
+# along the metal the integral of its field has no limit.
+_lies_on_metal(::AbstractExcitation, ::NTuple{3,Vec3}) = true
+function _lies_on_metal(mono::MonopoleExcitation, (a, b, c)::NTuple{3,Vec3})
+    normal = cross(b - a, c - a)
+    margin = 3 * (norm(b - a) + norm(c - a))
+    return margin < dot(a - mono.position, mono.axis) < mono.height - margin &&
+           abs(dot(normal, mono.axis)) < 1e-3 * norm(normal)
+end
+
+struct _SourceRule
+    weights::Vector{Float64}
+    points::Vector{Vec3}
+    divided::Bool
+end
+
+# Quadrature rule of every triangle for one source, and the areas.
+function _source_rules(mesh::TriMesh, source::AbstractExcitation, quad_order::Int,
+                       quad_cache::Union{Nothing,ExcitationQuadCache})
+    wq, quad_pts, areas = quad_cache === nothing ?
+        _excitation_quadrature_cache(mesh, quad_order) :
+        _quad_cache_for(quad_cache, mesh, quad_order)
+    rules = [_SourceRule(wq, points, false) for points in quad_pts]
+    part_points, part_weights = _source_part_rule(quad_order)
+    for t in eachindex(rules)
+        _visit_source_parts(source, _triangle_corners(mesh, t)) do (a, b, c), divisions
+            divisions == 0 && return
+            divisions == _MAX_SOURCE_DIVISIONS && _lies_on_metal(source, (a, b, c)) &&
+                throw(ArgumentError(
+                    "$(nameof(typeof(source))) lies on the metal, or closer to it than " *
+                    "a thousandth of triangle $t. Its field is singular there."))
+            rules[t].divided || (rules[t] = _SourceRule(Float64[], Vec3[], true))
+            for (ξ, weight) in zip(part_points, part_weights)
+                push!(rules[t].weights, weight / 4^divisions)
+                push!(rules[t].points, a + ξ[1] * (b - a) + ξ[2] * (c - a))
+            end
+        end
+    end
+    return rules, areas
+end
+
+# What the rules of a source with a singular field add to its assembly: their memory in
+# bytes, the points of the largest one, and the additional terms.
+_source_rule_work(::AbstractExcitation, ::TriMesh, ::RWGData, ::Int) = (0, 0, 0)
+
+function _source_rule_work(multi::MultiExcitation, mesh::TriMesh, rwg::RWGData,
+                           quad_order::Int)
+    bytes, points, terms = reduce(
+        (a, b) -> a .+ b,
+        (_source_rule_work(child, mesh, rwg, quad_order) for child in multi.excitations);
+        init=(0, 0, 0))
+    # The exact repetition assembles every child again.
+    return bytes, points, 2terms
+end
+
+function _source_rule_work(
+        source::Union{DipoleExcitation,LoopExcitation,MonopoleExcitation},
+        mesh::TriMesh, rwg::RWGData, quad_order::Int)
+    part_points = length(last(_source_part_rule(quad_order)))
+    points = zeros(Int, ntriangles(mesh))
+    for t in eachindex(points)
+        _visit_source_parts(source, _triangle_corners(mesh, t)) do _, divisions
+            divisions > 0 && (points[t] += part_points)
+        end
+    end
+    bytes = sizeof(_SourceRule) * length(points) +
+            (sizeof(Float64) + sizeof(Vec3)) * sum(points; init=0)
+    # Two terms per point: the field, and the charge at the foot of a wire.
+    terms = 2 * sum(n -> points[rwg.tplus[n]] + points[rwg.tminus[n]],
+                    1:rwg.nedges; init=0)
+    return bytes, 2 * maximum(points; init=0), terms
+end
+
+# Potential and field of the charge that a wire without image leaves at its foot.
+function _foot_charge(mono::MonopoleExcitation, r::Vec3, ::Type{T}) where {T}
+    k = T(_frequency_to_wavenumber(mono.frequency, _C0, "MonopoleExcitation"))
+    displacement = SVector{3,T}(r) - SVector{3,T}(mono.position)
+    distance = norm(displacement)
+    potential = Complex{T}(mono.amplitude) * sin(k * T(mono.height)) / (2k) *
+                cis(-k * distance) / distance
+    return potential, potential * complex(one(T), k * distance) / distance^2 * displacement
+end
+
+# Call `visit(basis, field, area, weight)` for every term of -∫ f_n·E dS.
+#
+# The field of the charge at the foot of a wire grows as 1/r². If the foot stands on
+# the metal, no rule can integrate it. Over both triangles of a function together,
+#     ∫ f_n·E dS = ∫ ∇·f_n Φ dS   for   E = -∇Φ,
+# and the potential Φ is integrable. This holds because no current crosses the outer
+# edges of the two triangles. The triangles of a Bloch pair do not share their edge.
+function _visit_source_terms(visit, field, source::AbstractExcitation, rwg::RWGData,
+                             n::Int, rules::Vector{_SourceRule}, areas::Vector{Float64})
+    triangles = (rwg.tplus[n], rwg.tminus[n])
+    separate_charge = source isa MonopoleExcitation && !source.include_image &&
+                      !rwg.has_periodic_bloch && any(t -> rules[t].divided, triangles)
+    for t in triangles
+        rule = rules[t]
+        for q in eachindex(rule.weights, rule.points)
+            r = rule.points[q]
+            basis = eval_rwg(rwg, n, r, t)
+            E = field(r, source)
+            if separate_charge && !iszero(E)
+                potential, charge_field = _foot_charge(source, r, real(eltype(E)))
+                E -= charge_field
+                visit(SVector(div_rwg(rwg, n, t), 0, 0), SVector(potential, 0, 0),
+                      areas[t], rule.weights[q])
+            end
+            visit(basis, E, areas[t], rule.weights[q])
+        end
+    end
+    return nothing
+end
+
 """
     dipole_incident_field(r, dipole)
 
@@ -2879,6 +3031,13 @@ CFIE right-hand sides need the incident magnetic field, which is available
 for plane waves, Hertzian dipoles, loops, and `MultiExcitation` combinations
 of them (see [`incident_magnetic_field`](@ref)).
 
+`quad_order` is the rule for each triangle. The field of a dipole, loop, or
+monopole changes over the distance to the source, so a triangle closer to it
+than three times its own radius is divided into smaller parts. These sources
+can therefore stand at any distance from the metal, and a monopole without
+image can stand on it. A dipole or loop on the metal, or a wire along it, is
+an error.
+
 `max_exact_bytes` bounds the retained high-precision accumulator used only
 when a `MultiExcitation` needs overflow, underflow, or cancellation recovery.
 """
@@ -2984,9 +3143,15 @@ function assemble_multiple_excitations(mesh::TriMesh, rwg::RWGData,
             excitations, quad_order, requested_points)
     quadrature_point_counts = (
         length(last(tri_quad_rule(order))) for order in quadrature_orders)
+    rule_bytes = rule_points = rule_terms = 0
+    for excitation in excitations
+        bytes, points, terms = _source_rule_work(excitation, mesh, rwg, quad_order)
+        rule_bytes, rule_points = max(rule_bytes, bytes), max(rule_points, points)
+        rule_terms += terms
+    end
     work_bytes = _multiple_excitation_profile_work_bytes(
         N, ntriangles(mesh), quadrature_point_counts,
-        temporary_rhs_count, output_bytes)
+        temporary_rhs_count, output_bytes; rule_bytes, rule_points)
     work_limit = _validated_resource_limit(
         "max_work_bytes", max_work_bytes)
     work_bytes <= work_limit ||
@@ -2994,7 +3159,8 @@ function assemble_multiple_excitations(mesh::TriMesh, rwg::RWGData,
             "multiple-excitation output and workspace requires " *
             "$work_bytes raw bytes, exceeding max_work_bytes=$work_limit"))
     available_exact_bytes = max(1, work_limit - work_bytes)
-    term_count = _multiple_excitation_term_count(N, term_points)
+    term_count = Base.checked_add(
+        _multiple_excitation_term_count(N, term_points), rule_terms)
     term_limit = _validated_resource_limit("max_terms", max_terms)
     term_count <= term_limit ||
         throw(ArgumentError(
@@ -3391,109 +3557,40 @@ function assemble_gap_source(rwg::RWGData, source::_GapSource)
     return v
 end
 
-function assemble_dipole(mesh::TriMesh, rwg::RWGData,
-                         dipole::DipoleExcitation;
-                         quad_order::Int=3,
-                         quad_cache::Union{Nothing,ExcitationQuadCache}=nothing)
-    N = rwg.nedges
-    wq, quad_pts, areas = quad_cache === nothing ?
-        _excitation_quadrature_cache(mesh, quad_order) :
-        _quad_cache_for(quad_cache, mesh, quad_order)
-    Nq = length(wq)
-
-    v = zeros(ComplexF64, N)
-    terms = Vector{ComplexF64}(undef, 2Nq)
-    primitives = Vector{_ExcitationSurfacePrimitive}(undef, 2Nq)
-
-    for n in 1:N
-        term_count = 0
-        for t in (rwg.tplus[n], rwg.tminus[n])
-            A = areas[t]
-            pts = quad_pts[t]
-
-            for q in 1:Nq
-                rq = pts[q]
-                fn = eval_rwg(rwg, n, rq, t)
-
-                Einc = _dipole_incident_field_unchecked(rq, dipole)
-
-                term_count += 1
-                _store_excitation_surface_term!(
-                    terms, primitives, term_count, fn, Einc, A, wq[q])
-            end
-        end
-        v[n] = _excitation_surface_sum(
-            terms, primitives, term_count, n)
-    end
-
-    return v
-end
-
-function assemble_loop(mesh::TriMesh, rwg::RWGData,
-                       loop::LoopExcitation;
-                       quad_order::Int=3,
-                       quad_cache::Union{Nothing,ExcitationQuadCache}=nothing)
-    N = rwg.nedges
-    wq, quad_pts, areas = quad_cache === nothing ?
-        _excitation_quadrature_cache(mesh, quad_order) :
-        _quad_cache_for(quad_cache, mesh, quad_order)
-    Nq = length(wq)
-
-    v = zeros(ComplexF64, N)
-    terms = Vector{ComplexF64}(undef, 2Nq)
-    primitives = Vector{_ExcitationSurfacePrimitive}(undef, 2Nq)
-    for n in 1:N
-        term_count = 0
-        for t in (rwg.tplus[n], rwg.tminus[n])
-            A = areas[t]
-            pts = quad_pts[t]
-            for q in 1:Nq
-                rq = pts[q]
-                fn = eval_rwg(rwg, n, rq, t)
-                Einc = _loop_incident_field_unchecked(rq, loop)
-                term_count += 1
-                _store_excitation_surface_term!(
-                    terms, primitives, term_count, fn, Einc, A, wq[q])
-            end
-        end
-        v[n] = _excitation_surface_sum(
-            terms, primitives, term_count, n)
+# Right-hand side of a source with a singular field.
+function _assemble_singular_source(
+        field::F, mesh::TriMesh, rwg::RWGData, source::AbstractExcitation;
+        quad_order::Int=3,
+        quad_cache::Union{Nothing,ExcitationQuadCache}=nothing) where {F}
+    rules, areas = _source_rules(mesh, source, quad_order, quad_cache)
+    capacity = 2 * maximum(rule -> length(rule.weights), rules; init=0)
+    # The separate charge of a wire is a second term for every point.
+    any(rule -> rule.divided, rules) && (capacity *= 2)
+    v = zeros(ComplexF64, rwg.nedges)
+    terms = Vector{ComplexF64}(undef, capacity)
+    primitives = Vector{_ExcitationSurfacePrimitive}(undef, capacity)
+    term_count = Ref(0)
+    store(basis, E, area, weight) = _store_excitation_surface_term!(
+        terms, primitives, term_count[] += 1, basis, E, area, weight)
+    for n in 1:rwg.nedges
+        term_count[] = 0
+        _visit_source_terms(store, field, source, rwg, n, rules, areas)
+        v[n] = _excitation_surface_sum(terms, primitives, term_count[], n)
     end
     return v
 end
 
-function assemble_monopole(mesh::TriMesh, rwg::RWGData,
-                           mono::MonopoleExcitation;
-                           quad_order::Int=3,
-                           quad_cache::Union{Nothing,ExcitationQuadCache}=nothing)
-    N = rwg.nedges
-    wq, quad_pts, areas = quad_cache === nothing ?
-        _excitation_quadrature_cache(mesh, quad_order) :
-        _quad_cache_for(quad_cache, mesh, quad_order)
-    Nq = length(wq)
+assemble_dipole(mesh::TriMesh, rwg::RWGData, dipole::DipoleExcitation; options...) =
+    _assemble_singular_source(
+        _dipole_incident_field_unchecked, mesh, rwg, dipole; options...)
 
-    v = zeros(ComplexF64, N)
-    terms = Vector{ComplexF64}(undef, 2Nq)
-    primitives = Vector{_ExcitationSurfacePrimitive}(undef, 2Nq)
-    for n in 1:N
-        term_count = 0
-        for t in (rwg.tplus[n], rwg.tminus[n])
-            A = areas[t]
-            pts = quad_pts[t]
-            for q in 1:Nq
-                rq = pts[q]
-                fn = eval_rwg(rwg, n, rq, t)
-                Einc = _monopole_incident_field_unchecked(rq, mono)
-                term_count += 1
-                _store_excitation_surface_term!(
-                    terms, primitives, term_count, fn, Einc, A, wq[q])
-            end
-        end
-        v[n] = _excitation_surface_sum(
-            terms, primitives, term_count, n)
-    end
-    return v
-end
+assemble_loop(mesh::TriMesh, rwg::RWGData, loop::LoopExcitation; options...) =
+    _assemble_singular_source(
+        _loop_incident_field_unchecked, mesh, rwg, loop; options...)
+
+assemble_monopole(mesh::TriMesh, rwg::RWGData, mono::MonopoleExcitation; options...) =
+    _assemble_singular_source(
+        _monopole_incident_field_unchecked, mesh, rwg, mono; options...)
 
 function assemble_imported_excitation(mesh::TriMesh, rwg::RWGData,
                                       imported::ImportedExcitation;
@@ -3634,21 +3731,21 @@ function _accumulate_multi_assembly_exact!(total, budget, weight, mesh, rwg,
     end
     order = source isa ImportedExcitation ?
         _effective_quad_order(quad_order, source.min_quad_order) : quad_order
-    wq, points, areas = _quad_cache_for(cache, mesh, order)
-    for n in eachindex(total), triangle in (rwg.tplus[n], rwg.tminus[n]), q in eachindex(wq)
-        point = points[triangle][q]
-        basis = eval_rwg(rwg, n, point, triangle)
-        field = if source isa ImportedExcitation
-            supplied = _to_cvec3(source.source_func(point), "ImportedExcitation source function")
-            scale = source.kind == :electric_field ? one(Complex{BigFloat}) :
-                    Complex{BigFloat}(source.eta_equiv)
-            scale * SVector{3,Complex{BigFloat}}(supplied)
-        else
-            _multi_incident_electric_field_wide(source, point, 0.0)
-        end
-        for c in 1:3
-            _source_exact_add_product!(total,n,budget,weight,-2.0,wq[q],
-                areas[triangle],conj(basis[c]),field[c])
+    rules, areas = _source_rules(mesh, source, order, cache)
+    function field(point, source)
+        source isa ImportedExcitation ||
+            return _multi_incident_electric_field_wide(source, point, 0.0)
+        supplied = _to_cvec3(source.source_func(point), "ImportedExcitation source function")
+        scale = source.kind == :electric_field ? one(Complex{BigFloat}) :
+                Complex{BigFloat}(source.eta_equiv)
+        return scale * SVector{3,Complex{BigFloat}}(supplied)
+    end
+    for n in eachindex(total)
+        _visit_source_terms(field, source, rwg, n, rules, areas) do basis, E, area, weight_q
+            for c in 1:3
+                _source_exact_add_product!(total,n,budget,weight,-2.0,weight_q,
+                    area,conj(basis[c]),E[c])
+            end
         end
     end
     return nothing
