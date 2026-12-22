@@ -157,9 +157,17 @@ function _validate_sheet_grid(sheet::Union{SheetLevel,VolLevel}, grid::CellGrid)
     return nothing
 end
 
+# Outlines often run through cell centres, for example those of a centred line
+# that grows by one cell, and rounding would then decide which cells are metal.
+# Cells are tested at a point slightly above their centre, which gives them to
+# lower and left edges; the larger offset in y also decides 45-degree edges.
+@inline _planar_sample(grid::CellGrid, axis::Int, k::Int) =
+    axis == 1 ? (k - 0.5 + 1e-9) * grid.dx : (k - 0.5 + 1e-6) * grid.dy
+
 """Fill cells overlapped by axis-aligned rectangle [x0,x1] x [y0,y1].
-A cell is metal when its centre lies inside the rectangle; `connected=true`
-also marks wall-connection flags where the rectangle touches a sidewall."""
+A cell is metal when its centre lies inside the rectangle or on its lower or
+left edge; `connected=true` also marks wall-connection flags where the filled
+cells touch a sidewall."""
 function rasterize_rect!(sheet::Union{SheetLevel,VolLevel}, grid::CellGrid,
         x0::Real, x1::Real, y0::Real, y1::Real; connected::Bool=false)
     _validate_sheet_grid(sheet, grid)
@@ -167,63 +175,34 @@ function rasterize_rect!(sheet::Union{SheetLevel,VolLevel}, grid::CellGrid,
         "rectangle x-range [$x0,$x1] outside box [0,$(grid.a)]"))
     0 <= y0 < y1 <= grid.b || throw(ArgumentError(
         "rectangle y-range [$y0,$y1] outside box [0,$(grid.b)]"))
+    inx(i) = x0 <= _planar_sample(grid, 1, i) < x1
+    iny(j) = y0 <= _planar_sample(grid, 2, j) < y1
     @inbounds for j in 1:grid.ny
-        yc = (j - 0.5) * grid.dy
-        (y0 <= yc < y1) || continue
+        iny(j) || continue
         for i in 1:grid.nx
-            xc = (i - 0.5) * grid.dx
-            if x0 <= xc < x1
-                sheet.mask[i, j] = true
-            end
+            inx(i) && (sheet.mask[i, j] = true)
+        end
+        if connected
+            inx(1) && (sheet.connect_west[j] = true)
+            inx(grid.nx) && (sheet.connect_east[j] = true)
         end
     end
-    if connected
-        half_dy = 0.5 * grid.dy
-        half_dx = 0.5 * grid.dx
-        if x0 <= half_dx
-            @inbounds for j in 1:grid.ny
-                yc = (j - 0.5) * grid.dy
-                y0 <= yc < y1 && (sheet.connect_west[j] = true)
-            end
-        end
-        if x1 >= grid.a - half_dx
-            @inbounds for j in 1:grid.ny
-                yc = (j - 0.5) * grid.dy
-                y0 <= yc < y1 && (sheet.connect_east[j] = true)
-            end
-        end
-        if y0 <= half_dy
-            @inbounds for i in 1:grid.nx
-                xc = (i - 0.5) * grid.dx
-                x0 <= xc < x1 && (sheet.connect_south[i] = true)
-            end
-        end
-        if y1 >= grid.b - half_dy
-            @inbounds for i in 1:grid.nx
-                xc = (i - 0.5) * grid.dx
-                x0 <= xc < x1 && (sheet.connect_north[i] = true)
-            end
-        end
+    connected && @inbounds for i in 1:grid.nx
+        inx(i) || continue
+        iny(1) && (sheet.connect_south[i] = true)
+        iny(grid.ny) && (sheet.connect_north[i] = true)
     end
     return sheet
 end
 
-Base.@propagate_inbounds function _planar_raster_crossing(xs,ys,v,k,xc)
-    yint=ys[k]+(ys[v]-ys[k])*(xc-xs[k])/(xs[v]-xs[k])
-    tol=ys[v]!=ys[k] && isfinite(yint) ?
-        8eps(Float64)*max(abs(yint),abs(ys[v]),abs(ys[k])) : zero(yint)
-    return yint,tol
-end
-
-@inline _planar_raster_above(yc,crossing)=
-    yc<crossing[1] && crossing[1]-yc>crossing[2]
+Base.@propagate_inbounds _planar_raster_crossing(xs,ys,v,k,xc)=
+    ys[k]+(ys[v]-ys[k])*(xc-xs[k])/(xs[v]-xs[k])
 
 """Fill cells whose centre lies inside an arbitrary polygon given by vertex
 lists `xs`, `ys`. A vertical ray gives half-open boundary ownership, consistent
-with native boundary controls: a centre on a lower sloped edge belongs to the polygon,
-while one on an upper edge does not. Diagonal crossing ties include a Float64
-roundoff allowance; axis-aligned sides retain their half-open rule.
-Connection flags are not modified."""
+with native boundary controls: a centre on a lower or left edge belongs to the
+polygon, while one on an upper or right edge does not. Coordinates may be off
+by rounding. Connection flags are not modified."""
 function rasterize_poly!(sheet::Union{SheetLevel,VolLevel}, grid::CellGrid,
         xs::AbstractVector{<:Real}, ys::AbstractVector{<:Real})
     _validate_sheet_grid(sheet, grid)
@@ -233,19 +212,19 @@ function rasterize_poly!(sheet::Union{SheetLevel,VolLevel}, grid::CellGrid,
     all(isfinite, xs) && all(isfinite, ys) ||
         throw(ArgumentError("polygon vertices must be finite"))
     # Most columns have two or four crossings. Keep their intercepts in a
-    # fixed tuple, avoiding repeated division and tolerance work per cell.
+    # fixed tuple, avoiding repeated division per cell.
     # More complicated columns retain the same unrestricted parity rule.
-    z=zero(grid.dy*(ys[1]-ys[1])+(xs[1]-xs[1]));empty_crossing=(z,z)
+    z=zero(grid.dy*(ys[1]-ys[1])+(xs[1]-xs[1]))
     @inbounds for i in 1:grid.nx
-        xc=(i-.5)*grid.dx;count=0;k=nv
-        crossings=(empty_crossing,empty_crossing,empty_crossing,empty_crossing)
+        xc=_planar_sample(grid,1,i);count=0;k=nv
+        crossings=(z,z,z,z)
         for v in 1:nv
             if (xs[v]>xc)!=(xs[k]>xc)
                 count+=1;count>4 && break
                 value=_planar_raster_crossing(xs,ys,v,k,xc)
-                crossings=count==1 ? (value,empty_crossing,empty_crossing,empty_crossing) :
-                    count==2 ? (crossings[1],value,empty_crossing,empty_crossing) :
-                    count==3 ? (crossings[1],crossings[2],value,empty_crossing) :
+                crossings=count==1 ? (value,z,z,z) :
+                    count==2 ? (crossings[1],value,z,z) :
+                    count==3 ? (crossings[1],crossings[2],value,z) :
                         (crossings[1],crossings[2],crossings[3],value)
             end
             k=v
@@ -253,20 +232,19 @@ function rasterize_poly!(sheet::Union{SheetLevel,VolLevel}, grid::CellGrid,
         iszero(count) && continue
         if count<=4
             for j in 1:grid.ny
-                yc=(j-.5)*grid.dy
-                inside=xor(_planar_raster_above(yc,crossings[1]),_planar_raster_above(yc,crossings[2]),
-                    _planar_raster_above(yc,crossings[3]),_planar_raster_above(yc,crossings[4]))
+                yc=_planar_sample(grid,2,j)
+                inside=xor(yc<crossings[1],yc<crossings[2],yc<crossings[3],yc<crossings[4])
                 inside && (sheet.mask[i,j]=true)
             end
             continue
         end
         for j in 1:grid.ny
-            yc=(j-.5)*grid.dy
+            yc=_planar_sample(grid,2,j)
             inside = false
             k = nv
             for v in 1:nv
                 if (xs[v] > xc) != (xs[k] > xc)
-                    _planar_raster_above(yc,_planar_raster_crossing(xs,ys,v,k,xc)) && (inside=!inside)
+                    yc<_planar_raster_crossing(xs,ys,v,k,xc) && (inside=!inside)
                 end
                 k = v
             end

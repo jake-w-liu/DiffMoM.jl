@@ -41,10 +41,9 @@ function _layout_pin_port(pin::PlanarPin, interfaces, grid::CellGrid, z0,sheets)
         abs(dy) > 1-1e-10 && abs(dx) < 1e-10 ||
         throw(ArgumentError("pin $(pin.name) is diagonal; axis-aligned gap required"))
     xflow = abs(dx) > .5
-    coord, transverse, step, count = xflow ?
-        (x, y, grid.dy, ny) : (y, x, grid.dx, nx)
-    cells = findall(k -> transverse-pin.width/2-tol <= (k-.5)*step <
-        transverse+pin.width/2-tol, 1:count)
+    coord, transverse, across, count = xflow ? (x, y, 2, ny) : (y, x, 1, nx)
+    cells = findall(k -> transverse-pin.width/2 <= _planar_sample(grid,across,k) <
+        transverse+pin.width/2, 1:count)
     isempty(cells) && throw(ArgumentError("pin $(pin.name) vanished at this grid resolution"))
     stop = xflow ? grid.a : grid.b
     axisstep = xflow ? grid.dx : grid.dy
@@ -75,16 +74,14 @@ function _layout_wall_contacts!(sheet::SheetLevel, points, grid::CellGrid)
     tol = 1e-10 * min(grid.dx, grid.dy)
     for k in eachindex(points)
         a, b = points[k], points[mod1(k+1, length(points))]
-        for (axis, coordinate, flags, step) in
-                ((1, 0., sheet.connect_west, grid.dy),
-                 (1, grid.a, sheet.connect_east, grid.dy),
-                 (2, 0., sheet.connect_south, grid.dx),
-                 (2, grid.b, sheet.connect_north, grid.dx))
+        for (axis, coordinate, flags) in
+                ((1, 0., sheet.connect_west), (1, grid.a, sheet.connect_east),
+                 (2, 0., sheet.connect_south), (2, grid.b, sheet.connect_north))
             abs(a[axis]-coordinate) <= tol && abs(b[axis]-coordinate) <= tol || continue
             other = 3-axis
             low, high = minmax(a[other], b[other])
             for cell in eachindex(flags)
-                low-tol <= (cell-.5)*step < high-tol && (flags[cell] = true)
+                low <= _planar_sample(grid, other, cell) < high && (flags[cell] = true)
             end
         end
     end
