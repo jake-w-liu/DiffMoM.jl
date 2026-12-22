@@ -1,0 +1,59 @@
+name: Selected tests
+
+# Runs single test files, each on its own machine. This takes a few minutes, the
+# whole suite half an hour. Start it from the Actions tab, or write the files in
+# the commit message of a push to main: [test test_gap_sources.jl test_mom2d.jl]
+"on":
+  workflow_dispatch:
+    inputs:
+      files:
+        description: Test files, separated by spaces
+        required: true
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  list:
+    name: List of test files
+    if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[test ')
+    runs-on: ubuntu-latest
+    outputs:
+      files: ${{ steps.files.outputs.files }}
+    steps:
+      - id: files
+        env:
+          INPUT: ${{ inputs.files }}
+          MESSAGE: ${{ github.event.head_commit.message }}
+        run: |
+          names="${INPUT:-$(printf '%s' "$MESSAGE" | grep -oE '\[test [^]]*\]' | head -n 1)}"
+          list=$(printf '%s' "$names" | grep -oE 'test_[A-Za-z0-9_]+\.jl' | jq -R . | jq -cs .)
+          echo "files=$list" >> "$GITHUB_OUTPUT"
+
+  test:
+    name: ${{ matrix.file }}
+    needs: list
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        file: ${{ fromJSON(needs.list.outputs.files) }}
+    env:
+      JULIA_NUM_PRECOMPILE_TASKS: 1
+      OPENBLAS_NUM_THREADS: 1
+    steps:
+      - uses: actions/checkout@v7
+      - uses: julia-actions/setup-julia@v3
+        with:
+          version: '1.13'
+      - uses: julia-actions/cache@v3
+        with:
+          cache-name: diffmom-julia-cache-v2
+          save-always: false
+      - uses: julia-actions/julia-buildpkg@v1
+      - name: Run the file
+        env:
+          FILE: ${{ matrix.file }}
+        run: julia --project=. --startup-file=no -e 'using Pkg; Pkg.test(test_args=[ENV["FILE"]])'
