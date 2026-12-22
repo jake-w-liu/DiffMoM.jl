@@ -176,7 +176,8 @@ Open-corner thermals (`s_tho`, `rc_tho`), square and rectangular thermals
 with rounded corners, `oblong_ths`, the radiused home plates `radhplate` and
 `dshape`, extreme half-oval dimensions and dimensional pad resizing are not
 implemented. These records raise explicit errors.
-Missing feature files and ambiguous plain/compressed variants reject.
+Missing feature files and ambiguous plain/compressed variants reject. The
+default selection leaves out component layers, which hold a parts list.
 Entity names and resolved paths are restricted to the
 selected product directory, and circular symbol/step references reject.
 

@@ -760,6 +760,8 @@ function read_odb(path::AbstractString;step=nothing,layers=nothing,
             for layer in requested_layers
                 featurepath=_odb_path(root,"steps",name,"layers",_odb_name(layer),"features")
                 if !_odb_has_entity(featurepath)
+                    # Component layers hold a parts list and no artwork.
+                    layers===nothing && get(byname[layer],"TYPE","")=="COMPONENT" && continue
                     isdir(dirname(featurepath)) && throw(ArgumentError("missing ODB features for layer $layer"))
                     continue
                 end
