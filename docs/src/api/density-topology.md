@@ -92,11 +92,11 @@ absorbs power, and a positive imaginary part is inductive.
 
 **Parameters:**
 
-| Parameter | Type | Description |
-|-----------|------|-------------|
-| `Mt` | `Vector{<:AbstractMatrix}` | Triangle mass matrices from `precompute_triangle_mass`. |
-| `rho_bar` | `AbstractVector{<:Real}` | Projected densities, length `Nt`. |
-| `config` | `DensityConfig` | Density optimization configuration. |
+| Parameter | Type | Default | Description |
+|-----------|------|---------|-------------|
+| `Mt` | `Vector{<:AbstractMatrix}` | -- | Triangle mass matrices from `precompute_triangle_mass`. |
+| `rho_bar` | `AbstractVector{<:Real}` | -- | Projected densities, length `Nt`. |
+| `config` | `DensityConfig` | -- | Density optimization configuration. |
 | `max_output_bytes` | `Integer` | `Sys.free_memory()` | Raw-payload ceiling for the dense penalty matrix, checked before allocation. |
 
 **Returns:** `Matrix{ComplexF64}` dense penalty matrix.

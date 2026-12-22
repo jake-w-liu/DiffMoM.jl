@@ -48,17 +48,17 @@ Quick reference for mathematical symbols used throughout `DiffMoM.jl` documentat
 
 ## RWG Basis Functions (Discretization)
 
-| Symbol | Meaning | Description |
-|--------|---------|-------------|
-| $N$ | Number of RWG unknowns | Equal to number of interior edges |
-| $N_v$ | Number of vertices | Mesh vertex count |
-| $N_t$ | Number of triangles | Mesh triangle count |
-| $\mathbf f_n(\mathbf r)$ | RWG basis function | Linear vector function on triangles `T±` |
+| Symbol | Meaning | Description | Units |
+|--------|---------|-------------|-------|
+| $N$ | Number of RWG unknowns | Equal to number of interior edges | - |
+| $N_v$ | Number of vertices | Mesh vertex count | - |
+| $N_t$ | Number of triangles | Mesh triangle count | - |
+| $\mathbf f_n(\mathbf r)$ | RWG basis function | Linear vector function on triangles `T±` | - |
 | $\ell_n$ | Edge length | Length of shared interior edge | m |
 | $A_n^+$, $A_n^-$ | Triangle areas | Areas of `T+` and `T-` triangles | m² |
-| $\mathbf r_{+,\mathrm{opp}}$ | Opposite vertex in `T+` | Vertex not on shared edge in `T+` |
-| $\mathbf r_{-,\mathrm{opp}}$ | Opposite vertex in `T-` | Vertex not on shared edge in `T-` |
-| $\nabla_s\cdot$ | Surface divergence operator | Divergence within surface plane |
+| $\mathbf r_{+,\mathrm{opp}}$ | Opposite vertex in `T+` | Vertex not on shared edge in `T+` | m |
+| $\mathbf r_{-,\mathrm{opp}}$ | Opposite vertex in `T-` | Vertex not on shared edge in `T-` | m |
+| $\nabla_s\cdot$ | Surface divergence operator | Divergence within surface plane | 1/m |
 | $\mathbf J(\mathbf r)$ | Surface current density | $\mathbf J(\mathbf r)=\sum_n I_n\mathbf f_n(\mathbf r)$ | A/m |
 
 ---
@@ -128,7 +128,7 @@ Quick reference for mathematical symbols used throughout `DiffMoM.jl` documentat
 | $(\cdot)^*$ | Complex conjugate | $a^*$ |
 | $(\cdot)^T$ | Transpose | $\mathbf A^T$ |
 | $(\cdot)^\dagger$ | Conjugate transpose | $\mathbf A^\dagger=(\mathbf A^*)^T$ |
-| $\|\cdot\|$ | Norm | $\|\mathbf v\|=\sqrt{\mathbf v^\dagger\mathbf v}$ |
+| $\lVert\cdot\rVert$ | Norm | $\lVert\mathbf v\rVert=\sqrt{\mathbf v^\dagger\mathbf v}$ |
 | $\text{Re}\{\cdot\}$ | Real part | $\text{Re}\{a+ib\}=a$ |
 | $\text{Im}\{\cdot\}$ | Imaginary part | $\text{Im}\{a+ib\}=b$ |
 | $i$ | Imaginary unit | $i=\sqrt{-1}$ |
@@ -137,15 +137,15 @@ Quick reference for mathematical symbols used throughout `DiffMoM.jl` documentat
 
 ## Validation and Diagnostics
 
-| Symbol | Meaning | Description |
-|--------|---------|-------------|
-| $\kappa(\mathbf Z)$ | Condition number | $\|\mathbf Z\|\cdot\|\mathbf Z^{-1}\|$ |
+| Symbol | Meaning | Description | Units |
+|--------|---------|-------------|-------|
+| $\kappa(\mathbf Z)$ | Condition number | $\lVert\mathbf Z\rVert\cdot\lVert\mathbf Z^{-1}\rVert$ | - |
 | $P_{\mathrm{rad}}$ | Radiated power | $P_{\mathrm{rad}}=\frac{1}{2\eta_0}\int \lvert\mathbf E^\infty\rvert^2\,d\Omega$ | W |
 | $P_{\mathrm{in}}$ | Input power | $P_{\mathrm{in}}=-\frac{1}{2}\text{Re}\{\mathbf I^\dagger\mathbf v\}$ | W |
-| FD | Finite Difference | Numerical gradient approximation |
-| CS | Complex Step | Derivative estimate from a complex perturbation |
-| RMSE | Root Mean Square Error | $\sqrt{\frac{1}{N}\sum_i\lvert y_i-\hat{y}_i\rvert^2}$ |
-| SLL | Sidelobe Level | Ratio of main lobe to highest sidelobe | dB |
+| FD | Finite Difference | Numerical gradient approximation | - |
+| CS | Complex Step | Derivative estimate from a complex perturbation | - |
+| RMSE | Root Mean Square Error | $\sqrt{\frac{1}{N}\sum_i\lvert y_i-\hat{y}_i\rvert^2}$ | that of $y$ |
+| SLL | Sidelobe Level | Level of the highest sidelobe below the main lobe | dB |
 
 ---
 

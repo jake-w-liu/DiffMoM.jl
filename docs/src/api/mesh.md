@@ -62,7 +62,7 @@ Creates a triangulated rectangular plate in the xy-plane with graded mesh densit
 | `Nx` | `Int` | -- | Number of cells along x; must be at least 1. |
 | `Ny` | `Int` | -- | Number of cells along y; must be at least 1. |
 | `grading_factor` | `Real` | `3.0` | Controls edge clustering strength. Must be finite and positive. |
-| resource keywords | `Integer` | See the shared output limits above. |
+| resource keywords | `Integer` | -- | See the shared output limits above. |
 
 **Returns:** `TriMesh` with `(Nx+1)*(Ny+1)` vertices and `2*Nx*Ny` triangles (same count as `make_rect_plate`).
 
@@ -687,7 +687,7 @@ Binary STL input is streamed one 50-byte facet record at a time, and all binary 
 |-----------|------|---------|-------------|
 | `path` | `AbstractString` | -- | Path to the STL file. |
 | `merge_tol` | `Float64` | `0.0` | Vertex merge tolerance. `0.0` = exact merge (bitwise); positive values use Euclidean distance. |
-| resource keywords | `Integer` | Shared output/input limits described above. `max_line_bytes` applies only when the file is parsed as ASCII. |
+| resource keywords | `Integer` | -- | Shared output/input limits described above. `max_line_bytes` applies only when the file is parsed as ASCII. |
 
 **Returns:** `TriMesh`
 

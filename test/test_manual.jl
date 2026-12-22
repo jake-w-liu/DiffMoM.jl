@@ -39,6 +39,19 @@ manual_text = Dict(page => replace(read(page, String), "\r\n" => "\n")
     @test isempty(unknown_environments)
 end
 
+# A cell beyond the header of its table does not appear on the page.
+@testset "Tables of the manual" begin
+    uneven = String[]
+    for (page, text) in manual_text
+        prose = replace(text, r"^ *```.*?^ *```"ms => "")
+        for table in eachmatch(r"^\|.*(\n\|.*)+"m, prose)
+            bars = [count(r"(?<!\\)\|", row) for row in split(table.match, '\n')]
+            allequal(bars) || push!(uneven, "$page: $(first(split(table.match, '\n')))")
+        end
+    end
+    @test isempty(uneven)
+end
+
 @testset "Struct definitions of the manual" begin
     outdated = String[]
     for (page, text) in manual_text,
