@@ -43,27 +43,6 @@ struct SphereSampling
 end
 
 """
-    gauss_legendre(n)
-
-Compute Gauss-Legendre nodes on [-1,1] and weights using the
-symmetric tridiagonal eigenvalue method.
-"""
-function gauss_legendre(n::Int)
-    n >= 1 || error("gauss_legendre: n must be >= 1")
-    if n == 1
-        return [0.0], [2.0]
-    end
-    β = [i / sqrt(4.0 * i^2 - 1.0) for i in 1:n-1]
-    J = SymTridiagonal(zeros(n), β)
-    eig = eigen(J)
-    nodes = eig.values
-    weights = 2.0 .* eig.vectors[1, :].^2
-    # Sort by node value
-    p = sortperm(nodes)
-    return nodes[p], weights[p]
-end
-
-"""
     truncation_order(box_edge, k; precision=3)
 
 Compute the MLFMA truncation order L for a box with given edge length.
