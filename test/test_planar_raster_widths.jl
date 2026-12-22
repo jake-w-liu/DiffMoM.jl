@@ -68,4 +68,48 @@ end
     end
     @test wrong == 0
 end
+
+@testset "An internal port of a native project takes the cells of its metal" begin
+    # Two plates side by side in a box of 2 mm with 16 cells; the port lies
+    # on their common edge at x = 1 mm.
+    plate(id, x1, x2, y1, y2) = """0 5 -1 N $id 1 1 100 100 0 0 0 Y
+        $x1 $y1
+        $x2 $y1
+        $x2 $y2
+        $x1 $y2
+        $x1 $y1
+        END
+        """
+    project(y1, y2) = """FTYP SONPROJ 19
+        VER "18.53"
+        DIM
+        FREQ GHZ
+        LNG MM
+        END DIM
+        CONTROL
+        OPTIONS
+        END CONTROL
+        GEO
+        TMET "PEC" 0 SUP 0 0 0 0
+        BMET "PEC" 0 SUP 0 0 0 0
+        BOX 1 2 2 32 32 100 0
+        0.5 1 1 0 0 0 0 "Air_top"
+        0.5 1 1 0 0 0 0 "Air_bottom"
+        POR1 STD
+        POLY 9 1
+        1
+        1 50 0 0 0 1 1
+        NUM 2
+        """ * plate(9, 0.5, 1, y1, y2) * plate(10, 1, 1.5, y1, y2) * "END GEO\n"
+    mktempdir() do directory
+        path = joinpath(directory, "gap.son")
+        # Edges on cell edges, on cell centres and between them.
+        for (y1, y2, rows) in ((0.5, 1, 5:8), (0.5625, 1.0625, 5:8), (0.4375, 1.1875, 4:9), (0.55, 1.05, 5:8))
+            write(path, replace(project(y1, y2), r"^ +"m => ""))
+            problem = sonnet_planar_problem(read_sonnet_project(path))
+            metal, port = findall(only(problem.sheets).mask[8, :]), only(problem.ports)
+            @test metal == rows == port.cells && port.wall === :internal_x && port.edge == 8
+        end
+    end
+end
 end

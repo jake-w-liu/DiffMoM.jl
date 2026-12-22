@@ -3167,8 +3167,8 @@ function sonnet_planar_problem(p::SonnetProject;freq::Real=1e9,grid=nothing,
             abs(coordinate-edge)<=1e-7 || throw(ArgumentError("gap port is not aligned to the selected raster grid"))
             sh=sheets[sheetidx[poly.level]]
             lower,upper=direction==:x ? minmax(start[2],finish[2]) : minmax(start[1],finish[1])
-            spacing=direction==:x ? gr.dy : gr.dx
-            candidates=findall(cell->lower<=(cell-.5)*spacing<=upper,
+            across=direction==:x ? 2 : 1
+            candidates=findall(cell->lower<=_planar_sample(gr,across,cell)<upper,
                 1:(direction==:x ? ny : nx))
             isempty(candidates) && throw(ArgumentError("gap port edge vanished at raster resolution"))
             span=first(candidates):last(candidates)
