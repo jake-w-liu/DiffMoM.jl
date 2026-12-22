@@ -925,7 +925,8 @@ The parser streams each section and rejects binary or unsupported versions,
 among them v4.0, which has a different layout.
 
 Only 3-node triangle elements (Gmsh type 2) are extracted; all other
-element types (lines, quads, tetrahedra, etc.) are silently ignored.
+element types (lines, quads, tetrahedra, etc.) are silently ignored,
+and a file without any 3-node triangle is an error.
 Node IDs are remapped to 1-based contiguous indices. Section counts,
 end markers, tag bounds, duplicate node tags, and missing references are
 validated.
@@ -1152,7 +1153,7 @@ function _read_msh_v2(
     end
 
     isempty(nodes) && error("MSH v2 file has no nodes: $path")
-    isempty(triangles) && @warn "MSH v2 file has no triangle elements: $path"
+    isempty(triangles) && error("MSH v2 file has no 3-node triangles: $path")
 
     return _build_trimesh_from_msh(nodes, triangles)
 end
@@ -1349,7 +1350,7 @@ function _read_msh_v4(
     end
 
     isempty(nodes) && error("MSH v4 file has no nodes: $path")
-    isempty(triangles) && @warn "MSH v4 file has no triangle elements: $path"
+    isempty(triangles) && error("MSH v4 file has no 3-node triangles: $path")
 
     return _build_trimesh_from_msh(nodes, triangles)
 end

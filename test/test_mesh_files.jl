@@ -126,6 +126,23 @@ end
     @test_throws "Unsupported MSH version 4.0" read_text(read_msh_mesh, "old.msh", old)
 end
 
+@testset "An MSH file without 3-node triangles is an error" begin
+    start(version) = "\$MeshFormat\n$version 0 8\n\$EndMeshFormat\n\$Nodes\n"
+    nodes = join("$i $x $y 0\n" for (i, (x, y)) in enumerate(((0, 0), (1, 0), (1, 1), (0, 1))))
+    v2 = start(2.2) * "4\n$nodes\$EndNodes\n"
+    v4 = start(4.1) * "1 4 1 4\n2 1 0 4\n1\n2\n3\n4\n0 0 0\n1 0 0\n1 1 0\n0 1 0\n\$EndNodes\n"
+    elements(lines) = "\$Elements\n$lines\$EndElements\n"
+    @test ntriangles(read_text(read_msh_mesh, "a.msh",
+                               v2 * elements("2\n1 2 0 1 2 3\n2 2 0 1 3 4\n"))) == 2
+    @test ntriangles(read_text(read_msh_mesh, "a.msh",
+                               v4 * elements("1 2 1 2\n2 1 2 2\n1 1 2 3\n2 1 3 4\n"))) == 2
+    for text in (v2, v4, # cut off in front of the elements
+                 v2 * elements("1\n1 3 0 1 2 3 4\n"), # one quadrilateral
+                 v4 * elements("1 1 1 1\n2 1 3 1\n1 1 2 3 4\n"))
+        @test_throws "no 3-node triangles" read_text(read_msh_mesh, "a.msh", text)
+    end
+end
+
 @testset "A byte-order mark does not hide the first record" begin
     # The last vertex is not used, so a lost first vertex would shift all faces.
     obj = "v 0 0 0\nv 1 0 0\nv 1 1 0\nv 0 1 0\nv 5 5 5\nf 1 2 3\nf 1 3 4\n"
