@@ -153,6 +153,8 @@ function _spice_expression(text,values,budget=nothing;dialect::Symbol=:spice)
         workspace=1024+256ncodeunits(t)
         _spice_reserve!(budget,workspace);budget.used-=workspace
     end
+    # Parentheses stay in the syntax tree, where -x^2 and -(x^2) would be the same.
+    t=replace(t,r"(?<![a-zA-Z0-9_])\("=>"_group(")
     # Rewrite only numeric tokens; r2 and other parameter names stay intact.
     # A token includes everything up to the next operator, so that 4k7 is
     # refused as a whole instead of being read as 4k followed by the digit 7.
@@ -166,6 +168,7 @@ function _spice_expression(text,values,budget=nothing;dialect::Symbol=:spice)
         throw(ArgumentError("invalid SPICE expression $text"))
     end
     count=Ref(0)
+    ispower(a)=a isa Expr && a.head==:call && a.args[1]===:^
     function evaluate(a,depth)
         count[]+=1;count[]<=512 && depth<=32 || throw(ArgumentError("SPICE expression exceeds bounds"))
         result=if a isa Real
@@ -173,9 +176,23 @@ function _spice_expression(text,values,budget=nothing;dialect::Symbol=:spice)
         elseif a isa Symbol
             haskey(values,String(a)) || throw(ArgumentError("undefined SPICE parameter $a"))
             values[String(a)]
+        elseif a isa Expr && a.head==:call && a.args[1]===:_group && length(a.args)==2
+            evaluate(a.args[2],depth)
         elseif a isa Expr && a.head==:call && a.args[1] isa Symbol && haskey(_SPICE_CALLS,a.args[1]) &&
                 (length(a.args)>2 || !(a.args[1] in (:*,:/,:^)))
-            _SPICE_CALLS[a.args[1]]((evaluate(v,depth+1) for v in a.args[2:end])...)
+            # ngspice reads -x^2 as (-x)^2 and takes the absolute value of every base.
+            (a.args[1]===:- && length(a.args)==2 || ispower(a)) && ispower(a.args[end]) &&
+                throw(ArgumentError("simulators read -x^2 and a^b^c differently; add parentheses in $text"))
+            inputs=[evaluate(v,depth+1) for v in a.args[2:end]]
+            ispower(a) && dialect===:spice && inputs[1]<0 && !iseven(inputs[2]) &&
+                throw(ArgumentError("the sign of a power of a negative number depends on the simulator; " *
+                    "write a product or use abs in $text"))
+            try
+                _SPICE_CALLS[a.args[1]](inputs...)
+            catch err
+                err isa DomainError || rethrow()
+                throw(ArgumentError("$text has no real value"))
+            end
         else
             throw(ArgumentError("unsupported SPICE expression syntax"))
         end
@@ -229,7 +246,8 @@ transient controls as metadata. A `.param` value is known in its whole
 scope, the main deck with its includes or one subcircuit, whatever its line
 is; the last definition of a name counts and circular definitions reject.
 Expressions in braces or quotes know `+ - * /`, a power as `^` or `**` and
-the functions sqrt, abs, min, max, exp, log, sin, cos and tan.
+the functions sqrt, abs, min, max, exp, log, sin, cos and tan. Powers that
+simulators read differently, such as `-x^2`, `a^b^c` and `(-2)^3`, are errors.
 Analysis uses incremental frequency-domain equations. Nonlinear/behavioural
 devices, other `.model` classes, `.lib`, `.global`, conditional or analysis
 directives reject. Library mode does not silently skip an arbitrary

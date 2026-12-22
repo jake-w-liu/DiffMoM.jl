@@ -23,6 +23,17 @@ const _spice_fixture=joinpath(@__DIR__,"fixtures","spice_linear_ngspice47")
     for (text,value) in (("{2**3}",8.),("{2*r2**2-1}",1249.),("'(1+1)**0.5'",sqrt(2)),("{r2^2/r2**2}",1.)),dialect in (:spice,:spectre)
         @test DiffMoM._spice_expression(text,Dict("r2"=>25.);dialect)≈value
     end
+    # ngspice reads -x^2 as (-x)^2 and (-2)^3 as 2^3, so such powers are refused.
+    for (text,value) in (("{-(r2^2)}",-625.),("{(-r2)^2}",625.),("{1-r2^2}",-624.),("{2^-1}",.5),
+            ("{(2^3)^2}",64.),("{2^(3^2)}",512.),("{-(2*3)}",-6.),("{+r2^2}",625.)),dialect in (:spice,:spectre)
+        @test DiffMoM._spice_expression(text,Dict("r2"=>25.);dialect)==value
+    end
+    for text in ("{-r2^2}","{2*-r2^2}","{-(r2)^2}","{-sqrt(r2)^2}","{2^3^2}","{sqrt(-r2)}","{log(-1)}","{(-r2)^.5}","{()}","{(1,2)}"),
+            dialect in (:spice,:spectre)
+        @test_throws ArgumentError DiffMoM._spice_expression(text,Dict("r2"=>25.);dialect)
+    end
+    @test_throws ArgumentError DiffMoM._spice_expression("{(-2)^3}",Dict{String,Float64}())
+    @test DiffMoM._spice_expression("{(-2)**3}",Dict{String,Float64}();dialect=:spectre)==-8
     for text in ("{sqrt 4}","{r2 3}","{2***3}","{1+*2}","{*2}")
         @test_throws ArgumentError DiffMoM._spice_expression(text,Dict("r2"=>25.))
     end
