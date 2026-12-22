@@ -15,6 +15,14 @@ function _project_half_film(project,name,freq,variables)
         loss_only=get(get(table,"roughness",Dict()),"loss_only",false))
 end
 
+# Do neighbouring cells exist of which one lies only in `a` and one only in `b`?
+function _project_edge_contact(a,b)
+    a,b=a .&.!b,b .&.!a
+    touch(p,q)=any(view(p,1:size(p,1)-1,:) .&view(q,2:size(q,1),:)) ||
+        any(view(p,:,1:size(p,2)-1) .&view(q,:,2:size(q,2)))
+    return touch(a,b) || touch(b,a)
+end
+
 function _project_physical_layout(project,stack,grid,shape,entries;
         freq,variables,metals,via_types,terminal_ground,max_bytes,_allow_portless=false)
     tables=get(project.data,"metals",Dict())
@@ -120,12 +128,24 @@ function _project_physical_layout(project,stack,grid,shape,entries;
         ids=Int[]
         for layer in at(first(spec.boundaries))+1:at(last(spec.boundaries))
             any(v->v.layer==layer && any(v.mask .&mask),vols) && throw(ArgumentError("volume prisms overlap"))
-            vol=vol_level(layer,grid.nx,grid.ny);vol.mask .|=mask
+            # Rooftops exist only inside one level, so touching prisms of one
+            # material have to share it.
+            id=findfirst(k->vols[k].layer==layer && isequal(bulk_models[k],model),eachindex(vols))
+            if id===nothing
+                push!(vols,vol_level(layer,grid.nx,grid.ny));push!(bulk,sigma);push!(bulk_models,model)
+                id=length(vols)
+            end
+            vol=vols[id];vol.mask .|=mask
             _layout_wall_contacts!(SheetLevel(layer,vol.mask,vol.connect_west,vol.connect_east,
                 vol.connect_south,vol.connect_north),p.vertices,grid)
-            push!(vols,vol);push!(bulk,sigma);push!(bulk_models,model);push!(ids,length(vols))
+            push!(ids,id)
         end
         volume_for[p.name]=ids
+    end
+    for vol in vols,sheet in sheets
+        sheet.interface in (vol.layer-1,vol.layer) && _project_edge_contact(sheet.mask,vol.mask) &&
+            throw(ArgumentError("a sheet conductor touches a volume conductor only along an edge, " *
+                "where no current can pass; let the sheet overlap the volume by at least one cell"))
     end
     vlevels=Dict{Int,ViaLevel}();sigmas=Dict{Int,Any}()
     function addvia!(layer,mask,kind,sigma)

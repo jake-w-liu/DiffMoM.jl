@@ -107,7 +107,10 @@ which side of the declared interface contains the conductor.
 components: horizontal volume rooftops plus uniform/tapered axial profiles.
 It adds no PEC or impedance sheet across the prism. `axial_subdivisions`
 refines its thickness while retaining common physical wall voltages and
-power-conjugate summed currents. Uniform volume plating/roughness and local
+power-conjugate summed currents. Touching volume polygons of one metal form
+one conductor. A `sheet` or `thick` conductor joins a volume only where the
+two overlap by at least one cell; a contact along an edge alone rejects.
+Uniform volume plating/roughness and local
 magnetic materials require separate resolved material models and reject.
 Thick conductors must fit within their host dielectric layer.
 

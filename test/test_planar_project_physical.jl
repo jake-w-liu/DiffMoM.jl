@@ -90,6 +90,30 @@ end
     @test_throws ArgumentError planar_project_layout(p)
 end
 
+@testset "touching volume polygons are one conductor" begin
+    left=[[0.,.5],[1.5,.5],[1.5,1.5],[0.,1.5]]
+    right(x)=[[x,.5],[3.,.5],[3.,1.5],[x,1.5]]
+    function split_bar(x,metal;subdivisions=1)
+        p=_physical_project("volume";subdivisions)
+        p.data["metals"]["foil"]=Dict("type"=>"sheet","conductivity"=>"1e4 S/m","thickness"=>"20 um")
+        p.data["polygons"]=[Dict("name"=>"bar","level"=>1,"metal"=>"wire","vertices"=>left),
+            Dict("name"=>"tail","level"=>1,"metal"=>metal,"vertices"=>right(x))]
+        p.data["ports"][2]["polygon"]="tail"
+        return p
+    end
+    for subdivisions in (1,2)
+        joined=solve_planar_project(split_bar(1.5,"wire";subdivisions),1e6;mx=24,my=20)
+        @test real(-inv(joined.y[1,2]))≈.003/(1e4*.001*20e-6) rtol=1e-6
+        @test joined.s≈solve_planar_project(_physical_project("volume";subdivisions),1e6;mx=24,my=20).s rtol=1e-10
+        @test length(joined.model.layout.source_problem.vols)==subdivisions
+    end
+    # A sheet has no current across its contact line with a prism. It joins
+    # the prism through an overlap, where both films share the current.
+    @test_throws ArgumentError planar_project_layout(split_bar(1.5,"foil"))
+    overlap=solve_planar_project(split_bar(1.,"foil"),1e6;mx=24,my=20)
+    @test 13.75<real(-inv(overlap.y[1,2]))<15
+end
+
 @testset "project loaded radiation uses actual physical coefficients" begin
     project=load_planar_project(joinpath(@__DIR__,"..","examples","planar_project_line.toml"))
     raw=solve_planar_project(project,1e9;mx=16,my=12)
