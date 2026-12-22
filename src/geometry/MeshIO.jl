@@ -787,8 +787,8 @@ function _validate_binary_stl_quantization(mesh::TriMesh)
          vertex_ids[2] != vertex_ids[3] &&
          vertex_ids[3] != vertex_ids[1]) ||
             throw(ArgumentError(
-                "Binary STL coordinate merging collapses triangle $triangle; " *
-                "use ascii=true to preserve the mesh topology."))
+                "Triangle $triangle has two corners in the same place in Float32, " *
+                "the precision of a binary STL file; use ascii=true if they differ."))
         original_normal = triangle_normal(mesh, triangle)
         quantized_normal = _validated_binary_stl_unit_normal(
             first, second, third, triangle)
@@ -811,8 +811,9 @@ function _validate_binary_stl_quantization(mesh::TriMesh)
         face = _sorted_stl_face(vertex_ids...)
         face in faces &&
             throw(ArgumentError(
-                "Binary STL coordinate merging creates a duplicate face at " *
-                "triangle $triangle; use ascii=true to preserve the mesh topology."))
+                "Triangle $triangle has the same three corners as another one in " *
+                "Float32, the precision of a binary STL file. Remove one of them, or " *
+                "use ascii=true if their coordinates differ."))
         push!(faces, face)
     end
     return nothing
@@ -1056,6 +1057,16 @@ function _parse_msh_v2_node(line::AbstractString, path::AbstractString)
     return parse(Int, tag_field), coord
 end
 
+# Codes of all surface elements in Gmsh except the triangle with three nodes
+_other_msh_surface(element_type::Int) = element_type in (3, 9, 10, 16, 34) ||
+    20 <= element_type <= 25 || 36 <= element_type <= 51
+
+_warn_other_msh_surfaces(count::Int, path::AbstractString) = count == 0 ||
+    @warn "$path contains $count surface elements that are not triangles with 3 nodes, " *
+          "for example rectangles or curved triangles. They are left out, so the " *
+          "surface has holes there."
+
+# The type of an element and, for a triangle with three nodes, their tags
 function _parse_msh_v2_element(line::AbstractString, path::AbstractString)
     position = firstindex(line)
     element_tag_field, position =
@@ -1074,7 +1085,7 @@ function _parse_msh_v2_element(line::AbstractString, path::AbstractString)
         _, position = _required_ascii_field(
             line, position, "MSH v2 element tags", path)
     end
-    element_type == 2 || return nothing
+    element_type == 2 || return element_type, nothing
 
     n1_field, position =
         _required_ascii_field(line, position, "MSH v2 triangle", path)
@@ -1082,7 +1093,8 @@ function _parse_msh_v2_element(line::AbstractString, path::AbstractString)
         _required_ascii_field(line, position, "MSH v2 triangle", path)
     n3_field, _ =
         _required_ascii_field(line, position, "MSH v2 triangle", path)
-    return (parse(Int, n1_field), parse(Int, n2_field), parse(Int, n3_field))
+    return element_type,
+           (parse(Int, n1_field), parse(Int, n2_field), parse(Int, n3_field))
 end
 
 function _read_msh_v2(
@@ -1095,6 +1107,7 @@ function _read_msh_v2(
     byte_limit = _validated_mesh_resource_limit("max_raw_bytes", max_raw_bytes)
     nodes = Dict{Int, NTuple{3,Float64}}()
     triangles = NTuple{3,Int}[]
+    other_surfaces = 0
 
     while !eof(io)
         section = strip(readline(io))
@@ -1134,7 +1147,8 @@ function _read_msh_v2(
             n_elems >= 0 || error("Negative MSH v2 element count in $path.")
             for _ in 1:n_elems
                 line = _required_msh_line(io, path, "MSH v2 element")
-                triangle = _parse_msh_v2_element(line, path)
+                element_type, triangle = _parse_msh_v2_element(line, path)
+                other_surfaces += _other_msh_surface(element_type)
                 if !isnothing(triangle)
                     length(triangles) < triangle_limit ||
                         throw(ArgumentError(
@@ -1154,6 +1168,7 @@ function _read_msh_v2(
 
     isempty(nodes) && error("MSH v2 file has no nodes: $path")
     isempty(triangles) && error("MSH v2 file has no 3-node triangles: $path")
+    _warn_other_msh_surfaces(other_surfaces, path)
 
     return _build_trimesh_from_msh(nodes, triangles)
 end
@@ -1230,6 +1245,7 @@ function _read_msh_v4(
     byte_limit = _validated_mesh_resource_limit("max_raw_bytes", max_raw_bytes)
     nodes = Dict{Int, NTuple{3,Float64}}()
     triangles = NTuple{3,Int}[]
+    other_surfaces = 0
 
     while !eof(io)
         section = strip(readline(io))
@@ -1335,6 +1351,7 @@ function _read_msh_v4(
                     end
                 end
                 elements_read = Base.checked_add(elements_read, n_elems_in_block)
+                _other_msh_surface(element_type) && (other_surfaces += n_elems_in_block)
             end
             elements_read == total_elements ||
                 error("MSH v4 element header declares $total_elements elements, read $elements_read in $path.")
@@ -1351,6 +1368,7 @@ function _read_msh_v4(
 
     isempty(nodes) && error("MSH v4 file has no nodes: $path")
     isempty(triangles) && error("MSH v4 file has no 3-node triangles: $path")
+    _warn_other_msh_surfaces(other_surfaces, path)
 
     return _build_trimesh_from_msh(nodes, triangles)
 end

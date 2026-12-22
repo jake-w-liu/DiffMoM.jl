@@ -730,7 +730,7 @@ Read a triangle surface mesh from a Gmsh MSH file (v2.x or v4.1 ASCII).
 
 Only ASCII MSH 2.x and 4.1 files are accepted; binary MSH and unsupported versions are rejected explicitly. Version 4.0 has a different layout and is not supported; Gmsh writes 4.1 by default since its release 4.1. Input is streamed section-by-section, so the reader does not retain the complete text file or per-field split vectors.
 
-Only 3-node triangle elements (Gmsh element type 2) are extracted. Lines, quads, tetrahedra, and other element types are silently ignored; a file without any 3-node triangle is an error. Node IDs are remapped to 1-based contiguous indices. Declared section counts, end markers, tag bounds, duplicate node tags, missing node references, and finite coordinates are validated while parsing.
+Only 3-node triangle elements (Gmsh element type 2) are extracted. Lines, quads, tetrahedra, and other element types are ignored. If surface elements are among them, the surface has holes, and a warning gives their number. A file without any 3-node triangle is an error. Node IDs are remapped to 1-based contiguous indices. Declared section counts, end markers, tag bounds, duplicate node tags, missing node references, and finite coordinates are validated while parsing.
 
 **Parameters:**
 

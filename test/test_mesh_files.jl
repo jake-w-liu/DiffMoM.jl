@@ -141,6 +141,27 @@ end
                  v4 * elements("1 1 1 1\n2 1 3 1\n1 1 2 3 4\n"))
         @test_throws "no 3-node triangles" read_text(read_msh_mesh, "a.msh", text)
     end
+
+    # Beside triangles, lines may be left out without a word. A rectangle leaves a hole.
+    line, rectangle = "1 1 0 1 2\n", "3 3 0 1 2 3 4\n"
+    triangle = "2 2 0 1 2 3\n"
+    @test_logs read_text(read_msh_mesh, "a.msh", v2 * elements("2\n$line$triangle"))
+    @test_logs read_text(read_msh_mesh, "a.msh", v4 * elements(
+        "2 2 1 2\n1 1 1 1\n1 1 2\n2 1 2 1\n2 1 2 3\n"))
+    for text in (v2 * elements("3\n$line$triangle$rectangle"),
+                 v4 * elements("2 2 1 2\n2 1 2 1\n1 1 2 3\n2 1 3 1\n2 1 2 3 4\n"))
+        mesh = @test_logs (:warn, r"contains 1 surface elements") read_text(
+            read_msh_mesh, "a.msh", text)
+        @test ntriangles(mesh) == 1
+    end
+end
+
+@testset "A binary STL file says why it refuses a triangle" begin
+    square = make_rect_plate(1.0, 1.0, 1, 1)
+    twice = TriMesh(square.xyz, square.tri[:, [1, 2, 1]])
+    @test_throws "same three corners" write_stl_mesh(joinpath(FOLDER, "b.stl"), twice)
+    thin = TriMesh([0 1 1; 0 0 1e-12; 1 1 1.0], [1; 2; 3;;])
+    @test_throws "two corners in the same place" write_stl_mesh(joinpath(FOLDER, "b.stl"), thin)
 end
 
 @testset "A byte-order mark does not hide the first record" begin
