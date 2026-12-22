@@ -2,6 +2,7 @@ module FocusedOptimizationTests
 
 using Test
 using LinearAlgebra
+using SparseArrays: sparse
 using DiffMoM
 
 @testset "Two bounded optimizer steps reduce the normalized scattering objective" begin
@@ -103,6 +104,34 @@ end
     theta, trace = optimize_directivity(-impedance, masses, v, Q, total, fill(100.0, 3); options...)
     @test last(trace).J ≈ ratio(theta) rtol=1e-10
     @test last(trace).gnorm <= 1e-6 * first(trace).gnorm
+end
+
+# GMRES makes no progress on a cyclic shift. The first step leads there, to zero
+# resistance, and must be shortened or solved with a new preconditioner.
+@testset "A step that GMRES cannot solve does not end the search" begin
+    count = 40
+    unit = Matrix{ComplexF64}(I, count, count)
+    shift = unit[:, circshift(1:count, 1)]
+    v = unit[:, 1]
+    power(theta) = sum(abs2, (shift - only(theta) * unit) \ v)
+    @test_throws GMRESConvergenceError solve_gmres(shift, v; maxiter=20)
+    options = (gmres_maxiter=20, maxiter=5, verbose=false)
+    theta, trace = optimize_lbfgs(shift, [unit], v, unit, [10.0];
+        maximize=true, solver=:gmres, options...)
+    @test last(trace).J ≈ power(theta) rtol=1e-6
+    @test last(trace).J > 10 * first(trace).J
+
+    config = AngleConfig(Vec3(0, 0, 1), Vec3(1, 0, 0), v, unit, -1.0)
+    renewals = Ref(0)
+    function renew(theta)
+        renewals[] += 1
+        return build_nearfield_preconditioner(sparse(shift - only(theta) * unit))
+    end
+    theta, trace = optimize_multiangle_rcs(sparse(shift), [unit], [config], [10.0];
+        preconditioner_builder=renew, trial_preconditioner_mode=:current_then_rebuild, options...)
+    @test theta == [0.0]
+    @test -last(trace).J ≈ power(theta) rtol=1e-6
+    @test renewals[] == 2
 end
 
 end # module
