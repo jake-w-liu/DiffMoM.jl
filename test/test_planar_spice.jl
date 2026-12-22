@@ -19,6 +19,13 @@ const _spice_fixture=joinpath(@__DIR__,"fixtures","spice_linear_ngspice47")
     for (text,value) in (("4.7k",4700.),("100R",100.),("{-3.k*2}",-6000.),("{1e-3*2MEG-3}",1997.),("{(1k+.5)/2}",500.25))
         @test DiffMoM._spice_expression(text,Dict{String,Float64}())≈value
     end
+    # A power is written as ** too; malformed expressions name themselves.
+    for (text,value) in (("{2**3}",8.),("{2*r2**2-1}",1249.),("'(1+1)**0.5'",sqrt(2)),("{r2^2/r2**2}",1.)),dialect in (:spice,:spectre)
+        @test DiffMoM._spice_expression(text,Dict("r2"=>25.);dialect)≈value
+    end
+    for text in ("{sqrt 4}","{r2 3}","{2***3}","{1+*2}","{*2}")
+        @test_throws ArgumentError DiffMoM._spice_expression(text,Dict("r2"=>25.))
+    end
     for text in ("{run(`echo hi`)}","{open(\"file\")}","{[1,2]}","{unknown}","1e999",repeat("1+",3000)*"1",repeat("(",33)*"1"*repeat(")",33))
         @test_throws Exception DiffMoM._spice_expression(text,Dict{String,Float64}())
     end
@@ -80,6 +87,7 @@ end
         write(file,".param r0=1\n"*body("O1 a 0 b 0 loss",".model loss LTRA(R={r0} C={c0} LEN=2)",".param c0={r0*1n} r0=3"))
         line=only(values(planar_spice_model(planar_read_spice(file;root=dir),"top").lines))
         @test line.r==3. && line.c≈3e-9
+        @test resistors(body("R1 a b {rx**2}",".param rx=5"))==Dict("r1"=>25.)
         # Suffixes, exponents and functions are no names of parameters.
         @test resistors(body("R1 a b {k+exp+e3}",".param e3={2e3} k={4k} exp={exp(0)+min(k,1)}"))==Dict("r1"=>6002.)
         # Definitions in any order give the values of the ordered ones.

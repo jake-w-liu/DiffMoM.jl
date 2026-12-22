@@ -168,8 +168,9 @@ c=`, `inductor l=` cards, named `mutual_inductor coupling= ind1= ind2=`,
 controlled sources `name (p n ps ns) vcvs gain=`, `name (p n ps ns) vccs gm=`,
 `name (p n) cccs probe= gain=` and `name (p n) ccvs probe= rm=` with a
 `vsource` as probe (also `name (p n) vcvs (ps ns) vcvs=` with the control
-nodes behind the master and the gain named like the master), DC-only `vsource`/`isource` (`type=dc`), `tline` (`z0` plus `td` or
-`f`/`nl`), file-backed `nport file=` Touchstone databanks, ideal
+nodes behind the master and the gain named like the master), DC-only
+`vsource`/`isource` (`type=dc`), `tline` (`z0` plus `td` or `f`/`nl`),
+file-backed `nport file=` Touchstone databanks, ideal
 `transformer ratio=` sections, nested instances `name nodes... master
 [param=value]...` and `parameters` declarations at file or subckt
 scope. `nport` attaches its file's signal terminals to the common

@@ -158,7 +158,13 @@ function _spice_expression(text,values,budget=nothing;dialect::Symbol=:spice)
     number=dialect===:spectre ? _spectre_number : _spice_number
     t=replace(dialect===:spectre ? t : lowercase(t),
         r"(?<![a-zA-Z0-9_])(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+\-]?[0-9]+)?[a-zA-Z0-9_%.]*"=>s->"($(number(s)))")
-    ast=Meta.parse(t;raise=true);count=Ref(0)
+    # Both simulators write a power as **, ngspice also as ^.
+    ast=try
+        Meta.parse(replace(t,"**"=>"^");raise=true)
+    catch
+        throw(ArgumentError("invalid SPICE expression $text"))
+    end
+    count=Ref(0)
     function evaluate(a,depth)
         count[]+=1;count[]<=512 && depth<=32 || throw(ArgumentError("SPICE expression exceeds bounds"))
         result=if a isa Real
@@ -166,7 +172,8 @@ function _spice_expression(text,values,budget=nothing;dialect::Symbol=:spice)
         elseif a isa Symbol
             haskey(values,String(a)) || throw(ArgumentError("undefined SPICE parameter $a"))
             values[String(a)]
-        elseif a isa Expr && a.head==:call && a.args[1] isa Symbol && haskey(_SPICE_CALLS,a.args[1])
+        elseif a isa Expr && a.head==:call && a.args[1] isa Symbol && haskey(_SPICE_CALLS,a.args[1]) &&
+                (length(a.args)>2 || !(a.args[1] in (:*,:/,:^)))
             _SPICE_CALLS[a.args[1]]((evaluate(v,depth+1) for v in a.args[2:end])...)
         else
             throw(ArgumentError("unsupported SPICE expression syntax"))
@@ -220,11 +227,14 @@ LTRA represents the proved RLC/RC/LC/RG subset and retains recognized
 transient controls as metadata. A `.param` value is known in its whole
 scope, the main deck with its includes or one subcircuit, whatever its line
 is; the last definition of a name counts and circular definitions reject.
-Analysis uses incremental frequency-domain equations. Nonlinear/behavioural devices, other `.model` classes,
-`.lib`, `.global`, conditional or analysis directives reject. Library mode
-does not silently skip an arbitrary first-line title. Finite nonzero numeric
-values that overflow or underflow Float64 reject. `gnd` aliases global
-zero, following the documented default ngspice convention."""
+Expressions in braces or quotes know `+ - * /`, a power as `^` or `**` and
+the functions sqrt, abs, min, max, exp, log, sin, cos and tan.
+Analysis uses incremental frequency-domain equations. Nonlinear/behavioural
+devices, other `.model` classes, `.lib`, `.global`, conditional or analysis
+directives reject. Library mode does not silently skip an arbitrary
+first-line title. Finite nonzero numeric values that overflow or underflow
+Float64 reject. `gnd` aliases global zero, following the documented default
+ngspice convention."""
 function planar_read_spice(path::AbstractString;root=dirname(abspath(path)),max_bytes=16*1024^2,
         max_records=10000,max_depth=32,max_line_bytes=65536)
     max_bytes=_spice_limit("max_bytes",max_bytes);max_records=_spice_limit("max_records",max_records)
