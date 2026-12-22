@@ -96,4 +96,14 @@ end
     @test_throws ArgumentError solve(eps_r, :fft)
 end
 
+@testset "Memory of the dense coupled system" begin
+    grid = VoxelGrid3D((0, 0.3), (0, 0.3), (0, 0.3), 3, 3, 3)
+    assemble() = first(assemble_em_dda_3d(grid, 1.0, 2.5 - 0.1im, 1.4))
+    system = assemble()
+    A = em_dda_operator_3d(grid, 1.0, 2.5 - 0.1im, 1.4)
+    @test system == [A[i, j] for i in axes(A, 1), j in axes(A, 2)]
+    allocated() = @allocated assemble()
+    @test allocated() < 1.2 * sizeof(system)
+end
+
 end # module VolumeSolverTests

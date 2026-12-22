@@ -673,57 +673,35 @@ LinearAlgebra.mul!(y::AbstractVector{ComplexF64},
                    x::AbstractVector{ComplexF64}) =
     LinearAlgebra.mul!(y, A, x, one(ComplexF64), zero(ComplexF64))
 
-# Compute the 6x6 off-diagonal interaction block coupling source voxel j to
-# observation voxel i (i != j). Column b is -[E; H] produced by the dipoles
-# alpha_j * e_b, matching `getindex(A, row, col)` exactly but evaluating the
-# pair interaction once per block instead of once per scalar entry.
-@inline function _em_dense_block(A::EMDDAOperator3D, i::Int, j::Int)
-    alphaj = A.alpha[j]
-    ri = A.grid.centers[i]
-    rj = A.grid.centers[j]
-    k = A.k0
-    cols = ntuple(b -> begin
-        basis = _CVec6DDA(ntuple(c -> c == b ? 1.0 + 0im : 0.0 + 0im, 6))
-        # Share the checked alpha-field application with scalar `getindex`.
-        # This retains the exact fallback when a finite alpha-column product
-        # loses range before the interaction is evaluated.
-        E, H = _em_alpha_interaction_apply_3d(
-            ri, rj, k, alphaj, basis, A.eta0)
-        -_join_em_field(E, H)
-    end, 6)
-    return _CMat6DDA(ntuple(idx -> begin
-        b = div(idx - 1, 6) + 1
-        a = mod1(idx, 6)
-        cols[b][a]
-    end, 36))
-end
-
 # Fill the 6 columns owned by source voxel j (i.e. the block column of the dense
-# operator). Each j writes a disjoint set of columns, so this is safe to run
-# concurrently across j.
-@inline function _em_fill_block_column!(M::Matrix{ComplexF64}, A::EMDDAOperator3D,
-                                        j::Int, N::Int)
-    @inbounds begin
-        alphaj = A.alpha[j]
-        iszero(alphaj) && return nothing
+# operator). Column b holds -[E; H] of the dipoles alpha_j * e_b, exactly as in
+# `getindex(A, row, col)`. Each j writes a disjoint set of columns, so this is
+# safe to run concurrently across j.
+function _em_fill_block_column!(M::Matrix{ComplexF64}, A::EMDDAOperator3D,
+                                j::Int, N::Int)
+    alphaj = A.alpha[j]
+    iszero(alphaj) && return nothing
+    @inbounds for b in 1:6
+        basis = _CVec6DDA(ntuple(c -> c == b ? 1.0 + 0im : 0.0 + 0im, Val(6)))
+        col = _em_index(j, b)
         for i in 1:N
             i == j && continue
-            block = _em_dense_block(A, i, j)
-            for b in 1:6
-                col = _em_index(j, b)
-                for a in 1:6
-                    M[_em_index(i, a), col] = block[a, b]
-                end
+            E, H = _em_alpha_interaction_apply_3d(
+                A.grid.centers[i], A.grid.centers[j], A.k0, alphaj, basis,
+                A.eta0)
+            for a in 1:3
+                M[_em_index(i, a), col] = -E[a]
+                M[_em_index(i, a + 3), col] = -H[a]
             end
         end
     end
     return nothing
 end
 
-# Dense materialization that fills each voxel-pair block once. The generic
-# `AbstractMatrix` fallback would call `getindex` per scalar entry, recomputing
-# every 6x6 voxel-pair interaction 36 times. The work for distinct source voxels
-# j writes disjoint columns, so it is threaded when worker threads exist.
+# Dense materialization. The generic `AbstractMatrix` fallback would call
+# `getindex` per scalar entry and evaluate each of these columns six times. The
+# work for distinct source voxels j writes disjoint columns, so it is threaded
+# when worker threads exist.
 function _dense_em_dda_system_size(grid::VoxelGrid3D)
     return try
         Base.Checked.checked_mul(6, grid.nvoxels)
