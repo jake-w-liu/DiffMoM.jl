@@ -288,86 +288,53 @@ function _planar_conformal_fourier(prob::PlanarConformalProblem,b::Integer,kx::R
     return fx,fy
 end
 
-function _planar_conformal_weights!(te,tm,prob,kx,ky)
-    nb=length(prob.basis.width)
-    for b in 1:nb
-        px,py=0.,0.
-        for half in 1:2
-            prob.basis.triangles[half,b]==0 && continue
-            t,x,y=_planar_conformal_half_values(prob,b,half)
-            vertices=view(prob.mesh.vertices,:,view(prob.mesh.triangles,:,t))
-            xp,yp=_planar_triangle_affine_fourier_pair(vertices,x,y,kx,ky)
-            xm,ym=_planar_triangle_affine_fourier_pair(vertices,x,y,kx,-ky)
-            if prob.sidewalls===WALL_PEC
-                px+=(imag(xp)-imag(xm))/2;py+=(imag(yp)+imag(ym))/2
-            else
-                px+=(imag(xp)+imag(xm))/2;py+=(imag(yp)-imag(ym))/2
-            end
+# Integrals of the two wall modes over triangle t, each alone and times the
+# distance from the centroid along the current: cos(kx*x)*sin(ky*y) for the x
+# current and sin(kx*x)*cos(ky*y) for the y current between electric walls,
+# the other way round between magnetic walls.
+@inline function _planar_conformal_mode_moments(prob,t,kx,ky)
+    center,offsets=_planar_triangle_offsets(view(prob.mesh.vertices,:,view(prob.mesh.triangles,:,t)))
+    plus=_planar_triangle_centroid_moments(center,offsets,2prob.mesh.areas[t],kx,ky)
+    minus=_planar_triangle_centroid_moments(center,offsets,2prob.mesh.areas[t],kx,-ky)
+    difference(j)=(imag(plus[j])-imag(minus[j]))/2   # with cos(kx*x)*sin(ky*y)
+    mean(j)=(imag(plus[j])+imag(minus[j]))/2         # with sin(kx*x)*cos(ky*y)
+    prob.sidewalls===WALL_PEC ? (difference(1),difference(2),mean(1),mean(3)) :
+        (mean(1),mean(2),difference(1),difference(3))
+end
+# x and y flow of one RWG half through the wall modes. Its current is a
+# multiple of the distance from the vertex opposite to the edge.
+@inline function _planar_conformal_half_flow(prob,b,half,moments)
+    t=prob.basis.triangles[half,b];ids=view(prob.mesh.triangles,:,t)
+    a,c=prob.basis.edges[1,b],prob.basis.edges[2,b]
+    free=ids[1]!=a && ids[1]!=c ? 1 : ids[2]!=a && ids[2]!=c ? 2 : 3
+    sign=half==2 || prob.basis.triangles[2,b]==0 ? -1. : 1.
+    factor=sign*prob.basis.width[b]/(2prob.mesh.areas[t])
+    offset=_planar_triangle_offsets(view(prob.mesh.vertices,:,ids))[2][free]
+    factor*(moments[2]-offset[1]*moments[1]),factor*(moments[4]-offset[2]*moments[3])
+end
+# `moments(t)` gives the four mode integrals of triangle t.
+@inline function _planar_conformal_weights_from!(moments,te,tm,prob,kx,ky)
+    for b in eachindex(prob.basis.width)
+        px,py=_planar_conformal_half_flow(prob,b,1,moments(prob.basis.triangles[1,b]))
+        if prob.basis.triangles[2,b]!=0
+            qx,qy=_planar_conformal_half_flow(prob,b,2,moments(prob.basis.triangles[2,b]))
+            px+=qx;py+=qy
         end
         te[b]=ky*px-kx*py;tm[b]=kx*px+ky*py
     end
     return te,tm
 end
-# Phase factors and barycentric exponential weights depend on the physical
-# triangle and mode, shared by every RWG half on that triangle.
+_planar_conformal_weights!(te,tm,prob,kx,ky)=
+    _planar_conformal_weights_from!(t->_planar_conformal_mode_moments(prob,t,kx,ky),te,tm,prob,kx,ky)
+# The mode integrals of a triangle are shared by its up to three RWG halves.
 _planar_conformal_triangle_cache_bytes(prob)=
-    _checked_array_payload_bytes(ComplexF64,8,length(prob.mesh.interfaces))
-function _planar_conformal_triangle_cache(prob)
-    nt=length(prob.mesh.interfaces)
-    (factors=Matrix{ComplexF64}(undef,2,nt),weights=Array{ComplexF64}(undef,3,2,nt))
-end
+    _checked_array_payload_bytes(Float64,4,length(prob.mesh.interfaces))
+_planar_conformal_triangle_cache(prob)=Matrix{Float64}(undef,4,length(prob.mesh.interfaces))
 function _planar_conformal_cached_weights!(te,tm,prob,kx,ky,cache)
-    for t in eachindex(prob.mesh.interfaces)
-        vertices=view(prob.mesh.vertices,:,view(prob.mesh.triangles,:,t))
-        for (plane,sign) in ((1,1),(2,-1))
-            phases=ntuple(j->ComplexF64(1im*(kx*vertices[1,j]+sign*ky*vertices[2,j])),Val(3))
-            z=map(v->v-phases[1],phases)
-            sorted=_planar_sorted_phases3(z...)
-            # Clustered consumers contract Taylor coefficients directly below;
-            # they never read cached vertex weights for this plane.
-            abs(sorted[3]-sorted[1])<=1 && continue
-            factor,weights=_planar_triangle_fourier_weights(vertices,kx,sign*ky)
-            cache.factors[plane,t]=factor
-            for j in 1:3
-                cache.weights[j,plane,t]=weights[j]
-            end
-        end
+    for t in axes(cache,2)
+        cache[1,t],cache[2,t],cache[3,t],cache[4,t]=_planar_conformal_mode_moments(prob,t,kx,ky)
     end
-    for b in eachindex(prob.basis.width)
-        px,py=0.,0.
-        for half in 1:2
-            prob.basis.triangles[half,b]==0 && continue
-            t,x,y=_planar_conformal_half_values(prob,b,half)
-            vertices=view(prob.mesh.vertices,:,view(prob.mesh.triangles,:,t))
-            plus=_planar_triangle_series_pair(vertices,x,y,kx,ky)
-            minus=_planar_triangle_series_pair(vertices,x,y,kx,-ky)
-            if plus===nothing
-                xp=yp=0.0im
-                for j in 1:3
-                    xp+=x[j]*cache.weights[j,1,t];yp+=y[j]*cache.weights[j,1,t]
-                end
-                xp*=cache.factors[1,t];yp*=cache.factors[1,t]
-            else
-                xp,yp=plus
-            end
-            if minus===nothing
-                xm=ym=0.0im
-                for j in 1:3
-                    xm+=x[j]*cache.weights[j,2,t];ym+=y[j]*cache.weights[j,2,t]
-                end
-                xm*=cache.factors[2,t];ym*=cache.factors[2,t]
-            else
-                xm,ym=minus
-            end
-            if prob.sidewalls===WALL_PEC
-                px+=(imag(xp)-imag(xm))/2;py+=(imag(yp)+imag(ym))/2
-            else
-                px+=(imag(xp)+imag(xm))/2;py+=(imag(yp)-imag(ym))/2
-            end
-        end
-        te[b]=ky*px-kx*py;tm[b]=kx*px+ky*py
-    end
-    te,tm
+    _planar_conformal_weights_from!(t->(cache[1,t],cache[2,t],cache[3,t],cache[4,t]),te,tm,prob,kx,ky)
 end
 
 function _planar_conformal_weights(prob,kx,ky)
@@ -399,22 +366,29 @@ end
 function _planar_conformal_modal_batch(prob,groups,available)
     nb=length(prob.basis.width);ng=length(groups)
     percolumn=_checked_payload_sum("conformal modal batch",
-        _checked_array_payload_bytes(ComplexF64,2,nb),
+        _checked_array_payload_bytes(Float64,3,nb),
         _checked_array_payload_bytes(ComplexF64,ng,ng))
     percolumn==0 && return nothing
-    capacity=Int(min(64,available÷percolumn))
+    capacity=Int(min(256,available÷percolumn))
     capacity>=2 || return nothing
-    (weights=Matrix{ComplexF64}(undef,nb,capacity),
+    (weights=Matrix{Float64}(undef,nb,capacity),
      voltages=Array{ComplexF64}(undef,ng,ng,capacity),
      scaled=Matrix{ComplexF64}(undef,nb,capacity),capacity=capacity)
 end
+# Add the collected modes to the lower half of the symmetric matrix, in strips
+# of columns. The weights are real, so that products of real matrices suffice.
 function _planar_conformal_flush_batch!(Z,batch,groups,filled)
+    target,scaled=reinterpret(Float64,Z),reinterpret(Float64,batch.scaled)
     for (i,(_,rows)) in enumerate(groups),(j,(_,cols)) in enumerate(groups)
+        i>=j || continue
         for k in 1:filled,b in rows
             batch.scaled[b,k]=batch.voltages[i,j,k]*batch.weights[b,k]
         end
-        mul!(view(Z,rows,cols),view(batch.scaled,rows,1:filled),
-            transpose(view(batch.weights,cols,1:filled)),1.0+0im,1.0+0im)
+        for strip in Iterators.partition(cols,64)
+            below=2max(first(rows),first(strip))-1:2last(rows)
+            mul!(view(target,below,strip),view(scaled,below,1:filled),
+                transpose(view(batch.weights,strip,1:filled)),1.,1.)
+        end
     end
     nothing
 end
@@ -440,8 +414,8 @@ function assemble_planar_conformal_z(prob::PlanarConformalProblem,freq::Number;
     Wte=Vector{Float64}(undef,nb);Wtm=similar(Wte);Wcomplex=Vector{ComplexF64}(undef,nb)
     groups=[(level,findfirst(==(level),prob.basis.interfaces):findlast(==(level),prob.basis.interfaces)) for level in unique(prob.basis.interfaces)]
     cte,ctm,scratch,_,_=_planar_mode_workspace(L,false,false)
-    # The existing24Float64/triangle loss allowance also bounds the
-    # sequential8ComplexF64/triangle phase cache after loss associations die.
+    # The allowance of 24 Float64 per triangle for the loss associations also
+    # covers the four mode integrals per triangle, which are needed later.
     cache=_planar_conformal_triangle_cache(prob)
     batch=_planar_conformal_modal_batch(prob,groups,max_bytes-est)
     filled=0
@@ -477,6 +451,11 @@ function assemble_planar_conformal_z(prob::PlanarConformalProblem,freq::Number;
         end
     end
     filled==0 || _planar_conformal_flush_batch!(Z,batch,groups,filled)
+    if batch!==nothing
+        for q in 1:nb,p in q+1:nb
+            Z[q,p]=Z[p,q]
+        end
+    end
     return Z
 end
 

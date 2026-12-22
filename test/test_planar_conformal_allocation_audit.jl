@@ -40,7 +40,7 @@ end
         for prob in (original,PlanarConformalProblem(original.stack,multiple,original.ports;sidewalls=walls))
             nb=length(prob.basis.width);te=zeros(nb);tm=similar(te);scalar_te=similar(te);scalar_tm=similar(te)
             cache=DiffMoM._planar_conformal_triangle_cache(prob)
-            @test sizeof(cache.factors)+sizeof(cache.weights)==DiffMoM._planar_conformal_triangle_cache_bytes(prob)
+            @test sizeof(cache)==DiffMoM._planar_conformal_triangle_cache_bytes(prob)
             for (m,n) in ((0,0),(0,1),(1,0),(2,3),(97,89))
                 kx,ky=m*pi/prob.stack.a,n*pi/prob.stack.b
                 DiffMoM._planar_conformal_weights!(scalar_te,scalar_tm,prob,kx,ky)
@@ -69,11 +69,11 @@ end
             @test_throws ArgumentError assemble_planar_conformal_z(prob,3e9;mx,my,max_bytes=budget-1)
             levels=unique(prob.basis.interfaces)
             groups=[(level,findfirst(==(level),prob.basis.interfaces):findlast(==(level),prob.basis.interfaces)) for level in levels]
-            columnbytes=16(2length(prob.basis.width)+length(groups)^2)
+            columnbytes=24length(prob.basis.width)+16length(groups)^2
             # The threshold below two columns retains scalar accumulation.
             below=assemble_planar_conformal_z(prob,3e9;mx,my,surface_zs=zs,max_bytes=budget+2columnbytes-1)
             @test reinterpret(UInt64,vec(below))==reinterpret(UInt64,vec(reference))
-            for columns in (2,3,7,64)
+            for columns in (2,3,7,64,300)
                 available=columnbytes*columns
                 batch=DiffMoM._planar_conformal_modal_batch(prob,groups,available)
                 @test sizeof(batch.weights)+sizeof(batch.voltages)+sizeof(batch.scaled)<=available

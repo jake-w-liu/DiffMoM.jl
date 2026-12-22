@@ -207,3 +207,62 @@ function _planar_triangle_affine_fourier_pair(vertices::AbstractMatrix{<:Real},
 
     return fx,fy
 end
+
+# Divided differences [a,b], [a,a,b] and [a,b,b] of exp(i*x) over two real
+# phases a<=b, from the values ea and eb. A close pair is expanded about its
+# mean, with the spherical Bessel functions j0 and j1 of half its distance.
+@inline function _planar_phase_pair(a,b,ea,eb)
+    gap=b-a
+    if gap>1
+        scale=complex(0.,-1/gap);ab=(eb-ea)*scale
+        return ab,(ab-ea)*scale,(eb-ab)*scale
+    end
+    half=gap/2;q=half*half;mean=cis((a+b)/2)
+    j0=1-q/6*(1-q/20*(1-q/42*(1-q/72*(1-q/110*(1-q/156)))))
+    j1=half/3*(1-q/10*(1-q/28*(1-q/54*(1-q/88*(1-q/130)))))
+    return mean*j0,mean*complex(j0,-j1)/2,mean*complex(j0,j1)/2
+end
+
+# Centroid of a triangle and its three vertices relative to the centroid.
+@inline function _planar_triangle_offsets(vertices)
+    ux,uy=vertices[1,2]-vertices[1,1],vertices[2,2]-vertices[2,1]
+    vx,vy=vertices[1,3]-vertices[1,1],vertices[2,3]-vertices[2,1]
+    x,y=-(ux+vx)/3,-(uy+vy)/3
+    return (vertices[1,1]-x,vertices[2,1]-y),((x,y),(ux+x,uy+y),(vx+x,vy+y))
+end
+
+# Integrals of 1, x and y times exp(i*(kx*x+ky*y)) over a triangle of twice
+# the area `twicearea`, where the factors x and y count from the centroid. The
+# field of an RWG function is a constant plus a multiple of (x,y), so these
+# three numbers serve all its functions, and no cancellation is left between
+# the vertices.
+@inline function _planar_triangle_centroid_moments(center,offsets,twicearea,kx,ky)
+    factor=twicearea*cis(kx*center[1]+ky*center[2])
+    w=map(r->kx*r[1]+ky*r[2],offsets)
+    if max(w...)-min(w...)<=1
+        # Taylor series as in _planar_triangle_exp_weights3 with real phases
+        # of sum zero; the powers of i are kept in `unit`.
+        e2=w[1]*w[2]+w[1]*w[3]+w[2]*w[3];e3=w[1]*w[2]*w[3]
+        h0=1.;h1=h2=0.;g=(1.,1.,1.);factorial=6.;unit=1.0+0im
+        value=0.5+0im;mx=my=0.0im
+        for n in 1:(_planar_exp_series_order(max(abs(w[1]),abs(w[2]),abs(w[3])))+2length(w)-1)
+            h=e3*h2-e2*h1
+            g=(h+w[1]*g[1],h+w[2]*g[2],h+w[3]*g[3])
+            factorial*=n+3;unit*=im
+            value+=unit*((g[1]+g[2]+g[3])/factorial)
+            mx+=unit*((offsets[1][1]*g[1]+offsets[2][1]*g[2]+offsets[3][1]*g[3])/factorial)
+            my+=unit*((offsets[1][2]*g[1]+offsets[2][2]*g[2]+offsets[3][2]*g[3])/factorial)
+            h2=h1;h1=h0;h0=h
+        end
+        return factor*value,factor*mx,factor*my
+    end
+    # The weight of a vertex is the divided difference over the three phases
+    # and its own once more.
+    (a,p),(b,q),(c,r)=(w[1],offsets[1]),(w[2],offsets[2]),(w[3],offsets[3])
+    a>b && ((a,p,b,q)=(b,q,a,p));b>c && ((b,q,c,r)=(c,r,b,q));a>b && ((a,p,b,q)=(b,q,a,p))
+    ea,eb,ec=cis(a),cis(b),cis(c);scale=complex(0.,-1/(c-a))
+    ab,aab,abb=_planar_phase_pair(a,b,ea,eb);bc,bbc,bcc=_planar_phase_pair(b,c,eb,ec)
+    abc=(bc-ab)*scale;factor*=scale
+    ga,gb,gc=abc-aab,bbc-abb,bcc-abc
+    return factor*(ga+gb+gc),factor*(p[1]*ga+q[1]*gb+r[1]*gc),factor*(p[2]*ga+q[2]*gb+r[2]*gc)
+end

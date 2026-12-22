@@ -323,27 +323,29 @@ stages — the feed-standard cascade added no peak RSS over the dense
 solve itself. This bounds aggregate process memory for those probed
 workloads only; per-call attribution inside a stage remains open.
 
-Dense conformal assembly shares triangle phase factors and barycentric
-Fourier weights across RWG halves. Cached weight filling allocates zero
-bytes after warm-up and matches scalar TE/TM weights bit for bit for PEC
-and PMC walls, zero/high modes and multiple interfaces. The phase cache
-fits the existing sequential per-triangle workspace reservation.
+Dense conformal assembly computes four real mode integrals per triangle,
+which its RWG halves share. Cached weight filling allocates zero bytes after
+warm-up and matches scalar TE/TM weights bit for bit for PEC and PMC walls,
+zero/high modes and multiple interfaces. The cache fits the existing
+sequential per-triangle workspace reservation.
 
-When remaining `max_bytes` allows at least two columns, up to 64 modal
-contributions use grouped, nonconjugate matrix multiplication. Otherwise
-the established rank-one accumulation remains. Owned batch arrays are
-counted before allocation. Actual two-, three-, seven- and 64-column
-partial batches, finite triangle losses, tight-budget rejection and
-fallback, reciprocity and finite matrix controls pass on both versions.
-The 152 durable weight/cache/batch assertions retain the existing
-2e-14 matrix gate. The existing independent hybrid cross-reaction and
-triangle-integral tests remain required in the complete suite.
+When remaining `max_bytes` allows at least two columns, up to 256 modal
+contributions use products of real matrices for the lower half of the
+symmetric matrix. Otherwise the established rank-one accumulation remains.
+Owned batch arrays are counted before allocation. Actual two-, three-,
+seven-, 64- and 300-column budgets, finite triangle losses, tight-budget
+rejection and fallback, reciprocity and finite matrix controls keep the
+existing 2e-14 matrix gate. The existing independent hybrid cross-reaction
+and triangle-integral tests remain required in the complete suite.
 
 A matched 2,468-unknown fine-ground sheet assembly with 64 by 64 modes
 fell from 68.2 to 17.7 seconds on Julia 1.13.1 and from 69.7 to 20.2
 seconds on Julia 1.12.7. Relative matrix error was 2.92e-15 on both.
 Those timings compare the phase-cached rank-one and batched assemblers
-on the same geometry, mode counts and process configuration. The full
+on the same geometry, mode counts and process configuration. The mode
+integrals per triangle and the real products of half the matrix then took a
+sheet with 2,824 unknowns and 64 by 64 modes from 47 to 9 seconds on one
+thread, with a relative matrix difference of 8e-15. The full
 320-mode native grounded RF test, complete package timing, hosted CI,
 physical low-frequency limits and mode/mesh convergence remain separate
 qualification requirements; this benchmark does not certify them.

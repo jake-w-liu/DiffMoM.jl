@@ -84,6 +84,19 @@ end
             @test allocation(v,first,second,k,2k)==(0,0)
         end
     end
+    @testset "Exact simplex moments about the centroid" begin
+        # The centroid (1,1) and the offsets of the vertices are exact here.
+        for permutation in ((1,2,3),(3,2,1),(2,3,1)),(kx,ky) in
+                ((0.,0.),(eps(Float64)^2,0.),(eps(Float64),2eps(Float64)),(-1e-3,2e-3),(.1,.1),(.3,-.2),(1/3,0.))
+            corners=[0. 3. 0.;0. 0. 3.][:,collect(permutation)]
+            center,offsets=DiffMoM._planar_triangle_offsets(corners)
+            @test center==(1.,1.)
+            moments=DiffMoM._planar_triangle_centroid_moments(center,offsets,9.,kx,ky)
+            for (moment,values) in zip(moments,((1.,1.,1.),Tuple(corners[1,:].-1),Tuple(corners[2,:].-1)))
+                @test moment≈exact_simplex_affine(corners,values,kx,ky) rtol=2e-14 atol=1e-30
+            end
+        end
+    end
     @testset "Exact simplex permutation and coefficient range components" begin
     tiny=eps(Float64)^2
     examples=((1.,tiny,-1.),(1.,-2.,nextfloat(1.)),(1.,-2.,prevfloat(1.)),
