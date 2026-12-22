@@ -14,9 +14,11 @@ const _DEFAULT_MAX_RADIATION_TERMS = 200_000_000
 const _DEFAULT_MAX_RADIATION_EXACT_WORK = 2_000_000
 const _RADIATION_EXACT_PRECISION = 4352
 const _SPH_GRID_DIRECTION_ATOL = 64eps(Float64)
+# Directions computed together for one triangle.
+const _RADIATION_DIRECTION_BLOCK = 32
 
 function _radiation_vectors_work_bytes(
-        Nt::Int, Nq::Int, NΩ::Int, output_bytes::Int)
+        Nt::Int, Nq::Int, NΩ::Int, output_bytes::Integer)
     total = BigInt(output_bytes)
     # Quadrature points/areas, cached observation directions, quadrature-rule
     # arrays, and the outer quadrature-vector references coexist with G_mat.
@@ -24,8 +26,11 @@ function _radiation_vectors_work_bytes(
     total += BigInt(sizeof(Vec3)) * Nt * Nq
     total += BigInt(sizeof(Vec3)) * NΩ
     total += BigInt(sizeof(SVector{2,Float64}) + sizeof(Float64)) * Nq
+    N = BigInt(output_bytes) ÷ (3 * sizeof(ComplexF64) * NΩ)
     # One byte records whether each direction/basis entry needs exact retry.
-    total += BigInt(output_bytes) ÷ (3 * sizeof(ComplexF64))
+    total += N * NΩ
+    # Lists of the basis functions on each triangle.
+    total += sizeof(Int) * (Nt + 2N)
     total <= typemax(Int) ||
         throw(ArgumentError(
             "radiation-vector raw-workspace estimate overflows Int"))
@@ -422,6 +427,119 @@ end
     return nothing
 end
 
+# Lists of the basis functions on each triangle. Side 2n - 1 is function n on its plus
+# triangle and side 2n on its minus triangle. `first_side[t]` starts the list of triangle
+# t, `next_side` continues it, and 0 ends it.
+function _radiation_sides(rwg::RWGData, Nt::Int)
+    first_side = zeros(Int, Nt)
+    next_side = Vector{Int}(undef, 2 * rwg.nedges)
+    for n in 1:rwg.nedges, (side, t) in ((2n - 1, rwg.tplus[n]), (2n, rwg.tminus[n]))
+        next_side[side] = first_side[t]
+        first_side[t] = side
+    end
+    return first_side, next_side
+end
+
+# ∫ exp(ik r̂·r') dS' and ∫ (r' - corner) exp(ik r̂·r') dS' over one triangle.
+@inline function _radiation_moments(
+        rhat::Vec3, points::Vector{Vec3}, corner::Vec3, area::Float64,
+        wq::Vector{Float64}, k::ComplexF64)
+    phase = zero(ComplexF64)
+    offset = zero(CVec3)
+    @inbounds for q in eachindex(wq)
+        path = dot(rhat, points[q])
+        growth = iszero(imag(k)) ? 1.0 : exp(-imag(k) * path)
+        sample = 2 * area * wq[q] * growth * cis(real(k) * path)
+        phase += sample
+        offset += sample * (points[q] - corner)
+    end
+    return phase, offset
+end
+
+# Upper bound of ∫ |f_n| dS' and the vertices of both triangles of the function.
+@inline function _radiation_bound(mesh::TriMesh, rwg::RWGData, n::Int)
+    corners(t) = ntuple(index -> _mesh_vertex(mesh, mesh.tri[index, t]), 3)
+    reach(vertices, free) = maximum(ntuple(
+        index -> norm(vertices[index] - _mesh_vertex(mesh, free)), 3))
+    plus, minus = corners(rwg.tplus[n]), corners(rwg.tminus[n])
+    bound = rwg.len[n] / 2 * (
+        abs(rwg.coeff_plus[n]) * reach(plus, rwg.vplus_opp[n]) +
+        abs(rwg.coeff_minus[n]) * reach(minus, rwg.vminus_opp[n]))
+    return bound, (plus..., minus...)
+end
+
+# Turn the radiation integrals of function n into r̂ × (r̂ × integral), and mark the sums
+# that cancelled to rounding level (1) or overflowed (2).
+@inline function _finish_radiation_vectors!(
+        G_mat::Matrix{ComplexF64}, exact_entries::Matrix{UInt8},
+        directions::UnitRange{Int}, n::Int,
+        mesh::TriMesh, rwg::RWGData, rhat_vec::Vector{Vec3},
+        k::ComplexF64, prefactor::ComplexF64, entry_term_count::Int)
+    magnitude, vertices = _radiation_bound(mesh, rwg, n)
+    magnitude *= abs(prefactor)
+    @inbounds for q_dir in directions
+        rh = rhat_vec[q_dir]
+        idx = 3 * (q_dir - 1)
+        integral = CVec3(G_mat[idx + 1, n], G_mat[idx + 2, n], G_mat[idx + 3, n])
+        value = _dipole_cross(rh, _dipole_cross(rh, integral)) / sum(abs2, rh)
+        G_mat[idx + 1, n] = value[1]
+        G_mat[idx + 2, n] = value[2]
+        G_mat[idx + 3, n] = value[3]
+        bound = iszero(imag(k)) ? magnitude : magnitude * exp(
+            maximum(map(vertex -> -imag(k) * dot(rh, vertex), vertices)))
+        if !all(isfinite, value) ||
+           _farfield_vector_reduction_requires_exact(
+               value, Vec3(bound, 0, 0), zero(Vec3), entry_term_count)
+            exact_entries[q_dir, n] =
+                all(isfinite, value) && isfinite(bound) ? 1 : 2
+        end
+    end
+    return nothing
+end
+
+# Radiation vectors of all basis functions for a few directions. The phases depend on the
+# triangle and not on the basis function, so each of them is computed once. An RWG
+# function is affine on a triangle, and two moments of the phase give its integral.
+function _radiation_vector_block!(
+        G_mat::Matrix{ComplexF64}, exact_entries::Matrix{UInt8},
+        moments::Vector{Tuple{ComplexF64,CVec3}}, directions::UnitRange{Int},
+        first_side::Vector{Int}, next_side::Vector{Int},
+        mesh::TriMesh, rwg::RWGData, rhat_vec::Vector{Vec3},
+        quad_pts::Vector{Vector{Vec3}}, areas::Vector{Float64},
+        wq::Vector{Float64}, k::ComplexF64, prefactor::ComplexF64,
+        entry_term_count::Int)
+    for t in eachindex(areas)
+        corner = _mesh_vertex(mesh, mesh.tri[1, t])
+        @inbounds for (slot, q_dir) in enumerate(directions)
+            moments[slot] = _radiation_moments(
+                rhat_vec[q_dir], quad_pts[t], corner, areas[t], wq, k)
+        end
+        side = first_side[t]
+        while side != 0
+            n = (side + 1) ÷ 2
+            free_vertex, strength = isodd(side) ?
+                (rwg.vplus_opp[n], rwg.coeff_plus[n]) :
+                (rwg.vminus_opp[n], -rwg.coeff_minus[n])
+            factor = prefactor * strength * rwg.len[n] / (2 * areas[t])
+            free_offset = _mesh_vertex(mesh, free_vertex) - corner
+            @inbounds for (slot, q_dir) in enumerate(directions)
+                phase, offset = moments[slot]
+                integral = factor * (offset - phase * free_offset)
+                idx = 3 * (q_dir - 1)
+                G_mat[idx + 1, n] += integral[1]
+                G_mat[idx + 2, n] += integral[2]
+                G_mat[idx + 3, n] += integral[3]
+            end
+            # The second of its two triangles completes a function.
+            t == max(rwg.tplus[n], rwg.tminus[n]) && _finish_radiation_vectors!(
+                G_mat, exact_entries, directions, n, mesh, rwg, rhat_vec,
+                k, prefactor, entry_term_count)
+            side = next_side[side]
+        end
+    end
+    return nothing
+end
+
 """
     radiation_vectors(mesh, rwg, grid, k;
                       quad_order=3,
@@ -435,8 +553,8 @@ Compute the per-basis radiation vectors g_n(r̂_q) for all basis functions
 and all grid directions.
 
 `max_output_bytes` bounds the returned matrix. `max_work_bytes` bounds that
-matrix together with retained quadrature and direction workspaces, while
-`max_terms` bounds the basis/support/quadrature/direction loop count.
+matrix together with the workspaces, while `max_terms` bounds the number of
+basis/support/quadrature/direction terms.
 Entries of exceptional scale, and entries that cancel to rounding level, are
 summed in high precision. `max_exact_work` bounds this work, counted as
 quadrature terms times BigFloat precision. Beyond it, cancelled entries keep
@@ -515,11 +633,6 @@ function radiation_vectors(
             _validated_farfield_direction(supplied_direction)
     end
 
-    # Assemble G_mat with parallelization over basis functions. Each phase value
-    # is consumed exactly once for a given basis/triangle/quadrature/direction
-    # tuple, so compute it inline instead of allocating an NΩ × Nq buffer for
-    # every basis function. Each task writes only to column n of G_mat, so there
-    # are no data races.
     G_mat = zeros(ComplexF64, output_rows, N)
 
     if exact_geometry
@@ -530,55 +643,19 @@ function radiation_vectors(
     else
         exact_entries = zeros(UInt8, NΩ, N)
         entry_term_count = Base.checked_mul(2, Nq)
-        Threads.@threads for n in 1:N
-            @inbounds for q_dir in 1:NΩ
-                rh = rhat_vec[q_dir]
-                rh_norm_squared = sum(abs2, rh)
-                total = CVec3(0.0, 0.0, 0.0)
-                # Immutable bounds remain allocation-free across a call
-                # boundary when the reduction classifier is not inlined.
-                real_magnitudes = zero(Vec3)
-                imag_magnitudes = zero(Vec3)
-                for t in (rwg.tplus[n], rwg.tminus[n])
-                    A = areas[t]
-                    pts = quad_pts[t]
-                    for q_surf in 1:Nq
-                        rp = pts[q_surf]
-                        fn = eval_rwg(rwg, n, rp, t)
-                        wt = wq[q_surf] * 2 * A
-                        phase = exp(1im * k * dot(rh, rp))
-                        contrib = fn * (wt * phase)
-                        rh_cross_N_cross = _dipole_cross(
-                            rh, _dipole_cross(rh, CVec3(contrib))) /
-                            rh_norm_squared
-                        contribution = CVec3(
-                            prefactor * rh_cross_N_cross)
-                        total += contribution
-                        for component in 1:3
-                            real_magnitudes = Base.setindex(
-                                real_magnitudes,
-                                real_magnitudes[component] +
-                                    abs(real(contribution[component])), component)
-                            imag_magnitudes = Base.setindex(
-                                imag_magnitudes,
-                                imag_magnitudes[component] +
-                                    abs(imag(contribution[component])), component)
-                        end
-                    end
-                end
-                idx = 3 * (q_dir - 1)
-                G_mat[idx + 1, n] = total[1]
-                G_mat[idx + 2, n] = total[2]
-                G_mat[idx + 3, n] = total[3]
-                if !all(isfinite, total) ||
-                   _farfield_vector_reduction_requires_exact(
-                       total, real_magnitudes, imag_magnitudes,
-                       entry_term_count)
-                    # 1: cancelled to rounding level, 2: overflowed.
-                    exact_entries[q_dir, n] =
-                        all(isfinite, total) && all(isfinite, real_magnitudes) &&
-                        all(isfinite, imag_magnitudes) ? 1 : 2
-                end
+        first_side, next_side = _radiation_sides(rwg, Nt)
+        # Each task writes only to the rows of its own directions.
+        tasks = min(Threads.nthreads(), NΩ)
+        Threads.@threads for task in 1:tasks
+            own = (task - 1) * NΩ ÷ tasks + 1:task * NΩ ÷ tasks
+            moments = Vector{Tuple{ComplexF64,CVec3}}(
+                undef, _RADIATION_DIRECTION_BLOCK)
+            for directions in Iterators.partition(own, _RADIATION_DIRECTION_BLOCK)
+                _radiation_vector_block!(
+                    G_mat, exact_entries, moments, directions,
+                    first_side, next_side, mesh, rwg, rhat_vec, quad_pts,
+                    areas, wq, ComplexF64(k), ComplexF64(prefactor),
+                    entry_term_count)
             end
         end
 

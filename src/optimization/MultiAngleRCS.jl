@@ -41,12 +41,8 @@ function _multiangle_config_work_bytes(
 
     grid_bytes = bytes(Float64, 6, direction_count)
     radiation_bytes = bytes(ComplexF64, 3, direction_count, basis_count)
-    radiation_bytes <= typemax(Int) ||
-        throw(ArgumentError(
-            "multi-angle configuration raw-work estimate overflows Int"))
     radiation_peak = grid_bytes + _radiation_vectors_work_bytes(
-        triangle_count, quadrature_count, direction_count,
-        Int(radiation_bytes))
+        triangle_count, quadrature_count, direction_count, radiation_bytes)
 
     # Each angle has its own polarization matrices. Dense objectives need only
     # those of the current angle.
