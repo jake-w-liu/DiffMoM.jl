@@ -96,7 +96,7 @@ res.I_coeffs ≈ I
 
 ## 4. Accuracy and Limitations
 
-- RWG-tested MFIE and CFIE solutions are generally less accurate than EFIE solutions on the same mesh; Ergül & Gürel attribute this mainly to the discretization of the identity operator (Ergül & Gürel 2009; Gürel & Ergül 2009). In the sphere benchmark below, the MFIE matches the EFIE at $ka = 1$ and has about 1.6 times its error at $ka = 3$. Accurate integration of the touching-pair terms matters: with an ungraded 7-point outer rule the MFIE error at $ka = 1$ on 480 and 1920 unknowns is $3.2\times10^{-2}$ and $1.1\times10^{-2}$ instead of $2.3\times10^{-2}$ and $5.6\times10^{-3}$.
+- RWG-tested MFIE and CFIE solutions are generally less accurate than EFIE solutions on the same mesh; Ergül & Gürel attribute this mainly to the discretization of the identity operator (Ergül & Gürel 2009; Gürel & Ergül 2009). In the sphere benchmark below, the MFIE matches the EFIE at $ka = 1$ and has about 1.7 times its error at $ka = 3$. Accurate integration of the touching-pair terms matters: with an ungraded 7-point outer rule the MFIE error at $ka = 1$ on 480 and 1920 unknowns is $3.2\times10^{-2}$ and $1.1\times10^{-2}$ instead of $2.3\times10^{-2}$ and $5.6\times10^{-3}$.
 - Only closed surfaces are accepted. Open surfaces, junctions, and impedance (IBC) loading are not part of the MFIE/CFIE path; use the EFIE for those. With `assemble_full_Z` it models thin resistive or reactive sheets, which transmit part of the wave. Opaque bodies with a surface impedance are not supported.
 
 ---
@@ -113,22 +113,24 @@ against the exact Mie series. A row is reproduced by
 
 | $ka$ | $N$ | EFIE | MFIE | CFIE |
 |:-----|----:|-----:|-----:|-----:|
-| 1   | 480  | 2.10e-2 | 2.25e-2 | 2.12e-2 |
-| 1   | 1920 | 5.20e-3 | 5.65e-3 | 5.26e-3 |
-| 1   | 7680 | 1.68e-3 | 1.41e-3 | 1.59e-3 |
-| 3   | 480  | 4.00e-2 | 6.43e-2 | 4.79e-2 |
-| 3   | 1920 | 1.04e-2 | 1.62e-2 | 1.20e-2 |
-| 3   | 7680 | 2.91e-3 | 4.05e-3 | 3.09e-3 |
-| 5.4 | 480  | 5.70e-2 | 1.28e-1 | 7.96e-2 |
-| 5.4 | 1920 | 1.49e-2 | 3.23e-2 | 1.97e-2 |
-| 5.4 | 7680 | 4.48e-3 | 8.07e-3 | 5.13e-3 |
-| 5   | 480  | 5.43e-2 | 3.48e-1 | 7.15e-2 |
-| 5   | 1920 | 1.35e-2 | 4.01e-1 | 1.77e-2 |
-| 5   | 7680 | 4.16e-3 | 5.83e-2 | 4.62e-3 |
+| 1   | 480  | 2.21e-2 | 2.25e-2 | 2.23e-2 |
+| 1   | 1920 | 5.51e-3 | 5.65e-3 | 5.55e-3 |
+| 1   | 7680 | 1.36e-3 | 1.41e-3 | 1.38e-3 |
+| 3   | 480  | 3.82e-2 | 6.43e-2 | 4.74e-2 |
+| 3   | 1920 | 9.39e-3 | 1.62e-2 | 1.18e-2 |
+| 3   | 7680 | 2.30e-3 | 4.05e-3 | 2.91e-3 |
+| 5.4 | 480  | 5.34e-2 | 1.28e-1 | 7.78e-2 |
+| 5.4 | 1920 | 1.26e-2 | 3.23e-2 | 1.88e-2 |
+| 5.4 | 7680 | 3.03e-3 | 8.07e-3 | 4.60e-3 |
+| 5   | 480  | 4.85e-2 | 3.48e-1 | 6.99e-2 |
+| 5   | 1920 | 1.15e-2 | 4.01e-1 | 1.69e-2 |
+| 5   | 7680 | 2.79e-3 | 5.83e-2 | 4.12e-3 |
 
-Halving the mesh size reduces the MFIE errors by factors of 3.96 to 4.01
-and the CFIE errors by 3.3 to 4.0 (second order), as for the EFIE (3.1 to
-4.0). The $ka = 5$ rows lie $0.5\%$ above the TM-type cavity resonance
+Halving the mesh size reduces the errors by factors of 4.02 to 4.25 (EFIE),
+4.01 to 4.14 (CFIE) and, without the $ka = 5$ rows, 3.96 to 4.01 (MFIE). All
+three converge with second order. At $ka = 1$ the faceted shape of the sphere
+causes most of the error, so the three formulations agree. The $ka = 5$ rows lie
+$0.5\%$ above the TM-type cavity resonance
 $[x j_3(x)]'_{x = ka} = 0$ ($ka = 4.9734$): there the MFIE errors are
 $3.5\times10^{-1}$, $4.0\times10^{-1}$, and $5.8\times10^{-2}$, while the CFIE
 converges like the EFIE.
