@@ -29,6 +29,11 @@ struct _PlanarUFFTSourceImages
     projection::UInt8
 end
 
+# Polarization currents of a brick have the shapes of the volume rooftops and
+# of the uniform via in the same layer.
+@inline _ufft_shape_kind(kind::UInt8) = kind == _BASIS_BZ ? _BASIS_VIA_U :
+    _is_brick_xy_kind(kind) ? kind - (_BASIS_BXF - _BASIS_VX_FULL) : kind
+
 @inline function _ufft_translated_half(kind,xi,yi,grid)
     k=_sheet_kind(kind)
     return (k in (_BASIS_X_LO,_BASIS_X_HI) && !(xi in (0,grid.nx))) ||
@@ -92,7 +97,8 @@ _PlanarUFFTFoldedWorkspace(spectra,fields,images)=
 
 """FFT operator for the same analytic Galerkin modal sum as
 `assemble_planar_z`.  Supports sheets, wall half rooftops, uniform/tapered
-vias, volume rooftops, multilayers, PEC/PMC sidewalls and metal loss.
+vias, volume rooftops, dielectric bricks, multilayers, PEC/PMC sidewalls and
+metal loss.
 Its mutable FFT workspace belongs to this operator; simultaneous calls
 require separate operators. Input/output vectors may alias each other,
 but must not alias the operator's workspace arrays.
@@ -156,7 +162,7 @@ Base.size(A::PlanarUFFTOperator, d::Integer) = d < 1 ?
 Base.eltype(::Type{<:PlanarUFFTOperator}) = ComplexF64
 
 function _ufft_family(grid, mg, basis, idx, element)
-    kind = basis.kind[first(idx)]
+    kind = _ufft_shape_kind(basis.kind[first(idx)])
     k = _sheet_kind(kind)
     pec = grid.walls === WALL_PEC
     via = _is_via_kind(kind)
@@ -218,9 +224,6 @@ function _planar_fft_workspace(prob::PlanarProblem, freq::Number,::Val{dense};
         max_bytes::Integer=_default_max_dense_payload_bytes(),
         _fold_dense::Bool=false, _fold_iterative::Bool=true) where {dense}
     planar_validate(prob.stack)
-    isempty(prob.bricks) || throw(ArgumentError(
-        "dielectric bricks require method=:dense; the FFT operator " *
-        "has no brick parity transform"))
     omega = 2pi * ComplexF64(freq)
     isfinite(omega) && real(omega) > 0 ||
         throw(ArgumentError("freq must be finite with Re > 0"))
@@ -236,8 +239,8 @@ function _planar_fft_workspace(prob::PlanarProblem, freq::Number,::Val{dense};
     _validate_planar_surface_zs(surface_zs,length(prob.sheets),prob.grid)
     _validate_planar_sheet_coupling(sheet_coupling_zs,length(prob.sheets),prob.grid)
     nmode = _checked_array_payload_bytes(UInt8, mx, my; label="FFT mode count")
-    elements = [_basis_elem(prob.basis, p, prob.sheets, prob.vias, prob.vols)
-        for p in 1:nb]
+    elements = [_basis_elem(prob.basis, p, prob.sheets, prob.vias, prob.vols,
+        prob.bricks) for p in 1:nb]
     uniq = unique(elements)
     ne = length(uniq)
     group_keys = unique([(elements[p], prob.basis.kind[p]) for p in 1:nb])
@@ -280,7 +283,9 @@ function _planar_fft_workspace(prob::PlanarProblem, freq::Number,::Val{dense};
         _checked_array_payload_bytes(ComplexF64, 50, L + 1),
         # local loss sparse triplets and CSC; each basis has <=3 entries
         _checked_array_payload_bytes(ComplexF64, 8, nb, 1+loss_links),
-        _checked_array_payload_bytes(Int, 16, nb, 1+loss_links))
+        _checked_array_payload_bytes(Int, 16, nb, 1+loss_links),
+        # contrasts and rows of faces of the brick rooftops
+        isempty(prob.bricks) ? 0 : _checked_array_payload_bytes(ComplexF64, 3, nb))
     _enforce_payload_limit(est, max_bytes, "planar FFT", "max_bytes")
     # Material conversion must reject invalid or nonrepresentable values
     # before allocating and filling the modal kernel arrays.
@@ -297,8 +302,9 @@ function _planar_fft_workspace(prob::PlanarProblem, freq::Number,::Val{dense};
     spectra=fold_kernels ? zeros(ComplexF64,2prob.grid.nx,2prob.grid.ny,
         nf*(fold_dense ? 4nf : nimages)) : nothing
     images=fold_iterative ? _ufft_source_images(families,prob.grid,nimages) : nothing
-    vlay = sort!(unique([v.layer for v in prob.vias]))
-    volay = sort!(unique([v.layer for v in prob.vols]))
+    bricklayers = Int[v.layer for v in prob.bricks]
+    vlay = sort!(unique([Int[v.layer for v in prob.vias]; bricklayers]))
+    volay = sort!(unique([Int[v.layer for v in prob.vols]; bricklayers]))
     cte, ctm, scratch, vsts, volsts = _planar_mode_workspace(L, !isempty(vlay), !isempty(volay))
     # Fill in modest blocks so mode-index vectors stay bounded.
     mb = Vector{Int}(undef, kernel_block)
@@ -336,6 +342,10 @@ function _planar_fft_workspace(prob::PlanarProblem, freq::Number,::Val{dense};
     _planar_sheet_loss_entries(emit, prob.basis, prob.grid, surface_zs,sheet_coupling_zs)
     _planar_bulk_loss_entries(prob.basis, prob.grid, prob.stack,
         prob.vias, prob.vols, vr, mr) do p, q, value, layer, power
+        emit(p, q, value)
+    end
+    _planar_brick_constitutive_entries(prob.basis, prob.grid, prob.stack,
+        prob.bricks, omega) do p, q, value, power, axial
         emit(p, q, value)
     end
     loss = sparse(rows, cols, values, nb, nb)
@@ -628,9 +638,6 @@ function solve_planar_ufft(prob::PlanarProblem, freq::Number;
         rtol::Real=1e-9, maxiter::Integer=0, memory::Integer=50,
         restart::Bool=true, precondition::Bool=true, max_memory::Integer=0,
         max_bytes::Integer=_default_max_dense_payload_bytes(), kw...)
-    isempty(prob.bricks) || throw(ArgumentError(
-        "dielectric bricks require method=:dense; the FFT operator " *
-        "has no brick parity transform"))
     omega=2pi*ComplexF64(freq)
     isfinite(omega) && real(omega)>0 || throw(ArgumentError("FFT solve frequency must be finite with positive real part"))
     isfinite(rtol) && rtol > 0 || throw(ArgumentError("rtol must be finite and positive"))

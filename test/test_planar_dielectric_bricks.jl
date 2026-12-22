@@ -129,11 +129,36 @@ end
     @test length(maps)==1
     @test maps[1].mask==brick.mask
     @test any(!iszero,maps[1].jx)&&any(!iszero,maps[1].jz)
-    # Bricks lack a parity transform: FFT assembly paths reject loudly.
-    @test_throws r"brick parity transform" solve_planar(prob,1e9;
-        method=:ufft)
-    @test_throws r"brick parity transform" solve_planar(prob,1e9;
-        method=:dense_fft)
+end
+
+@testset "bricks in the FFT assembly and the FFT operator" begin
+    # Bricks in two layers, at walls and inside, next to a via and a volume
+    # conductor. The reference sums the modes for every pair of unknowns.
+    for walls in (WALL_PEC,WALL_PMC)
+        grid=CellGrid(1.2e-3,1e-3,12,10;walls)
+        stack=PlanarStackup([PlanarLayer(4-.01im,1.,.1e-3),PlanarLayer(2.2,1.,.2e-3),
+            PlanarLayer(1.,1.,.5e-3)],TERM_GND,TERM_GND,grid.a,grid.b)
+        sheet=sheet_level(1,12,10);sheet.mask[1:8,4:6].=true;sheet.connect_west[4:6].=true
+        via=via_level(1,12,10);via.uni[8,4:6].=true;via.tap[7:8,4:6].=true
+        metal=vol_level(2,12,10);metal.mask[3:6,5].=true
+        low=brick_level(1,12,10,(9-.2im,7.,5.));low.mask[1:4,1:3].=true;low.mask[10,5:8].=true
+        high=brick_level(2,12,10,6.);high.mask[7:12,2:4].=true;high.mask[2:3,8:10].=true
+        prob=build_planar_problem(stack,grid,[sheet],[PlanarPort(1,:west,4:6,50.)];
+            vias=[via],vols=[metal],bricks=[low,high])
+        kw=(mx=25,my=17,surface_zs=.1+.1im,via_sigma=1e6)
+        exact=solve_planar(prob,20e9;method=:dense,kw...)
+        scale=Diagonal(1 ./sqrt.(abs.(diag(exact.z_mom))))
+        @test norm(scale*(assemble_planar_z_ufft(prob,20e9;kw...)-exact.z_mom)*scale)<1e-12
+        operator=planar_ufft_operator(prob,20e9;kw...)
+        product=reduce(hcat,[operator*unit for unit in eachcol(Matrix{ComplexF64}(I,size(operator)...))])
+        @test norm(scale*(product-exact.z_mom)*scale)<1e-12
+        gradient(method)=planar_objective_gradient(prob,20e9,Y->abs2(Y[1,1]);method,kw...,
+            params=[PlanarParam(1,:epsr,:re),PlanarParam(2,:thickness,:re)],gY=Y->fill(2conj(Y[1,1]),1,1))[2]
+        for method in (:dense_fft,:ufft)
+            @test solve_planar(prob,20e9;method,kw...).s≈exact.s rtol=1e-8
+            @test gradient(method)≈gradient(:dense) rtol=1e-6
+        end
+    end
 end
 
 @testset "brick constitutive gram block" begin

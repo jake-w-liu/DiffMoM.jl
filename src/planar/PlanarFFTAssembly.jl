@@ -193,7 +193,7 @@ end
 kernels. Four signed sum/difference kernels per basis-family pair are
 inverse transformed, then evaluated at actual subsection locations. This
 includes all supplied modes, translated half rooftops, layers, vias,
-volume currents, PEC/PMC walls and local/coupled conductor loss exactly as
+volume currents, bricks, PEC/PMC walls and local/coupled conductor loss exactly as
 [`assemble_planar_z`](@ref). No quadrature, projection or near-cell
 correction is used. `max_bytes` reserves the dense output before constructing
 the modal/FFT workspace. Dense assembly omits the four mode-by-element
@@ -204,9 +204,6 @@ every modal contribution and its summation order are preserved. For factorizatio
 for storage without an Nb² matrix use `method=:ufft`."""
 function assemble_planar_z_ufft(prob::PlanarProblem,freq::Number;
         max_bytes::Integer=_default_max_dense_payload_bytes(),kw...)
-    isempty(prob.bricks) || throw(ArgumentError(
-        "dielectric bricks require method=:dense; the FFT lattice " *
-        "assembly has no brick parity transform"))
     nb=planar_basis_count(prob.basis)
     matrix_bytes=_checked_array_payload_bytes(ComplexF64,nb,nb)
     _enforce_payload_limit(matrix_bytes,max_bytes,"FFT dense assembly","max_bytes")

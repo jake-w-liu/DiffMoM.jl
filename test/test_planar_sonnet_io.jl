@@ -1465,12 +1465,10 @@ END VARSWP
         @test_throws r"anisotropic" sonnet_planar_problem(
             read_sonnet_project(path);freq=1e9,grid=(32,32))
 
-        # Bricks have no parity transform: UFFT and dense_fft are
-        # explicit about it instead of mis-mapping elements.
         write(path,template)
         problem=sonnet_planar_problem(read_sonnet_project(path);freq=1e9,grid=(32,32))
-        @test_throws r"brick parity transform" solve_planar(problem,1e9;
-            method=:ufft)
+        @test solve_planar(problem,1e9;method=:dense_fft).s≈
+            solve_planar(problem,1e9;method=:dense).s rtol=1e-8
 
         # Zero-contrast and empty bricks are caught at problem build.
         contrast=brick_level(2,32,32,4+0im)
