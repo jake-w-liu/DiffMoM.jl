@@ -112,6 +112,16 @@ end
     @test_throws ArgumentError planar_project_value(project,"=unknown+1")
     cycle=planar_project_dict(project);cycle["variables"]=Dict("a"=>"=b","b"=>"=a")
     @test_throws ArgumentError planar_project_from_dict(cycle)
+    # A misspelled override must not leave the nominal value in place.
+    @test planar_project_value(project,"=w";variables=Dict("w"=>"2 mm"))==.002
+    @test_throws ArgumentError planar_project_value(project,"=w";variables=Dict("W"=>"2 mm"))
+    @test planar_project_value(project,"=2*own";variables=Dict("own"=>3.))==6.
+    @test_throws ArgumentError solve_planar_project(project,1e9;variables=Dict("width"=>"2 mm"))
+    # A name that only an expression reads is a required parameter.
+    required=planar_project_dict(project);required["box"]["width"]="=total"
+    required=planar_project_from_dict(required)
+    @test_throws ArgumentError planar_project_layout(required)
+    @test planar_project_layout(required;variables=Dict("total"=>"3 mm")).layout.problem.grid.a==.003
     # Expressions read these names as constants, not as variables.
     for name in ("freq","e","i","im","pi","π")
         reserved=planar_project_dict(project);reserved["variables"][name]=1.

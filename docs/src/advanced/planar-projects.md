@@ -53,6 +53,9 @@ trigonometric functions, `sqrt`, logarithms, `complex`, `real`, `imag`,
 unlisted function calls reject. Expressions never use Julia `eval`.
 The names `e`, `i`, `im`, `pi` and `π` are constants in every expression
 and `freq` is the frequency, so a variable with one of these names rejects.
+The keyword `variables=Dict("width"=>"2 mm")` of the project functions
+replaces values for one call. A name that the project neither declares nor
+reads in an expression rejects.
 
 `freq` is in Hz and is available for materials, components and reference
 planes. Geometry and layer thickness stay fixed with frequency. Each

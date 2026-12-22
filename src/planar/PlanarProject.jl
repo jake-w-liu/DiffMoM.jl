@@ -116,8 +116,23 @@ function _project_quantity(value,unit,dimension,resolve,freq)
     return iszero(imag(converted)) ? real(converted) : converted
 end
 
-function _project_variables(project,overrides)
-    raw=merge(get(project.data,"variables",Dict{String,Any}()),_project_owned(overrides))
+# Does any expression inside `value` read the variable `name`?
+_project_reads(value::AbstractDict,name)=any(v->_project_reads(v,name),values(value))
+_project_reads(value::AbstractVector,name)=any(v->_project_reads(v,name),value)
+function _project_reads(value,name)
+    value isa AbstractString && startswith(strip(value),"=") || return false
+    found(node)=node isa Symbol ? String(node)==name :
+        node isa Expr && any(found,view(node.args,2:length(node.args)))
+    return found(_project_ast(strip(value)[2:end]))
+end
+
+function _project_variables(project,overrides,expression=nothing)
+    declared=get(project.data,"variables",Dict{String,Any}());supplied=_project_owned(overrides)
+    for name in keys(supplied)
+        haskey(declared,name) || any(x->_project_reads(x,name),(project.data,supplied,expression)) ||
+            throw(ArgumentError("the project has no variable $name"))
+    end
+    raw=merge(declared,supplied)
     for name in ("freq","e","i","im","pi","π")
         haskey(raw,name) && throw(ArgumentError("$name is a reserved project variable"))
     end
@@ -139,11 +154,12 @@ end
 """Evaluate a project scalar in SI. Numeric lengths use `project.unit`;
 unit strings must match `dimension`, while expression results are SI.
 Supply `freq` only for fields allowed to depend on frequency. Variable
-overrides preserve the same units and safe expression rules."""
+overrides preserve the same units and safe expression rules. An override
+whose name is neither declared nor read by an expression rejects."""
 function planar_project_value(project::PlanarProject,value;dimension::Symbol=:dimensionless,
         freq=nothing,variables::AbstractDict=Dict{String,Any}())
     unit=get(get(project.data,"project",Dict()),"unit","m")
-    return _project_quantity(value,unit,dimension,_project_variables(project,variables),freq)
+    return _project_quantity(value,unit,dimension,_project_variables(project,variables,value),freq)
 end
 
 function _project_schema(data)
