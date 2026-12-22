@@ -442,6 +442,9 @@ where `A_n = cell_area` and `E_n = vr.E_total`. The Green's values are those of
 **Example:**
 
 ```julia
+k0 = 2pi
+mesh = Mesh2D((-0.5, 0.5), (-0.5, 0.5), 5, 5)
+chi = fill(1.0, mesh.ncells)
 vr = solve_vie_2d(mesh, k0, chi, planewave_2d(mesh, k0, 0.0))
 r_obs = [Vec2(1.5*cos(p), 1.5*sin(p)) for p in range(0, 2pi, length=37)[1:36]]
 E_scat = scattered_field_2d(vr, r_obs)
@@ -473,7 +476,11 @@ the equivalent factor `W = (I - k0^2 diag(chi) D)^-1 = Z^-T` through the cached
 **Example:**
 
 ```julia
-vr = solve_vie_2d(mesh, k0, chi, E_inc)
+k0 = 2pi
+mesh = Mesh2D((-0.5, 0.5), (-0.5, 0.5), 5, 5)
+chi = fill(1.0, mesh.ncells)
+vr = solve_vie_2d(mesh, k0, chi, planewave_2d(mesh, k0, 0.0))
+r_obs = [Vec2(2.0, 0.0), Vec2(0.0, 2.0)]
 J, G_obs = jacobian_scattered_field_2d(vr, r_obs)
 ```
 
