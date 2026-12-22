@@ -276,12 +276,14 @@ Reference triangle integration:
 ### Inner Product Definition
 
 ```math
-\langle \mathbf f, \mathbf g \rangle = \int_\Gamma \mathbf f(\mathbf r) \cdot \mathbf g^*(\mathbf r) \, dS
+\langle \mathbf f, \mathbf g \rangle = \int_\Gamma \mathbf f(\mathbf r) \cdot \mathbf g(\mathbf r) \, dS
 ```
+
+The package takes no complex conjugate of either function.
 
 ### Galerkin Method
 
-Choose testing functions equal to basis functions: `w_m = f_m`. This leads to symmetric matrices for self-adjoint operators.
+Choose testing functions equal to basis functions: `w_m = f_m`. The EFIE matrix is then symmetric, `Z = Zᵀ`, because the Green's function does not change when source and observation point are exchanged. The matrix is complex and not Hermitian.
 
 ### Matrix Assembly Pattern
 

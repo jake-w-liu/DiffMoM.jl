@@ -124,7 +124,7 @@ Quick reference for mathematical symbols used throughout `DiffMoM.jl` documentat
 | $\nabla$ | Gradient operator | $\nabla\phi$ |
 | $\nabla\cdot$ | Divergence operator | $\nabla\cdot\mathbf F$ |
 | $\nabla\times$ | Curl operator | $\nabla\times\mathbf F$ |
-| $\langle\cdot,\cdot\rangle$ | Inner product | $\langle\mathbf f,\mathbf g\rangle=\int_\Gamma\mathbf f\cdot\mathbf g^*\,dS$ |
+| $\langle\cdot,\cdot\rangle$ | Inner product, without conjugate | $\langle\mathbf f,\mathbf g\rangle=\int_\Gamma\mathbf f\cdot\mathbf g\,dS$ |
 | $(\cdot)^*$ | Complex conjugate | $a^*$ |
 | $(\cdot)^T$ | Transpose | $\mathbf A^T$ |
 | $(\cdot)^\dagger$ | Conjugate transpose | $\mathbf A^\dagger=(\mathbf A^*)^T$ |
