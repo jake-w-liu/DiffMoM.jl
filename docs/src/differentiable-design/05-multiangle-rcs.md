@@ -147,7 +147,7 @@ configs = build_multiangle_configs(mesh, rwg, k, angles;
 | `rwg` | `RWGData` | -- | RWG basis data. |
 | `k` | `Float64` | -- | Wavenumber (rad/m). |
 | `angles` | `Vector{<:NamedTuple}` | -- | Incidence angle specifications (see below). |
-| `grid` | `SphGrid` | -- | Spherical grid (keyword argument, shared across all angles). |
+| `grid` | `SphGrid` | -- | Spherical grid (keyword argument, shared across all angles). Only its directions inside the backscatter cones take time and memory. |
 | `backscatter_cone` | `Float64` | `15.0` | Half-angle of backscatter mask in degrees. The cone of every angle must hold at least one direction of the grid. |
 | `matrix_free_Q` | `Bool` | `false` | Store a `FarFieldQMatrix` instead of a dense `N x N` matrix for each angle. |
 | `rcs_component` | `Symbol` | `:copol` | Field component that counts: `:copol` along the incident polarization, `:crosspol` across it, or `:total` for both. `pol_copolar` carries the directions from the backscatter direction to the rest of the cone. |
@@ -332,8 +332,10 @@ angles = [
     (theta_inc=pi/12,  phi_inc=pi/2,  pol=Vec3(1,0,0), weight=1.0),
     (theta_inc=pi/6,   phi_inc=0.0,   pol=Vec3(0,1,0), weight=1.0),
 ]
+# A dense Q would need 3.6 GB per angle
 configs = build_multiangle_configs(mesh, rwg, k, angles;
-                                    grid=grid, backscatter_cone=10.0)
+                                    grid=grid, backscatter_cone=10.0,
+                                    matrix_free_Q=true)
 
 # Optimize
 theta0 = zeros(partition.P)

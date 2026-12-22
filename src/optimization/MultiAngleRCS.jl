@@ -39,14 +39,14 @@ function _multiangle_config_work_bytes(
     bytes(::Type{T}, dimensions::Int...) where {T} =
         BigInt(sizeof(T)) * prod(BigInt(dimension) for dimension in dimensions)
 
+    grid_bytes = bytes(Float64, 6, direction_count)
     radiation_bytes = bytes(ComplexF64, 3, direction_count, basis_count)
-    # Match the simultaneous raw arrays charged by radiation_vectors.
-    radiation_peak = radiation_bytes +
-        BigInt(sizeof(Ptr{Cvoid}) + sizeof(Float64)) * triangle_count +
-        bytes(Vec3, triangle_count, quadrature_count) +
-        bytes(Vec3, direction_count) +
-        BigInt(sizeof(SVector{2,Float64}) + sizeof(Float64)) *
-            quadrature_count
+    radiation_bytes <= typemax(Int) ||
+        throw(ArgumentError(
+            "multi-angle configuration raw-work estimate overflows Int"))
+    radiation_peak = grid_bytes + _radiation_vectors_work_bytes(
+        triangle_count, quadrature_count, direction_count,
+        Int(radiation_bytes))
 
     # Each angle has its own polarization matrices. Dense objectives need only
     # those of the current angle.
@@ -65,15 +65,15 @@ function _multiangle_config_work_bytes(
     mask_bytes = bytes(
         UInt64, cld(direction_count, 8sizeof(UInt64)))
 
-    shared_peak = radiation_bytes +
+    shared_peak = grid_bytes + radiation_bytes +
                   live_polarizations * polarization_bytes +
                   excitation_cache_peak + config_vector_bytes
     loop_peak = if matrix_free_Q
         weight_bytes = bytes(Float64, direction_count)
-        # Each primitive FarFieldQMatrix owns one complex product workspace
-        # and one complex componentwise error-bound workspace.
+        # Each primitive FarFieldQMatrix owns one product workspace and one
+        # workspace for the field in every direction.
         primitive_operator_bytes =
-            weight_bytes + mask_bytes + 2vector_bytes
+            weight_bytes + mask_bytes + vector_bytes + polarization_bytes
         sum_operator_bytes = rcs_component == :total ?
             2vector_bytes : BigInt(0)
         per_config_bytes = vector_bytes +
@@ -632,6 +632,32 @@ function _transverse_unit_pol(khat::Vec3, pol::Vec3)
     return p_scaled / scaled_norm
 end
 
+# k̂ = (sinθ cosφ, sinθ sinφ, cosθ)
+function _incidence_direction(angle::NamedTuple)
+    θ = Float64(angle.theta_inc)
+    φ = Float64(angle.phi_inc)
+    return Vec3(sin(θ) * cos(φ), sin(θ) * sin(φ), cos(θ))
+end
+
+# The directions of the grid that lie in the backscatter cone of any angle. The
+# others have no part in the objectives.
+function _backscatter_grid(
+        grid::SphGrid, angles::Vector{<:NamedTuple}, backscatter_cone::Float64)
+    active = falses(length(grid.w))
+    for (angle_index, angle) in enumerate(angles)
+        mask = direction_mask(
+            grid, -_incidence_direction(angle);
+            half_angle=backscatter_cone * π / 180)
+        any(mask) || throw(ArgumentError(
+            "the backscatter cone of incidence angle $angle_index holds no " *
+            "direction of the grid; use a finer grid or a backscatter_cone " *
+            "above $backscatter_cone degrees"))
+        active .|= mask
+    end
+    return SphGrid(grid.rhat[:, active], grid.theta[active],
+                   grid.phi[active], grid.w[active])
+end
+
 """
     build_multiangle_configs(mesh, rwg, k, angles;
                              grid, backscatter_cone=15.0,
@@ -648,7 +674,8 @@ Build `AngleConfig` entries for multi-angle monostatic RCS optimization.
   - `phi_inc`: azimuthal angle of incidence (radians, from +x)
   - `pol`: polarization unit vector (Vec3)
   - `weight`: weight in objective (default 1.0)
-- `grid`: `SphGrid` for far-field evaluation (shared across all angles)
+- `grid`: `SphGrid` for far-field evaluation (shared across all angles). Only its
+  directions inside the backscatter cones take time and memory
 - `backscatter_cone`: half-angle in degrees for backscatter mask (default 15°).
   The cone of every angle must hold at least one direction of the grid
 - `matrix_free_Q`: if true, store a matrix-free far-field objective operator
@@ -720,14 +747,17 @@ function build_multiangle_configs(mesh::TriMesh, rwg::RWGData, k::Float64,
         end
     end
 
+    cone_grid = _backscatter_grid(grid, angles, backscatter_cone)
     required_work_bytes = _multiangle_config_work_bytes(
-        mesh, rwg, grid, length(angles), matrix_free_Q, rcs_component)
+        mesh, rwg, cone_grid, length(angles), matrix_free_Q, rcs_component)
     _enforce_payload_limit(
         required_work_bytes, work_limit,
         "multi-angle configuration output and workspace", "max_work_bytes")
 
     eta0 = 376.730313668
-    G_mat = radiation_vectors(mesh, rwg, grid, k; eta0=eta0)
+    G_mat = radiation_vectors(
+        mesh, rwg, cone_grid, k; eta0=eta0, max_output_bytes=work_limit,
+        max_work_bytes=work_limit, max_terms=typemax(Int))
 
     configs = Vector{AngleConfig}(undef, length(angles))
     # Every angle uses the same mesh and quadrature order.  Retain one cache
@@ -735,11 +765,7 @@ function build_multiangle_configs(mesh::TriMesh, rwg::RWGData, k::Float64,
     # each plane wave.
     quad_cache = ExcitationQuadCache(mesh)
     for (angle_index, ang) in enumerate(angles)
-        θ_i = Float64(ang.theta_inc)
-        φ_i = Float64(ang.phi_inc)
-
-        # Incidence direction: k̂ = (sinθ cosφ, sinθ sinφ, cosθ)
-        khat = Vec3(sin(θ_i) * cos(φ_i), sin(θ_i) * sin(φ_i), cos(θ_i))
+        khat = _incidence_direction(ang)
         k_vec = k * khat
 
         # Backscatter direction = -k̂
@@ -756,16 +782,13 @@ function build_multiangle_configs(mesh::TriMesh, rwg::RWGData, k::Float64,
             quad_cache=quad_cache)
 
         # Q matrix targeting backscatter direction
-        mask = direction_mask(grid, bs_dir; half_angle=backscatter_cone * π / 180)
-        any(mask) || throw(ArgumentError(
-            "the backscatter cone of incidence angle $angle_index holds no " *
-            "direction of the grid; use a finer grid or a backscatter_cone " *
-            "above $backscatter_cone degrees"))
+        mask = direction_mask(
+            cone_grid, bs_dir; half_angle=backscatter_cone * π / 180)
 
         # The total option matches bistatic_rcs, which sums both tangential
         # far-field components.
         component(vector) = (matrix_free_Q ? build_Q_operator : build_Q)(
-            G_mat, grid, pol_copolar(grid, bs_dir, vector); mask=mask)
+            G_mat, cone_grid, pol_copolar(cone_grid, bs_dir, vector); mask=mask)
         Q = if rcs_component == :copol
             component(pw_pol)
         elseif rcs_component == :crosspol

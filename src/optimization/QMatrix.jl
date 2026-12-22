@@ -313,7 +313,16 @@ function _farfield_q_product_checked!(
     return result
 end
 
-# Q*x in two matrix products: the field of x in every direction, then its
+# The next group of neighbouring active directions behind `last`.
+_next_active_directions(::Nothing, last::Int, count::Int) = last+1:count
+function _next_active_directions(mask::BitVector, last::Int, count::Int)
+    first = findnext(mask, last + 1)
+    first === nothing && return count+1:count
+    stop = findnext(!, mask, first)
+    return first:(stop === nothing ? count : stop - 1)
+end
+
+# Q*x in two matrix products: the field of x in every active direction, then its
 # weighted co-polar part projected back. The error is that of any Float64 sum, so
 # a row that vanishes by symmetry holds rounding noise. The checked kernel is only
 # for numbers that could overflow or underflow.
@@ -328,25 +337,34 @@ function _farfield_q_product!(
         return _farfield_q_product_checked!(result, Q, input, defer_exact)
     end
 
-    field = Q.field
-    mul!(field, Q.G_mat, input)
-    smallest = _largest_component(field)
-    @inbounds for q in eachindex(Q.weights)
-        offset = 3 * (q - 1)
-        polarization = SVector{3,ComplexF64}(
-            Q.pol[1, q], Q.pol[2, q], Q.pol[3, q])
-        amplitude = zero(ComplexF64)
-        if Q.mask === nothing || Q.mask[q]
+    fill!(result, zero(ComplexF64))
+    largest_field = 0.0
+    largest_weighted = 0.0
+    direction_count = length(Q.weights)
+    directions = _next_active_directions(Q.mask, 0, direction_count)
+    while !isempty(directions)
+        rows = 3first(directions)-2:3last(directions)
+        radiation = view(Q.G_mat, rows, :)
+        field = view(Q.field, rows)
+        mul!(field, radiation, input)
+        largest_field = max(largest_field, _largest_component(field))
+        @inbounds for (index, q) in enumerate(directions)
+            offset = 3 * (index - 1)
+            polarization = SVector{3,ComplexF64}(
+                Q.pol[1, q], Q.pol[2, q], Q.pol[3, q])
             amplitude = Q.weights[q] * dot(polarization, SVector{3,ComplexF64}(
                 field[offset + 1], field[offset + 2], field[offset + 3]))
+            for component in 1:3
+                field[offset + component] = polarization[component] * amplitude
+            end
         end
-        for component in 1:3
-            field[offset + component] = polarization[component] * amplitude
-        end
+        largest_weighted = max(largest_weighted, _largest_component(field))
+        mul!(result, adjoint(radiation), field, true, true)
+        directions = _next_active_directions(
+            Q.mask, last(directions), direction_count)
     end
-    smallest = min(smallest, _largest_component(field))
-    mul!(result, adjoint(Q.G_mat), field)
-    smallest = min(smallest, _largest_component(result))
+    smallest = min(
+        largest_field, largest_weighted, _largest_component(result))
 
     # The arrays may have changed since the operator was built. Overflow shows in
     # the result, and underflow leaves almost nothing of one of the three stages.

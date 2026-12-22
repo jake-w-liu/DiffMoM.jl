@@ -165,6 +165,44 @@ end
     @test norm(only(configs(6.0)).Q) > 0
 end
 
+# The radiation vectors of the whole grid would take 5 MB. Those of the two cones,
+# which are all that the objectives need, fit into the limit.
+@testset "Only directions inside the backscatter cones are computed" begin
+    mesh = make_rect_plate(1.0, 1.0, 4, 4)
+    rwg = build_rwg(mesh)
+    grid = make_sph_grid(36, 72)
+    radiation = radiation_vectors(mesh, rwg, grid, 2pi; eta0=376.730313668)
+    angles = [(theta_inc=0.3, phi_inc=0.4, pol=Vec3(0, 1, 0)), (theta_inc=0.4, phi_inc=0.9, pol=Vec3(1, 0, 0))]
+    @test sizeof(radiation) > 4_000_000
+    for matrix_free_Q in (false, true), rcs_component in (:copol, :crosspol, :total)
+        configs = build_multiangle_configs(mesh, rwg, 2pi, angles;
+            grid, matrix_free_Q, rcs_component, backscatter_cone=10.0, max_work_bytes=1_000_000)
+        for config in configs
+            back = -config.k_vec
+            mask = direction_mask(grid, back; half_angle=deg2rad(10))
+            full(vector) = build_Q(radiation, grid, pol_copolar(grid, back, vector); mask)
+            expected = rcs_component == :copol ? full(config.pol) :
+                rcs_component == :crosspol ? full(cross(back, config.pol)) :
+                full(config.pol) + full(cross(back, config.pol))
+            @test config.Q * config.v ≈ expected * config.v
+        end
+    end
+end
+
+@testset "A masked objective operator leaves out the other directions" begin
+    grid = make_sph_grid(4, 6)
+    count = length(grid.w)
+    radiation = [cis(m * n) / (m + n) for m in 1:3count, n in 1:5]
+    pol = pol_linear_x(grid)
+    input = ComplexF64[1, 2im, -1, 3, 1-im]
+    masks = [1:count .== 1, 1:count .== count, isodd.(1:count), 5 .< (1:count) .< 11, trues(count), falses(count)]
+    for mask in masks
+        amplitudes = [mask[q] * dot(pol[:, q], radiation[3q-2:3q, :] * input) for q in 1:count]
+        expected = sum(grid.w[q] * amplitudes[q] * radiation[3q-2:3q, :]' * pol[:, q] for q in 1:count)
+        @test build_Q_operator(radiation, grid, pol; mask=BitVector(mask)) * input ≈ expected
+    end
+end
+
 # References only shift a logarithmic objective by a constant, so they must not
 # decide when the search ends. Each step lowers the power by about 0.1 %.
 @testset "Reference values do not end a logarithmic design" begin
