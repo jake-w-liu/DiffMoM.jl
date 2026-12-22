@@ -273,7 +273,7 @@ result = solve_scattering(mesh, freq, pw;
 | `precision` | 3 | Precision parameter $p$ in truncation formula |
 | `quad_order` | 3 | Quadrature order for near-field and radiation patterns |
 | `max_sampling_points` | 2,100,000 | Per-level spherical-grid point limit |
-| `max_setup_bytes` | 2,000,000,000 | Estimated MLFMA-specific setup-storage limit |
+| `max_setup_bytes` | `Sys.free_memory()` | Estimated MLFMA-specific setup-storage limit |
 | `verbose` | false | Print build progress information |
 
 Sampling and setup limits are validated before near-field assembly and large

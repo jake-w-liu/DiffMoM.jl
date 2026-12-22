@@ -60,7 +60,7 @@ rescale explicitly before solving.
 - MoM system: $\mathbf Z\mathbf I=\mathbf v$.
 - Conjugate transpose in equations: $(\cdot)^\dagger$.
 - In Julia code, conjugate dot products are done with `dot(a,b)` and adjoint
-  solves use `Z' \\ rhs`.
+  solves use `Z' \ rhs`.
 
 ---
 

@@ -42,9 +42,9 @@ is tied to the mesh from which it was built.
 
 | Mesh | Vertices | Triangles | Interior edges (N) | System matrix |
 |------|----------|-----------|-------------------|---------------|
-| 3x3 plate | 16 | 18 | 24 | 24 x 24 |
-| 5x5 plate | 36 | 50 | 84 | 84 x 84 |
-| 10x10 plate | 121 | 200 | 319 | 319 x 319 |
+| 3x3 plate | 16 | 18 | 21 | 21 x 21 |
+| 5x5 plate | 36 | 50 | 65 | 65 x 65 |
+| 10x10 plate | 121 | 200 | 280 | 280 x 280 |
 
 For a regular triangulation: `N ~ 3 * Nt / 2` (interior edges scale with triangle count).
 
