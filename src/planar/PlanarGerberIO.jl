@@ -118,7 +118,7 @@ function _gerber_macro(lines,parameters,unit)
         code in (1,2,4,5,20,21,22) && !(p[1] in (0,1)) && throw(ArgumentError("macro exposure must be zero or one"))
         _artwork_zero_size(shape) || push!(parts,(dark,_artwork_transform(shape;rotation)))
     end
-    return _ArtworkComposite(parts)
+    return _ArtworkComposite(parts;typed=false)
 end
 
 function _gerber_aperture(template,parameters,macros,unit)

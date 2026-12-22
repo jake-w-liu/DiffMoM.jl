@@ -46,7 +46,9 @@ mutable struct _ArtworkStrokeReference{S<:_ArtworkShape} <: _ArtworkShape
 end
 const _ArtworkStrokeReferenceUnion=Union{_ArtworkStrokeReference{_ArtworkRoundLine},_ArtworkStrokeReference{_ArtworkPolygon}}
 _artwork_concrete_part(dark::Bool,shape::S) where {S<:_ArtworkShape}=Tuple{Bool,S}((dark,shape))
-function _ArtworkComposite(parts::Vector{Tuple{Bool,_ArtworkShape}})
+# `typed=false` is for macros, user symbols and layers. They combine shapes in
+# any order, and a type for each combination would have to be compiled.
+function _ArtworkComposite(parts::Vector{Tuple{Bool,_ArtworkShape}};typed::Bool=true)
     isempty(parts) && return _ArtworkComposite{typeof(parts)}(parts)
     if all(p->p[2] isa Union{_ArtworkRoundLine,_ArtworkPolygon,_ArtworkStrokeReferenceUnion},parts)
         # All font glyphs share one representation, including homogeneous
@@ -64,7 +66,7 @@ function _ArtworkComposite(parts::Vector{Tuple{Bool,_ArtworkShape}})
         for i in eachindex(parts);narrow[i]=parts[i];end
         return _ArtworkComposite{typeof(narrow)}(narrow)
     end
-    if length(parts)<=8
+    if typed && length(parts)<=8
         # Small heterogeneous apertures keep their actual field types.
         # The fixed size cap bounds compilation growth; large glyph and
         # homogeneous collections use the vector representations above.
@@ -73,6 +75,7 @@ function _ArtworkComposite(parts::Vector{Tuple{Bool,_ArtworkShape}})
     end
     return _ArtworkComposite{typeof(parts)}(parts)
 end
+const _ArtworkMixture=_ArtworkComposite{Vector{Tuple{Bool,_ArtworkShape}}}
 struct _ArtworkTransform{S<:_ArtworkShape} <: _ArtworkShape
     shape::S
     matrix::SMatrix{2,2,Float64,4}
@@ -361,6 +364,34 @@ function _artwork_mask_object!(mask,shape::S,xs,ys,bounds,dark) where {S<:_Artwo
     return mask
 end
 
+# The cells of one object on a mask of its own. A composite is drawn part by
+# part. This resolves the type of a part once and tests only the cells in its
+# box, instead of all parts at every cell.
+_artwork_object_mask(shape,leaf,xs,ys)=
+    _artwork_mask_object!(falses(length(xs),length(ys)),shape,xs,ys,_artwork_bounds(shape),true)
+function _artwork_object_mask(shape,leaf::_ArtworkComposite{<:AbstractVector},xs,ys)
+    mask=falses(length(xs),length(ys))
+    for (dark,part) in leaf.parts
+        placed=_artwork_with_leaf(shape,part)
+        _artwork_mask_object!(mask,placed,xs,ys,_artwork_bounds(placed),dark)
+    end
+    return mask
+end
+function _artwork_draw!(mask,shape,xs,ys,bounds,dark)
+    leaf=_artwork_leaf(shape)
+    leaf isa Union{_ArtworkMixture,_ArtworkIntersection} ||
+        leaf isa _ArtworkComposite{<:AbstractVector} && length(leaf.parts)>8 ||
+        return _artwork_mask_object!(mask,shape,xs,ys,bounds,dark)
+    columns=searchsortedfirst(xs,bounds[1]):searchsortedlast(xs,bounds[2])
+    rows=searchsortedfirst(ys,bounds[3]):searchsortedlast(ys,bounds[4])
+    (isempty(columns) || isempty(rows)) && return mask
+    cells=_artwork_object_mask(shape,leaf,xs[columns],ys[rows])
+    for (j,row) in enumerate(rows),(i,column) in enumerate(columns)
+        cells[i,j] && (mask[column,row]=dark)
+    end
+    return mask
+end
+
 """Evaluate ordered fabrication artwork exactly at solver cell centers.
 Circles, circular strokes/arcs and transformed aperture holes retain
 analytic membership. The sampling points lie slightly above the centers, as in
@@ -372,15 +403,16 @@ function artwork_cell_masks(doc::PlanarArtwork,grid::CellGrid;offset=(0.,0.),
         max_bytes::Integer=_default_max_dense_payload_bytes())
     length(offset)==2 && all(isfinite,offset) || throw(ArgumentError("artwork offset must contain two finite SI coordinates"))
     layers=unique([o.layer for o in doc.objects]);append!(layers,setdiff(collect(doc.negative_layers),layers))
-    payload=_checked_payload_sum("artwork cell masks",_checked_array_payload_bytes(UInt64,length(layers),cld(BigInt(grid.nx)*grid.ny,64)),
-        _checked_array_payload_bytes(Float64,grid.nx+grid.ny))
+    # One mask for each layer and up to two for the object that is drawn.
+    payload=_checked_payload_sum("artwork cell masks",_checked_array_payload_bytes(UInt64,length(layers)+2,cld(BigInt(grid.nx)*grid.ny,64)),
+        _checked_array_payload_bytes(Float64,2,grid.nx+grid.ny))
     _enforce_payload_limit(payload,max_bytes,"artwork cell masks","max_bytes")
     masks=Dict(layer=>falses(grid.nx,grid.ny) for layer in layers)
     xs=[_planar_sample(grid,1,i)-offset[1] for i in 1:grid.nx]
     ys=[_planar_sample(grid,2,j)-offset[2] for j in 1:grid.ny]
     for object in doc.objects
         _artwork_zero_size(object.shape) && continue
-        _artwork_mask_object!(masks[object.layer],object.shape,xs,ys,object.bounds,object.dark)
+        _artwork_draw!(masks[object.layer],object.shape,xs,ys,object.bounds,object.dark)
     end
     for layer in doc.negative_layers
         masks[layer].=.!masks[layer]

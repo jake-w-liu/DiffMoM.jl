@@ -362,3 +362,33 @@ end
         @test_throws ArgumentError _test_odb_features("UNITS=MM\nS P 0\nUNITS=INCH\n")
     end
 end
+@testset "ODB negative layer with user symbols" begin
+    mktempdir() do directory
+        function entity(parts,text)
+            path=joinpath(directory,parts...);mkpath(dirname(path));write(path,text)
+        end
+        entity(["matrix","matrix"],"STEP {\nCOL=1\nNAME=board\n}\nSTEP {\nCOL=2\nNAME=panel\n}\nLAYER {\nROW=1\nNAME=gnd\nTYPE=POWER_GROUND\nPOLARITY=NEGATIVE\n}")
+        entity(["misc","info"],"UNITS=MM")
+        entity(["steps","board","stephdr"],"UNITS=MM")
+        entity(["steps","panel","stephdr"],"UNITS=MM\nSTEP-REPEAT {\nNAME=board\nX=4\nY=1\nDX=4\nDY=4\nNX=1\nNY=2\nANGLE=30\nMIRROR=YES\nFLIP=NO\n}")
+        entity(["steps","board","profile"],"UNITS=MM\nS P 0\nOB 0 0 I\nOS 3 0\nOS 3 3\nOS 0 3\nOS 0 0\nOE\nSE")
+        # The clearance is a disc without a bar. The copper pad at the right
+        # edge ends at the profile.
+        entity(["symbols","relief","features"],"UNITS=MM\n\$0 r1000\n\$1 rect2000x200\nP 0 0 0 P 0 0\nP 0 0 1 N 0 0")
+        entity(["steps","board","layers","gnd","features"],"UNITS=MM\n\$0 relief\n\$1 r1000\n\$2 rect2000x2000\nP 1 1 0 P 0 0\nP 3 2 2 P 0 0\nP 3 2 1 N 0 0")
+        doc=read_odb(directory;step="board")
+        @test only(doc.objects).shape.left.parts isa Vector # a type for each combination has to be compiled
+        copper(x,y)=max(abs(x-1.5),abs(y-1.5))<1.5 && (hypot(x-3,y-2)<.5 ||
+            !(max(abs(x-3),abs(y-2))<1 || hypot(x-1,y-1)<.5 && abs(y-1)>.1))
+        mask=artwork_cell_masks(doc,CellGrid(4e-3,4e-3,80,80);offset=(.5e-3,.5e-3))["gnd"]
+        @test mask==[copper((i-.5)/20-.5,(j-.5)/20-.5) for i in 1:80,j in 1:80]
+        # Two copies on a panel, turned by 30 degrees clockwise and mirrored.
+        function panel(x,y)
+            u,v=4-x,y-1;p,q=cosd(30)*u-sind(30)*v,sind(30)*u+cosd(30)*v
+            copper(p,q) || copper(p,q-4)
+        end
+        mask=artwork_cell_masks(read_odb(directory;step="panel"),CellGrid(8e-3,10e-3,80,100);offset=(3e-3,1e-3))["gnd"]
+        @test 1200<count(mask)<1800
+        @test mask==[panel((i-.5)/10-3,(j-.5)/10-1) for i in 1:80,j in 1:100]
+    end
+end

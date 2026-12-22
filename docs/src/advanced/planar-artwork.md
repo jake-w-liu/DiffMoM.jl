@@ -320,6 +320,13 @@ cumulative Julia allocation, excluding peak process memory. Reproduction:
 the locally archived `artwork_small_composite_prototype.jl`. The 9826 shared composite checks are
 separate from the format-specific Gerber/ODB++ totals.
 
+Gerber macros, user symbols and negative ODB++ layers combine any shapes in
+any order. They share one vector type, because a tuple type for each
+combination would have to be compiled, which takes up to a second. They are
+drawn part by part on a mask of their own, so that a part is tested only at
+the cells in its box. The same is done for all composites with more than
+eight parts.
+
 Contours with more than eight segments, such as copper pours, are tested in
 each row of cells only with the segments that reach this row. The row lists
 need less memory than the contour itself. A contour of 1000 segments on a

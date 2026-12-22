@@ -197,7 +197,7 @@ function _odb_resolve_symbol_text(shape,context,layer,matrix,origin;max_strokes,
             remaining>=0 || throw(ArgumentError("ODB symbol text exceeds max_bytes"))
             push!(parts,(dark,resolved))
         end
-        return _ArtworkComposite(parts)
+        return _ArtworkComposite(parts;typed=false)
     end
 end
 

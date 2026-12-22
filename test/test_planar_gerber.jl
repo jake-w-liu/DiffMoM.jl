@@ -238,6 +238,27 @@ end
     end
 end
 
+@testset "Gerber macros of any primitives share one type" begin
+    # A type for each combination of primitives has to be compiled.
+    disc,bar,hole="1,1,1,0,0*","21,1,2,.5,0,0,0*","1,0,.4,0,0*"
+    dots=join("1,1,.2,0,$(k/4)*" for k in -4:5)
+    body="%AMA*$disc$bar$hole%%AMB*$bar$hole$disc%%AMC*$dots%%ADD10A*%%ADD11B*%%ADD12C*%D10*X0Y0D03*D11*X3000000Y0D03*D12*X1500000Y0D03*"
+    doc=_test_gerber_text(body*"M02*")
+    @test typeof(doc.objects[1].shape)==typeof(doc.objects[2].shape)
+    # The box cuts through the macros at the right and in the middle.
+    grid=CellGrid(4e-3,2e-3,80,40)
+    a(x,y)=(hypot(x,y)<.5 || max(abs(x),4abs(y))<1) && hypot(x,y)>.2
+    b(x,y)=hypot(x,y)<.5 || max(abs(x),4abs(y))<1
+    c(x,y)=any(k->hypot(x,y-k/4)<.1,-4:5)
+    drawn(x,y)=a(x,y) || b(x-3,y) || c(x-1.5,y)
+    for (text,copper) in ((body,drawn),
+            ("G36*X-1000000Y-1000000D02*X3000000D01*Y0D01*X-1000000D01*Y-1000000D01*G37*%LPC*%"*body,
+                (x,y)->y<0 && !drawn(x,y)))
+        mask=artwork_cell_masks(_test_gerber_text(text*"M02*"),grid;offset=(1e-3,1e-3))["metal"]
+        @test mask==[copper((i-.5)/20-1,(j-.5)/20-1) for i in 1:80,j in 1:40]
+    end
+end
+
 @testset "Gerber file attribute for negative polarity" begin
     # A plane layer: the drawn circle is a clearance of 1 mm.
     grid=CellGrid(4e-3,4e-3,40,40);flash="%ADD10C,1*%D10*X2000000Y2000000D03*M02*"

@@ -612,6 +612,10 @@ function _artwork_bounds(s::_ArtworkIntersection)
     return (max(a[1],b[1]),min(a[2],b[2]),max(a[3],b[3]),min(a[4],b[4]))
 end
 _artwork_contains(s::_ArtworkIntersection,x,y)=_artwork_contains(s.left,x,y) && _artwork_contains(s.right,x,y)
+function _artwork_object_mask(shape,leaf::_ArtworkIntersection,xs,ys)
+    left,right=(_artwork_object_mask(_artwork_with_leaf(shape,s),_artwork_leaf(s),xs,ys) for s in (leaf.left,leaf.right))
+    return left.&=right
+end
 
 """Read an ODB++ product directory or tar archive, retaining matrix/layer metadata,
 user-symbol hierarchy, vector font text and step repetitions as analytic fabrication artwork.
@@ -732,7 +736,7 @@ function read_odb(path::AbstractString;step=nothing,layers=nothing,
             doc=features(file;layer=name,symbol_resolver=custom_symbol,_defer_text=true)
             allocated=_checked_payload_sum("ODB product geometry",allocated,Base.summarysize(doc))
             _enforce_payload_limit(allocated,limit,"ODB retained user symbols","max_bytes")
-            shape=_ArtworkComposite(Tuple{Bool,_ArtworkShape}[(o.dark,o.shape) for o in doc.objects if !_artwork_zero_size(o.shape)])
+            shape=_ArtworkComposite(Tuple{Bool,_ArtworkShape}[(o.dark,o.shape) for o in doc.objects if !_artwork_zero_size(o.shape)];typed=false)
             symbolcache[name]=shape
             return shape
         finally
@@ -789,7 +793,7 @@ function read_odb(path::AbstractString;step=nothing,layers=nothing,
                         "ODB negative-layer composition","max_bytes")
                     parts=Tuple{Bool,_ArtworkShape}[(true,profile)]
                     append!(parts,Tuple{Bool,_ArtworkShape}[(!o.dark,o.shape) for o in doc.objects])
-                    shape=_ArtworkIntersection(_ArtworkComposite(parts),profile)
+                    shape=_ArtworkIntersection(_ArtworkComposite(parts;typed=false),profile)
                     _artwork_object!(objects,layer,shape,true,Dict("ODB.POLARITY"=>["NEGATIVE"]),max_objects)
                 end
             end
