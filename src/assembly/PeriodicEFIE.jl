@@ -411,9 +411,11 @@ function _assert_coplanar_periodic_mesh(mesh::TriMesh; atol::Float64=1e-12)
 end
 
 # Does the metal meet its own image along an edge? Then the basis needs Bloch pairs.
+# Metal that misses its image by less than `_PERIOD_ROUNDING` counts as meeting it, since
+# no current would cross that edge.
 function _mesh_has_unitcell_boundary_edges(mesh::TriMesh, lattice::PeriodicLattice;
                                            atol_abs::Float64=1e-12,
-                                           atol_rel::Float64=1e-9,
+                                           atol_rel::Float64=_PERIOD_ROUNDING / 2,
                                            max_cache_bytes::Integer=
                                                _default_max_dense_payload_bytes())
     isfinite(atol_abs) && atol_abs >= 0.0 ||
@@ -499,9 +501,9 @@ function _assert_boundary_touching_periodic_mesh_requires_bloch(mesh::TriMesh,
     _mesh_has_unitcell_boundary_edges(
         mesh, lattice; max_cache_bytes=max_cache_bytes) || return
     throw(ArgumentError(
-        "Mesh has conductor boundary edges on the unit-cell boundary, but RWG basis " *
-        "does not carry Bloch-periodic boundary pairing. Build RWG with " *
-        "`build_rwg_periodic(mesh, lattice; ...)` for boundary-touching periodic cells."
+        "The metal meets its own periodic image, but the RWG basis has no " *
+        "Bloch-periodic pairs there. Build it with `build_rwg_periodic(mesh, lattice)`. " *
+        "If the coordinates are rounded, also set `boundary_atol_abs`."
     ))
 end
 

@@ -63,7 +63,9 @@ image. Metal that is wider than the period, for example with staggered rows, is 
 wherever it meets its own image. Edges at the cell edge that meet no metal of the other
 side are free edges of the conductor. If the width of the metal misses the period, or an
 edge misses the edge of the image, by less than `1e-5` of the period, a warning suggests a
-larger tolerance. Coordinates from a file in single precision are the usual reason.
+larger tolerance. Coordinates from a file in single precision are the usual reason. No
+current crosses such an edge, so `assemble_Z_efie_periodic` refuses a basis that has no
+pairs for this metal.
 
 Metal that overlaps its own image is an error. The mesh then holds more than one cell, or
 the period is too small.

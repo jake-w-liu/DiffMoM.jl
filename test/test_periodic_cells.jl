@@ -46,8 +46,8 @@ end
 end
 
 # Reflection coefficient of the specular order and the sum of all power fractions.
-function reflection(mesh, lattice; ground=nothing, pol=SVector(0.0, 1.0, 0.0))
-    rwg = build_rwg_periodic(mesh, lattice)
+function reflection(mesh, lattice; ground=nothing, pol=SVector(0.0, 1.0, 0.0),
+                    rwg=build_rwg_periodic(mesh, lattice))
     kz = sqrt(K^2 - lattice.kx_bloch^2 - lattice.ky_bloch^2)
     wave = make_plane_wave(
         Vec3(lattice.kx_bloch, lattice.ky_bloch, -kz), 1.0, Vec3(pol))
@@ -96,10 +96,17 @@ end
     @test build_rwg_periodic(patch, lattice).nedges == build_rwg(patch).nedges == 8
 
     # Coordinates in single precision miss the period by more than the tolerance.
+    # No current would cross the cell edge, so the matrix is refused.
     rounded = TriMesh(Float64.(Float32.(sheet.xyz)), sheet.tri)
-    @test (@test_logs (:warn, r"misses the period") match_mode=:any build_rwg_periodic(
-        rounded, lattice)).nedges == 8
-    @test build_rwg_periodic(rounded, lattice; boundary_atol_abs=1e-7).nedges == 12
+    open_basis = @test_logs (:warn, r"misses the period") match_mode=:any build_rwg_periodic(
+        rounded, lattice)
+    @test open_basis.nedges == 8
+    for basis in (open_basis, build_rwg(rounded))
+        @test_throws "boundary_atol_abs" assemble_Z_efie_periodic(rounded, basis, K, lattice)
+    end
+    paired = build_rwg_periodic(rounded, lattice; boundary_atol_abs=1e-7)
+    @test paired.nedges == 12
+    @test reflection(rounded, lattice; rwg=paired)[1] ≈ reflection(sheet, lattice)[1] atol=1e-6
 end
 
 @testset "Edges at the cell edge that meet no metal are free" begin
