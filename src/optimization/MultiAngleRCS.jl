@@ -638,7 +638,8 @@ Build `AngleConfig` entries for multi-angle monostatic RCS optimization.
   - `pol`: polarization unit vector (Vec3)
   - `weight`: weight in objective (default 1.0)
 - `grid`: `SphGrid` for far-field evaluation (shared across all angles)
-- `backscatter_cone`: half-angle in degrees for backscatter mask (default 15°)
+- `backscatter_cone`: half-angle in degrees for backscatter mask (default 15°).
+  The cone of every angle must hold at least one direction of the grid
 - `matrix_free_Q`: if true, store a matrix-free far-field objective operator
 - `rcs_component`: `:copol` for the field component along the incident
   polarization, `:crosspol` for the component across it, or `:total` for the sum
@@ -745,6 +746,10 @@ function build_multiangle_configs(mesh::TriMesh, rwg::RWGData, k::Float64,
 
         # Q matrix targeting backscatter direction
         mask = direction_mask(grid, bs_dir; half_angle=backscatter_cone * π / 180)
+        any(mask) || throw(ArgumentError(
+            "the backscatter cone of incidence angle $angle_index holds no " *
+            "direction of the grid; use a finer grid or a backscatter_cone " *
+            "above $backscatter_cone degrees"))
 
         # The total option matches bistatic_rcs, which sums both tangential
         # far-field components.

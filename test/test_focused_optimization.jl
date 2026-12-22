@@ -134,4 +134,15 @@ end
     @test renewals[] == 2
 end
 
+# The direction of the grid next to the pole is 5.6 degrees away from it. An empty
+# cone gives Q = 0, and its angle would drop out of the design unnoticed.
+@testset "A backscatter cone without a grid direction is refused" begin
+    mesh = make_rect_plate(1.0, 1.0, 2, 2)
+    rwg = build_rwg(mesh)
+    configs(cone) = build_multiangle_configs(mesh, rwg, 2pi,
+        [(theta_inc=0.0, phi_inc=0.0)]; grid=make_sph_grid(16, 32), backscatter_cone=cone)
+    @test_throws ArgumentError configs(5.0)
+    @test norm(only(configs(6.0)).Q) > 0
+end
+
 end # module

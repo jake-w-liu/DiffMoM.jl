@@ -148,7 +148,7 @@ configs = build_multiangle_configs(mesh, rwg, k, angles;
 | `k` | `Float64` | -- | Wavenumber (rad/m). |
 | `angles` | `Vector{<:NamedTuple}` | -- | Incidence angle specifications (see below). |
 | `grid` | `SphGrid` | -- | Spherical grid (keyword argument, shared across all angles). |
-| `backscatter_cone` | `Float64` | `15.0` | Half-angle of backscatter mask in degrees. |
+| `backscatter_cone` | `Float64` | `15.0` | Half-angle of backscatter mask in degrees. The cone of every angle must hold at least one direction of the grid. |
 | `matrix_free_Q` | `Bool` | `false` | Store a `FarFieldQMatrix` instead of a dense `N x N` matrix for each angle. |
 | `rcs_component` | `Symbol` | `:copol` | Field component that counts: `:copol` along the incident polarization, `:crosspol` across it, or `:total` for both. `pol_copolar` carries the directions from the backscatter direction to the rest of the cone. |
 | `max_work_bytes` | `Integer` | `Sys.free_memory()` | Ceiling for simultaneously live raw payload owned by the batch build, including shared radiation data, excitation quadrature, returned configurations, and dense-Q workspace. |
@@ -362,6 +362,8 @@ The `backscatter_cone` parameter controls the angular resolution of the RCS obje
 
 The default is 15 degrees. A larger cone includes more neighboring
 directions in the objective, while a smaller cone localizes the sampled region.
+A cone that holds no direction of the grid is refused, because its angle would
+not count in the objective.
 Sweep the cone together with the spherical-grid resolution and verify the final
 pattern on an independently refined grid.
 

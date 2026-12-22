@@ -14274,14 +14274,14 @@ for multiangle_resource_matrix_free in (false, true),
     @test_throws ArgumentError build_multiangle_configs(
         multiangle_resource_mesh, multiangle_resource_rwg, 2π,
         multiangle_resource_angles;
-        grid=multiangle_resource_grid,
+        grid=multiangle_resource_grid, backscatter_cone=180.0,
         matrix_free_Q=multiangle_resource_matrix_free,
         rcs_component=multiangle_resource_component,
         max_work_bytes=multiangle_resource_bytes - 1)
     @test length(build_multiangle_configs(
         multiangle_resource_mesh, multiangle_resource_rwg, 2π,
         multiangle_resource_angles;
-        grid=multiangle_resource_grid,
+        grid=multiangle_resource_grid, backscatter_cone=180.0,
         matrix_free_Q=multiangle_resource_matrix_free,
         rcs_component=multiangle_resource_component,
         max_work_bytes=multiangle_resource_bytes)) == 1
@@ -14308,11 +14308,13 @@ multiangle_allocation_angles = fill(
 build_multiangle_configs(
     multiangle_allocation_mesh, multiangle_allocation_rwg, 2π,
     multiangle_allocation_angles;
-    grid=multiangle_allocation_grid, matrix_free_Q=true)
+    grid=multiangle_allocation_grid, backscatter_cone=180.0,
+    matrix_free_Q=true)
 multiangle_config_allocation = @allocated build_multiangle_configs(
     multiangle_allocation_mesh, multiangle_allocation_rwg, 2π,
     multiangle_allocation_angles;
-    grid=multiangle_allocation_grid, matrix_free_Q=true)
+    grid=multiangle_allocation_grid, backscatter_cone=180.0,
+    matrix_free_Q=true)
 @test multiangle_config_allocation < 750_000
 
 # Stagnation is relative to the objective scale.  The former absolute 1e-30
