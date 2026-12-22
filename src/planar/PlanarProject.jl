@@ -11,7 +11,8 @@ top-to-bottom layers and level zero below the top dielectric.
 Bare geometry numbers use `project.unit` (default metres); `=expr`
 results and unit-suffixed variable values are SI. Expressions use a
 whitelist interpreter and never Julia `eval`. `freq` [Hz] is reserved
-for material, component and reference-plane fields."""
+for material, component and reference-plane fields. The constants `e`,
+`i`, `im`, `pi` and `π` cannot be variable names either."""
 struct PlanarProject
     data::Dict{String,Any}
     source::String
@@ -117,7 +118,9 @@ end
 
 function _project_variables(project,overrides)
     raw=merge(get(project.data,"variables",Dict{String,Any}()),_project_owned(overrides))
-    "freq" in keys(raw) && throw(ArgumentError("freq is a reserved project variable"))
+    for name in ("freq","e","i","im","pi","π")
+        haskey(raw,name) && throw(ArgumentError("$name is a reserved project variable"))
+    end
     unit=get(get(project.data,"project",Dict()),"unit","m")
     cache=Dict{String,Number}();active=Set{String}()
     function resolve(name)

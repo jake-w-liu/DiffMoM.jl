@@ -112,8 +112,12 @@ end
     @test_throws ArgumentError planar_project_value(project,"=unknown+1")
     cycle=planar_project_dict(project);cycle["variables"]=Dict("a"=>"=b","b"=>"=a")
     @test_throws ArgumentError planar_project_from_dict(cycle)
-    reserved=planar_project_dict(project);reserved["variables"]["freq"]=1.
-    @test_throws ArgumentError planar_project_from_dict(reserved)
+    # Expressions read these names as constants, not as variables.
+    for name in ("freq","e","i","im","pi","π")
+        reserved=planar_project_dict(project);reserved["variables"][name]=1.
+        @test_throws ArgumentError planar_project_from_dict(reserved)
+        @test_throws ArgumentError planar_project_layout(project;variables=Dict(name=>1.))
+    end
     mktempdir() do dir
         path=joinpath(dir,"project.toml");write_planar_project(path,project)
         loaded=load_planar_project(path)
