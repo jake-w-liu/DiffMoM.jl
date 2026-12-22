@@ -471,7 +471,8 @@ function _read_stl_ascii(io::IO, path::AbstractString; merge_tol::Float64=0.0,
         keyword = iszero(first) ? nothing : SubString(s, first, last)
         if keyword == "solid" || keyword == "facet"
             solid_ended = false
-        elseif keyword == "endsolid"
+        elseif keyword == "endsolid" || keyword == "end" && occursin(r"^end\s+solid", s)
+            # Some programs write two words.
             solid_ended = true
         end
         if keyword == "facet"

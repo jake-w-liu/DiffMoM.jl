@@ -49,6 +49,8 @@ end
     first_solid = "solid a\n" * facet("0 0 0", "1 0 0", "1 1 0")
     text = first_solid * facet("0 0 0", "1 1 0", "0 1 0") * "endsolid a\n"
     @test ntriangles(read_text(read_stl_mesh, "whole.stl", text)) == 2
+    two_words = replace(text, "endsolid" => "end solid")
+    @test ntriangles(read_text(read_stl_mesh, "whole.stl", two_words)) == 2
     for stop in 1:length(text)-1
         part = text[1:stop]
         any(startswith("endsolid"), split(part, '\n')) && continue
