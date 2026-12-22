@@ -148,6 +148,35 @@ function _library_layout(; metal="pec", metals=Dict("pec"=>0.))
         [planar_pin(shape,"p1"), (planar_pin(shape,"p2"),75.)]; metals)
 end
 
+@testset "planar library: layouts with many polygons" begin
+    # Pads of 2 x 2 cells from two metals, 16 in a row, and a via at every
+    # fourth pad. A pad uses only its own cells and needs no mask of its own.
+    grid = CellGrid(5.12e-3,5.12e-3,512,512); d = grid.dx
+    stack = PlanarStackup([PlanarLayer(2.,1.,.4e-3),PlanarLayer(1.,1.,.4e-3)],
+        TERM_GND,TERM_GND,grid.a,grid.b)
+    corner(k) = 32 .* ((k-1)%16,(k-1)÷16)
+    square(k) = [DiffMoM._P2(d*(corner(k)[1]+x),d*(corner(k)[2]+y))
+        for (x,y) in ((0,0),(2,0),(2,2),(0,2))]
+    function pads(n)
+        polygons = [PlanarShapePolygon("pad$k",1,isodd(k) ? "a" : "b","",square(k)) for k in 1:n]
+        vias = [PlanarShapeVia("via$k","uniform",0,1,square(k)) for k in 4:4:n]
+        shape = PlanarShape("pads",polygons,vias,PlanarPin[],Dict{String,Float64}())
+        return build_planar_layout(stack,grid,[shape],[];
+            metals=Dict("a"=>0.,"b"=>.1),_allow_portless=true)
+    end
+    layout = pads(256)
+    metal,via = zeros(Int,512,512),falses(512,512)
+    for k in 1:256
+        cells = CartesianIndex(corner(k)) .+ CartesianIndices((2,2))
+        metal[cells] .= isodd(k) ? 1 : 2
+        k%4 == 0 && (via[cells] .= true)
+    end
+    @test only(layout.problem.sheets).mask == (metal .> 0)
+    @test only(layout.sheet_materials) == metal
+    @test only(layout.problem.vias).uni == via && !any(only(layout.problem.vias).tap)
+    @test (@allocated(pads(256))-@allocated(pads(128)))/128 < grid.nx*grid.ny÷16
+end
+
 @testset "planar library: physical layout solve and connectivity" begin
     layout = _library_layout()
     prob = planar_layout_problem(layout)

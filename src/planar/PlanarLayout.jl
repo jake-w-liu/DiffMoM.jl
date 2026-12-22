@@ -88,16 +88,21 @@ function _layout_wall_contacts!(sheet::SheetLevel, points, grid::CellGrid)
     return sheet
 end
 
-function _layout_footprint(points, grid::CellGrid, name)
+# `scratch` is an empty sheet; its mask is the result.
+function _layout_footprint(points, grid::CellGrid, name,
+        scratch::SheetLevel=sheet_level(0, grid.nx, grid.ny))
     planar_normalize_polygon(points; label=name, cut_lines=true)
     tol = 1e-10 * min(grid.dx, grid.dy)
     all(p -> -tol <= p[1] <= grid.a+tol && -tol <= p[2] <= grid.b+tol, points) ||
         throw(ArgumentError("$name extends outside the analysis box"))
-    scratch = sheet_level(0, grid.nx, grid.ny)
     rasterize_poly!(scratch, grid, [p[1] for p in points], [p[2] for p in points])
     any(scratch.mask) || throw(ArgumentError("$name vanished at this grid resolution"))
     return scratch.mask
 end
+# Cells in the box around a polygon.
+_layout_box(points, grid::CellGrid) = CartesianIndices(ntuple(2) do axis
+    _planar_cell_range(grid, axis, extrema(p -> p[axis], points)...)
+end)
 
 """
     build_planar_layout(stack,grid,shapes,ports; metals,via_types,max_bytes)
@@ -151,17 +156,19 @@ function build_planar_layout(stack::PlanarStackup, grid::CellGrid,
     _enforce_payload_limit(payload, max_bytes, "planar layout", "max_bytes")
     sheets = [sheet_level(i, grid.nx, grid.ny) for i in interfaces]
     mids = [zeros(Int32, grid.nx, grid.ny) for _ in interfaces]
+    scratch = sheet_level(0, grid.nx, grid.ny)
     for p in polygons
         lv = findfirst(==(p.level), interfaces)
         material = findfirst(==(p.metal), mnames)
-        mask = _layout_footprint(p.vertices, grid, p.name)
-        for cell in eachindex(mask)
+        mask = _layout_footprint(p.vertices, grid, p.name, scratch)
+        for cell in _layout_box(p.vertices, grid)
             mask[cell] || continue
             iszero(mids[lv][cell]) || mids[lv][cell] == material ||
-                throw(ArgumentError("different metals overlap in cell $cell on interface $(p.level)"))
+                throw(ArgumentError("different metals overlap in cell $(Tuple(cell)) on interface $(p.level)"))
             mids[lv][cell] = material
         end
         sheets[lv].mask .|= mask
+        fill!(mask, false)
         _layout_wall_contacts!(sheets[lv], p.vertices, grid)
     end
     levels = Dict{Int,ViaLevel}()
@@ -175,7 +182,7 @@ function build_planar_layout(stack::PlanarStackup, grid::CellGrid,
         kind = spec isa ViaKind ? spec : spec.kind
         sigma = spec isa ViaKind ? Inf : spec.sigma
         kind in (VIA_UNIFORM, VIA_TAPER) || throw(ArgumentError("invalid via profile"))
-        mask = _layout_footprint(v.vertices, grid, v.name)
+        mask = _layout_footprint(v.vertices, grid, v.name, scratch)
         for layer in low+1:high
             level = get!(levels, layer) do
                 via_level(layer, grid.nx, grid.ny)
@@ -185,6 +192,7 @@ function build_planar_layout(stack::PlanarStackup, grid::CellGrid,
             sigmas[layer] = sigma
             (kind == VIA_UNIFORM ? level.uni : level.tap) .|= mask
         end
+        fill!(mask, false)
     end
     layers = sort!(collect(keys(levels)))
     vias = [levels[l] for l in layers]
