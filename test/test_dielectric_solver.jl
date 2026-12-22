@@ -30,6 +30,16 @@ end
 closed_rwg(mesh) = build_rwg(mesh; allow_boundary=false, require_closed=true)
 relative(a, b) = norm(a - b) / norm(b)
 
+# The interior wave of the lossy sphere falls to 1e-190 between distant triangles.
+# Extended precision for such numbers would allocate far more.
+@testset "A vanished wave costs no more than any other" begin
+    mesh = sphere(2)
+    rwg = closed_rwg(mesh)
+    allocations(eps_r) = @allocated assemble_dielectric_sie_3d(mesh, rwg, 1.0, eps_r)
+    foreach(allocations, (4.0 + 0im, 1.0 - 1e5im))
+    @test allocations(1.0 - 1e5im) < 2 * allocations(4.0 + 0im)
+end
+
 @testset "GMRES solves for both surface currents" begin
     k = 1.0
     mesh = sphere(2)

@@ -183,7 +183,8 @@ end
            _green_float_phase_requires_fallback(Float64(imag(k)), distance) ||
            _green_float_component_requires_fallback(real(phase_argument)) ||
            _green_float_component_requires_fallback(imag(phase_argument)) ||
-           abs(real(phase_argument)) > 128.0
+           # Growth may overflow. A wave that decays, as in a metal, may vanish.
+           real(phase_argument) > 128.0
 end
 
 @inline function _green_exprel(phase_argument::ComplexF64)

@@ -1388,13 +1388,11 @@ end
     value = zero(ComplexF64)
     real_magnitude = 0.0
     imag_magnitude = 0.0
+    extreme = false
     @inbounds for (factor, primitive) in pairs
-        if !iszero(factor) && !iszero(primitive) &&
-           (_matrixfree_extreme_factor(factor) ||
-            _matrixfree_extreme_factor(primitive))
-            return _surface_sie_pair_sum_bigfloat_3d(
-                pairs, row, column)
-        end
+        extreme |= !iszero(factor) && !iszero(primitive) &&
+                   (_matrixfree_extreme_factor(factor) ||
+                    _matrixfree_extreme_factor(primitive))
         term = factor * primitive
         next_value = value + term
         real_magnitude += abs(real(term))
@@ -1406,13 +1404,14 @@ end
         end
         value = next_value
     end
-    if _matrixfree_complex_reduction_requires_exact(
+    if (extreme && min(real_magnitude, imag_magnitude) < _TINY_RESULT) ||
+       _matrixfree_complex_reduction_requires_exact(
             value, real_magnitude, imag_magnitude, L)
-        # Safe-band factors above keep product and TwoSum residuals normal.
+        # Factors in the safe band keep product and TwoSum residuals normal.
         # Certify structural cancellations (for example identical media)
         # without allocating a wide accumulator. Any rounded operation
         # still follows the exact fallback.
-        _surface_sie_pairs_are_exact_3d(
+        !extreme && _surface_sie_pairs_are_exact_3d(
             pairs, value, real_magnitude, imag_magnitude) && return value
         return _surface_sie_pair_sum_bigfloat_3d(pairs, row, column)
     end
