@@ -77,6 +77,10 @@ M02*
     @test !_gerber_member(doc,30.5,.5)
     @test DiffMoM._gerber_expression(raw"$99+1+2+3",Dict{Int,Float64}())==6
     @test DiffMoM._gerber_expression("2x3x4",Dict{Int,Float64}())==24
+    for (text,value) in (("1.",1),("-2.",-2),("1.x\$1",.5),("2./\$1",4),("1.+2.",3),("3.-1.x\$1",2.5),
+            ("(2.)x.5",1),("10.x1.5",15),("\$1x2.",1))
+        @test DiffMoM._gerber_expression(text,Dict(1=>.5))==value
+    end
     @test_throws ArgumentError DiffMoM._gerber_expression("run(`calc`)",Dict{Int,Float64}())
     @test_throws ArgumentError DiffMoM._gerber_expression("1/0",Dict{Int,Float64}())
 end

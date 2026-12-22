@@ -22,6 +22,8 @@ end
 function _gerber_expression(source,variables)
     length(source)<=4096 || throw(ArgumentError("Gerber macro expression too long"))
     source=replace(String(source),r"\$(\d+)"=>s->"v"*s[2:end], 'x'=>'*','X'=>'*')
+    # "1." is a number in Gerber; in Julia its point would join the operator.
+    source=replace(source,r"(\d)\.(?!\d)"=>s"\1.0")
     tree=try Meta.parse(source;raise=true) catch;throw(ArgumentError("invalid Gerber macro expression")) end
     function value(node,depth)
         depth<64 || throw(ArgumentError("Gerber macro expression nesting too deep"))
