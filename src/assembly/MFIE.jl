@@ -481,10 +481,15 @@ end
     V1, V2, V3 = cache.vertices[tn]
     whole_wave && return _INV_FOUR_PI * _wave_source_gradient(
         V1 - r, V2 - r, V3 - r, cache.k)
-    S, moment, height = _analytical_integral_1overR_unchecked(
+    S, moment, height, gradient = _analytical_integral_1overR_unchecked(
         zero(Vec3), V1 - r, V2 - r, V3 - r, Val(true))
-    return _INV_FOUR_PI * (grad_analytical_integral_1overR(r, V1, V2, V3) -
-                           cache.k^2 / 2 * (S * height - moment))
+    # Near the plane, far away, or for a thin triangle the gradient needs the checks.
+    radius = cache.radii[tn]
+    if norm(height) < 1e-6 * radius || cache.areas[tn] < 1e-4 * radius^2 ||
+       norm(r - cache.centroids[tn]) > 5 * radius
+        gradient = grad_analytical_integral_1overR(r, V1, V2, V3)
+    end
+    return _INV_FOUR_PI * (gradient - cache.k^2 / 2 * (S * height - moment))
 end
 
 # and for the other terms with the `near_quad_order` rule

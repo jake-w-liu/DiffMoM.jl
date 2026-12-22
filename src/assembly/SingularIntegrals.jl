@@ -175,6 +175,10 @@ end
     return isfinite(ratio) ? log(ratio) : log(num) - log(den)
 end
 
+# With `Val(true)` the result is S = ∫_T dS′/R, the first moment ∫_T (r′-ξ)/R dS′
+# about the projection ξ of P onto the plane of T, the vector from ξ to P, and the
+# gradient ∇S. If rounding moves P to the other side of T, the normal part of the
+# gradient has the wrong sign. `grad_analytical_integral_1overR` checks this.
 function _analytical_integral_1overR_unchecked(
     P::SVector{3,T},
     V1::SVector{3,T},
@@ -185,7 +189,7 @@ function _analytical_integral_1overR_unchecked(
     n_T = cross(V2 - V1, V3 - V1)
     n_norm = norm(n_T)
     if iszero(n_norm)
-        return moment ? (zero(T), zero(P), zero(P)) : zero(T)
+        return moment ? (zero(T), zero(P), zero(P), zero(P)) : zero(T)
     end
     n_T = n_T / n_norm
 
@@ -198,6 +202,7 @@ function _analytical_integral_1overR_unchecked(
     log_sum = zero(T)
     atan_sum = zero(T)
     first_moment = zero(P)
+    tangential = zero(P)
 
     for (A, B) in edges
         edge_vec = B - A
@@ -225,6 +230,7 @@ function _analytical_integral_1overR_unchecked(
                 # ∫(r′ - ξ)/R dS′ = ∮ R n_edge dl by the planar divergence theorem.
                 line = (s_plus * R_plus - s_minus * R_minus + R0_sq * edge_log) / 2
                 first_moment += line * nhat
+                tangential -= edge_log * nhat
             end
         end
 
@@ -237,7 +243,8 @@ function _analytical_integral_1overR_unchecked(
     end
 
     value = log_sum - abs_h * atan_sum
-    return moment ? (value, first_moment, h * n_T) : value
+    return moment ? (value, first_moment, h * n_T,
+                     tangential - flipsign(atan_sum, h) * n_T) : value
 end
 
 """

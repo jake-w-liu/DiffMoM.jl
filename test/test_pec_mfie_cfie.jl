@@ -384,8 +384,10 @@ end
     # Points above the triangle, above an edge and beside the triangle
     for foot in ((a + b + c) / 3, 0.4a + 0.6b, 1.2b - 0.2c), h in (0.3, 1e-3, -1e-3, -0.3)
         r = foot + h * normal
-        @test DiffMoM._wave_source_gradient(a - r, b - r, c - r, 0.0im) ≈
-              grad_analytical_integral_1overR(r, a, b, c) rtol = 1e-6
+        static = grad_analytical_integral_1overR(r, a, b, c)
+        @test DiffMoM._wave_source_gradient(a - r, b - r, c - r, 0.0im) ≈ static rtol = 1e-6
+        @test DiffMoM._analytical_integral_1overR_unchecked(
+            zero(Vec3), a - r, b - r, c - r, Val(true))[4] ≈ static rtol = 1e-12
         # The three free vertices of `ref_inner` differ only in ∫ ∇G × p dS'.
         k = 6.0 - 9.0im
         gradient = DiffMoM._wave_source_gradient(a - r, b - r, c - r, k) / 4π
