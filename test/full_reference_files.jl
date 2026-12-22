@@ -229,6 +229,7 @@ const FULL_REFERENCE_AFTER_CORE = [
     "test_residual_work_budget.jl",
     "test_workflow_aca_budget.jl",
     "test_workflow_gmres_memory.jl",
+    "test_workflow_method_choice.jl",
     "test_mesh_plot_aspect.jl",
     "test_planar_selector_scattering_roundoff.jl",
     "test_planar_terminal_current_ranges.jl",

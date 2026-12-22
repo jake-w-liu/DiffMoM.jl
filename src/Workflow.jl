@@ -34,6 +34,17 @@ function _workflow_exact_dense_direct_work_bytes(system_size::Int)
     )
 end
 
+# Share of the matrix entries within the near-field cutoff, from at most 100
+# evenly spaced rows.
+function _sampled_nearfield_fill(mesh::TriMesh, rwg::RWGData, cutoff::Float64)
+    centers = rwg_centers(mesh, rwg)
+    rows = 1:cld(length(centers), 100):length(centers)
+    near = sum(rows) do row
+        count(center -> _within_nearfield_cutoff(centers[row], center, cutoff), centers)
+    end
+    return near / (length(rows) * length(centers))
+end
+
 """
     solve_scattering(mesh, freq_hz, excitation; kwargs...)
 
@@ -41,7 +52,9 @@ High-level scattering solve that selects a method from the configured problem-
 size thresholds:
 
 - **N <= dense_direct_limit** (default 2000): Dense EFIE assembly + LU direct solve
-- **dense_direct_limit < N <= dense_gmres_limit** (default 10000): Dense + NF-preconditioned GMRES
+- **dense_direct_limit < N <= dense_gmres_limit** (default 10000): Dense + NF-preconditioned GMRES,
+  or the direct solve if more than 30 % of the matrix lies within the near-field
+  cutoff, because the preconditioner and the iterations then take longer
 - **dense_gmres_limit < N <= mlfma_threshold** (default 50000): ACA H-matrix + NF-preconditioned GMRES
 - **N > mlfma_threshold**: MLFMA O(N log N) + NF-preconditioned GMRES
 
@@ -67,7 +80,7 @@ excitation vector is assembled for the same formulation, so a pre-assembled
 # Keyword Arguments
 ## Method selection
 - `method=:auto`: one of `:auto`, `:dense_direct`, `:dense_gmres`, `:aca_gmres`, `:mlfma`
-- `dense_direct_limit=2000`: N threshold below which dense direct is used
+- `dense_direct_limit=2000`: N threshold below which dense direct is always used
 - `dense_gmres_limit=10000`: N threshold below which dense GMRES is used (above → ACA)
 - `mlfma_threshold=50000`: N threshold above which MLFMA is used instead of ACA
 
@@ -261,7 +274,12 @@ function solve_scattering(mesh::TriMesh, freq_hz::Real, excitation;
         if N <= dense_direct_limit
             selected_method = :dense_direct
         elseif N <= dense_gmres_limit
-            selected_method = :dense_gmres
+            # With a near field this full, the preconditioner and the iterations
+            # take longer than the direct solve, and the factors are as large.
+            direct_is_faster = preconditioner in (:auto, :lu) &&
+                _workflow_dense_direct_work_bytes(N) <= max_dense_matrix_bytes &&
+                _sampled_nearfield_fill(mesh, rwg, nf_cutoff_lambda * lambda) > 0.3
+            selected_method = direct_is_faster ? :dense_direct : :dense_gmres
         elseif N <= mlfma_threshold
             selected_method = :aca_gmres
         else

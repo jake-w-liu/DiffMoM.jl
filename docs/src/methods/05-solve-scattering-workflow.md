@@ -71,6 +71,12 @@ The corresponding keywords are `dense_direct_limit`, `dense_gmres_limit`, and
 code path; it does not prove that the chosen representation fits memory,
 converges, or meets the required approximation error.
 
+Between the first two thresholds, the workflow takes `:dense_direct` instead of
+`:dense_gmres` if more than 30 % of the matrix lies within `nf_cutoff_lambda`.
+The preconditioner and the iterations then take longer than the direct solve. The
+exceptions are a `max_dense_matrix_bytes` that is too small for the direct solve
+and the choices `:diag` and `:none` for `preconditioner`.
+
 Force a method only for a measured reason:
 
 ```julia

@@ -106,6 +106,8 @@ The high-level workflow accepts five method values:
 
 `solve_scattering(...; method=:auto)` compares $N$ with
 `dense_direct_limit`, `dense_gmres_limit`, and `mlfma_threshold` in that order.
+Between the first two, a body so small that the near field fills more than 30 %
+of the matrix is still solved directly.
 The canonical defaults are in the `solve_scattering` docstring rendered under
 [Core docstrings](../api/exported-core.md).
 

@@ -114,9 +114,14 @@ In automatic mode, the RWG count is compared with
 | Condition | Selected method |
 |:--|:--|
 | `N <= dense_direct_limit` | `:dense_direct` |
-| `dense_direct_limit < N <= dense_gmres_limit` | `:dense_gmres` |
+| `dense_direct_limit < N <= dense_gmres_limit` | `:dense_gmres`, or `:dense_direct` if the near field fills more than 30 % of the matrix |
 | `dense_gmres_limit < N <= mlfma_threshold` | `:aca_gmres` |
 | `N > mlfma_threshold` | `:mlfma` |
+
+With such a full near field, the preconditioner and the iterations take longer
+than the direct solve. This is typical for bodies up to about two wavelengths.
+`:dense_gmres` is kept if `max_dense_matrix_bytes` is too small for the direct
+solve, or if `preconditioner` is `:diag` or `:none`.
 
 These thresholds select an implementation; they do not establish that the
 mesh, approximation, memory use, or observable is accurate. Override `method`
