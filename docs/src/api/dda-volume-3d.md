@@ -406,8 +406,8 @@ the material.
 | `eps_r` | scalar / tensor / vector | -- | Relative permittivity specification. |
 | `E_inc` | `AbstractVector` (of `CVec3`) | -- | Incident E-field per voxel (e.g. from `planewave_dda_3d`). |
 | `radiative_correction` | `Bool` | `false` | Apply the radiation-reaction correction. |
-| `solver` | `Symbol` | `:direct` | `:direct` (dense LU) or `:gmres` (matrix-free). |
-| `max_matrix_bytes` | `Integer` | `Sys.free_memory()` | Combined raw-payload ceiling for the direct solver's retained dense matrix, LU factors/pivots, worst-case material vectors, and simultaneous field buffers. A larger 4352-bit factor/solve estimate is checked if that exceptional path is required. Ignored by `:gmres`. |
+| `solver` | `Symbol` | `:direct` | `:direct` (dense LU), `:gmres` (matrix-free) or `:fft_gmres` (uses the FFT operator; the choice for more than a few hundred voxels). |
+| `max_matrix_bytes` | `Integer` | `Sys.free_memory()` | Combined raw-payload ceiling for the direct solver's retained dense matrix, LU factors/pivots, worst-case material vectors, and simultaneous field buffers. A larger 4352-bit factor/solve estimate is checked if that exceptional path is required. Ignored by the iterative solvers. |
 | `tol` | `Float64` | `1e-8` | GMRES relative tolerance (`rtol`). |
 | `maxiter` | `Int` | `200` | Maximum GMRES iterations. |
 | `memory` | `Int` | `20` | GMRES restart memory. |
@@ -806,9 +806,9 @@ radiation condition `F_E = -eta0 * (n_hat x F_H)`.
 The uniform Cartesian grid gives the dipole interaction matrix a block-Toeplitz
 structure, so the dense all-pairs sum can be replaced by a zero-padded
 convolution evaluated with FFTs. The regression suite compares these matvecs
-with the dense operators. They are used by `solve_dda_3d` and
-`solve_em_dda_3d` through GMRES or the `:fft_gmres` solver mode. Benchmark peak
-memory and solve time on the target grid before choosing an operator.
+with the dense operators. `solve_dda_3d` and `solve_em_dda_3d` use them with
+`solver=:fft_gmres`. Benchmark peak memory and solve time on the target grid
+before choosing an operator.
 
 ### `FFTDDAKernel3D`
 
@@ -873,6 +873,8 @@ FFT-accelerated coupled-dipole operator for a uniform `VoxelGrid3D`. It applies
 
 Construct an `FFTDDAOperator3D`. The matvec matches `dda_operator_3d` while
 replacing the dense all-pairs sum by the zero-padded block-Toeplitz convolution.
+This operator backs the `:fft_gmres` solver mode of `solve_dda_3d`. Products with
+its adjoint `A_fft'` use the same transforms.
 
 **Parameters:**
 
@@ -1011,7 +1013,8 @@ corresponding factor of two for real design parameters. `E` is the exciting fiel
 derivative to `gradient_epsr_dda_3d` as `grad_E_total`. The `:direct` mode reuses the stored
 verified dense factorization from the forward solve (O(N^2) per call) when
 available. It does not materialize a matrix-free forward operator: use
-`solver=:gmres` for a result produced by a matrix-free forward solve.
+`solver=:gmres` for a result produced by an iterative forward solve. The products
+use the FFT if the forward solve did.
 
 **Parameters:**
 
@@ -1045,7 +1048,8 @@ for cubic voxels, the matching derivative for voxels with unequal edges, and the
 DDA system convention `A_ij = delta_ij - G_ij * alpha_j`. This function
 requires scalar-permittivity results with the uncorrected Clausius-Mossotti
 polarizability. It rejects tensor-material results and directs callers to
-re-solve with `radiative_correction=false` when necessary.
+re-solve with `radiative_correction=false` when necessary. For a result of
+`solve_dda_3d(...; solver=:fft_gmres)` the FFT also sums the fields of `lambda`.
 
 **Parameters:**
 

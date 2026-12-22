@@ -503,16 +503,21 @@ function _apply_fft_kernel_3d!(fields::Array{ComplexF64,4}, kernel::FFTEMDDAKern
     return fields
 end
 
-const _FFTProduct3D = Union{FFTDDAOperator3D,FFTEMDDAOperator3D}
+const _FFTOperator3D = Union{FFTDDAOperator3D,FFTEMDDAOperator3D}
+const _FFTAdjoint3D = Adjoint{ComplexF64,<:FFTDDAOperator3D}
+_fft_operator_3d(A::_FFTOperator3D) = A
+_fft_operator_3d(A::_FFTAdjoint3D) = parent(A)
+
+_voxel_points_3d(grid::VoxelGrid3D) = CartesianIndices((grid.nx, grid.ny, grid.nz))
 
 # Leaves the fields of the dipoles `dipole(voxel)`, which are divided by the
 # interaction scale, in the work array. Returns false if numbers leave the range
 # in which the transforms are safe.
-function _fft_dipole_fields_3d!(dipole::F, A::_FFTProduct3D) where {F}
-    qhat, grid = A.qhat, A.grid
+function _fft_dipole_fields_3d!(dipole::F, A::_FFTOperator3D) where {F}
+    qhat = A.qhat
     fill!(qhat, 0.0 + 0.0im)
     try
-        for (voxel, point) in enumerate(CartesianIndices((grid.nx, grid.ny, grid.nz)))
+        for (voxel, point) in enumerate(_voxel_points_3d(A.grid))
             moment = dipole(voxel)
             for channel in eachindex(moment)
                 qhat[point, channel] = moment[channel]
@@ -543,13 +548,56 @@ _fft_interaction_3d!(A::FFTEMDDAOperator3D, x) = _fft_dipole_fields_3d!(A) do vo
         A.kernel.interaction_scale, "scaled FFT EM-DDA dipole", voxel, Val(true))
 end
 
+# The interaction G is symmetric, so G' * x = conj(G * conj(x)). The voxel at
+# `point` receives this field multiplied by the interaction scale.
+_fft_adjoint_interaction_3d!(A::FFTDDAOperator3D, x) =
+    _fft_dipole_fields_3d!(voxel -> conj(_read_field_component(x, voxel)), A)
+_fft_adjoint_field_3d(A::FFTDDAOperator3D, point) =
+    CVec3(ntuple(channel -> conj(A.qhat[point, channel]), Val(3)))
+
+# A' * x = x - alpha' * G' * x
+function _fft_interaction_3d!(adjoint_A::_FFTAdjoint3D, x)
+    A = parent(adjoint_A)
+    _fft_adjoint_interaction_3d!(A, x) || return false
+    try
+        for (voxel, point) in enumerate(_voxel_points_3d(A.grid))
+            moment = _scaled_alpha_apply_3d(
+                adjoint(A.alpha[voxel]), _fft_adjoint_field_3d(A, point),
+                A.kernel.interaction_scale, "scaled FFT DDA adjoint moment",
+                voxel, Val(true))
+            for channel in eachindex(moment)
+                A.qhat[point, channel] = moment[channel]
+            end
+        end
+    catch err
+        err isa OverflowError || rethrow()
+        return false
+    end
+    return true
+end
+
+# Fields sum_i G_ij' * x_i at all voxels j by FFT, or `nothing` if the operator
+# or the range of the numbers does not allow it.
+_fft_adjoint_fields_3d(::AbstractMatrix, x) = nothing
+function _fft_adjoint_fields_3d(A::FFTDDAOperator3D, x)
+    lock(A.work_lock)
+    try
+        _fft_adjoint_interaction_3d!(A, x) || return nothing
+        return [_fft_adjoint_field_3d(A, point) / A.kernel.interaction_scale
+                for point in vec(_voxel_points_3d(A.grid))]
+    finally
+        unlock(A.work_lock)
+    end
+end
+
+_direct_operator_3d(A::_FFTAdjoint3D) = adjoint(_direct_operator_3d(parent(A)))
 _direct_operator_3d(A::FFTDDAOperator3D) =
     DDAOperator3D(A.grid, A.k0, A.eps_r, A.alpha, A.radiative_correction)
 _direct_operator_3d(A::FFTEMDDAOperator3D) =
     EMDDAOperator3D(A.grid, A.k0, A.alpha, A.radiative_correction, A.eta0)
 
 function LinearAlgebra.mul!(y::AbstractVector{ComplexF64},
-                            A::_FFTProduct3D,
+                            A::Union{_FFTOperator3D,_FFTAdjoint3D},
                             x::AbstractVector{ComplexF64},
                             alpha_scale::Number,
                             beta_scale::Number)
@@ -562,12 +610,13 @@ function LinearAlgebra.mul!(y::AbstractVector{ComplexF64},
 
     xread = Base.mightalias(y, x) ? copy(x) : x
     overwrite = iszero(beta_scale)
-    lock(A.work_lock)
+    operator = _fft_operator_3d(A)
+    lock(operator.work_lock)
     try
         if _fft_interaction_3d!(A, xread)
-            fields, grid = A.qhat, A.grid
+            fields = operator.qhat
             channels = size(fields, 4)
-            points = CartesianIndices((grid.nx, grid.ny, grid.nz))
+            points = _voxel_points_3d(operator.grid)
             for channel in 1:channels, (voxel, point) in enumerate(points)
                 row = channels * (voxel - 1) + channel
                 y[row] = _dda_scaled_output_3d(
@@ -577,13 +626,13 @@ function LinearAlgebra.mul!(y::AbstractVector{ComplexF64},
             return y
         end
     finally
-        unlock(A.work_lock)
+        unlock(operator.work_lock)
     end
     return LinearAlgebra.mul!(
         y, _direct_operator_3d(A), xread, alpha_scale, beta_scale)
 end
 
 LinearAlgebra.mul!(y::AbstractVector{ComplexF64},
-                   A::_FFTProduct3D,
+                   A::Union{_FFTOperator3D,_FFTAdjoint3D},
                    x::AbstractVector{ComplexF64}) =
     LinearAlgebra.mul!(y, A, x, one(ComplexF64), zero(ComplexF64))

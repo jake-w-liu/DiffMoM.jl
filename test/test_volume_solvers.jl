@@ -65,4 +65,35 @@ end
     end
 end
 
+@testset "Iterative solution, adjoint and gradient by FFT" begin
+    k = 2.0
+    grid = VoxelGrid3D((0, 0.6), (0, 0.5), (0, 0.4), 6, 5, 4)
+    incident = planewave_dda_3d(grid, Vec3(0, 0, k), 1.0, Vec3(1, 0, 0))
+    count = 3grid.nvoxels
+    slope = [cis(0.7j) for j in 1:count]
+    solve(eps_r, solver) = solve_dda_3d(grid, k, eps_r, incident; solver, tol=1e-12)
+
+    eps_r = [2.5 + cos(3j) for j in 1:grid.nvoxels]
+    direct, by_fft = solve(eps_r, :direct), solve(eps_r, :fft_gmres)
+    @test by_fft.solver == :fft_gmres
+    @test by_fft.A isa FFTDDAOperator3D
+    @test by_fft.E_exc ≈ direct.E_exc rtol=1e-10
+    lambda = solve_dda_adjoint_3d(direct, slope)
+    @test solve_dda_adjoint_3d(by_fft, slope; solver=:gmres, tol=1e-12) ≈ lambda rtol=1e-10
+    @test gradient_epsr_dda_3d(by_fft, lambda) ≈ gradient_epsr_dda_3d(direct, lambda) rtol=1e-9
+
+    # The tensors are neither symmetric nor Hermitian.
+    tensors = [[3 0.4 0.1im; 0.2 2.5-0.3im 0; 0.5 0.1j/count 2] for j in 1:grid.nvoxels]
+    A = solve(tensors, :fft_gmres).A
+    expected = Matrix(DiffMoM.dda_operator_3d(grid, k, tensors))' * slope
+    @test A' * slope ≈ expected rtol=1e-13
+    @test mul!(copy(slope), A', slope, 2im, 0.5) ≈ 2im * expected + 0.5slope rtol=1e-13
+    output = similar(slope)
+    products(y, A, x) = (mul!(y, A', x); @allocated mul!(y, A', x))
+    @test products(output, A, slope) == 0
+    # Products beyond the range of the transforms fall back to the direct sum.
+    @test A' * (1e305 * slope) ≈ 1e305 * expected rtol=1e-12
+    @test_throws ArgumentError solve(eps_r, :fft)
+end
+
 end # module VolumeSolverTests

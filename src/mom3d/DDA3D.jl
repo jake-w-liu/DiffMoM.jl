@@ -1769,6 +1769,11 @@ the retained dense system, LU factors and pivots, worst-case material vectors,
 and simultaneous flattened/returned field buffers.
 The limit is rechecked against the larger bounded exact-factor workspace only
 when ordinary and equilibrated IEEE factorization cannot verify the solve.
+
+`solver=:gmres` and `solver=:fft_gmres` iterate without a stored matrix. Their
+results are the same, but the second one sums the fields of the voxels by FFT
+([`fft_dda_operator_3d`](@ref)) and is the choice for more than a few hundred
+voxels.
 """
 function solve_dda_3d(grid::VoxelGrid3D, k0::Real, eps_r, E_inc::AbstractVector;
                       radiative_correction::Bool=false,
@@ -1780,9 +1785,10 @@ function solve_dda_3d(grid::VoxelGrid3D, k0::Real, eps_r, E_inc::AbstractVector;
                       memory::Int=20,
                       verbose::Bool=false,
                       check_gmres_convergence::Bool=true)
-    solver in (:direct, :gmres) ||
+    solver in (:direct, :gmres, :fft_gmres) ||
         throw(ArgumentError(
-            "Unsupported DDA solver: $solver (expected :direct or :gmres)."))
+            "Unsupported DDA solver: $solver " *
+            "(expected :direct, :gmres, or :fft_gmres)."))
     solver == :direct && _enforce_payload_limit(
         _direct_dda_solve_work_bytes(grid),
         max_matrix_bytes,
@@ -1816,8 +1822,9 @@ function solve_dda_3d(grid::VoxelGrid3D, k0::Real, eps_r, E_inc::AbstractVector;
         return DDAResult3D(E_exc, _unflatten_fields_3d(rhs, grid.nvoxels),
                            epsv, alpha, A, verified_factor, :direct, nothing,
                            grid, Float64(k0), radiative_correction)
-    elseif solver == :gmres
-        A = dda_operator_3d(
+    else
+        operator = solver == :fft_gmres ? fft_dda_operator_3d : dda_operator_3d
+        A = operator(
             grid, k0, eps_r;
             radiative_correction=radiative_correction,
         )
@@ -1832,7 +1839,7 @@ function solve_dda_3d(grid::VoxelGrid3D, k0::Real, eps_r, E_inc::AbstractVector;
         )
         E_exc = _unflatten_fields_3d(E_exc_flat, grid.nvoxels)
         return DDAResult3D(E_exc, _unflatten_fields_3d(rhs, grid.nvoxels),
-                           A.eps_r, A.alpha, A, nothing, :gmres, stats,
+                           A.eps_r, A.alpha, A, nothing, solver, stats,
                            grid, Float64(k0), radiative_correction)
     end
 end

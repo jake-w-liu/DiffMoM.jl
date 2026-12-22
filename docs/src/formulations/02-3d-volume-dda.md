@@ -269,25 +269,26 @@ the $e^{-ikR}$ convention from Section 1.
 ### 5.2 Solving the System
 
 `solve_dda_3d(grid, k0, eps_r, E_inc; solver=...)` returns a `DDAResult3D`
-holding the exciting fields, polarizabilities, and solver metadata. Two solver
+holding the exciting fields, polarizabilities, and solver metadata. Three solver
 modes are available:
 
 | `solver` | Operator | Cost | Use when |
 |----------|----------|------|----------|
 | `:direct` | dense `3N x 3N` via `assemble_dda_3d` + LU | $O(N^2)$ storage, $O(N^3)$ factor | tiny grids; reusing the LU for the adjoint |
-| `:gmres` | matrix-free `DDAOperator3D` | $O(N^2)$/matvec, near-zero alloc | any non-tiny grid |
+| `:gmres` | matrix-free `DDAOperator3D` | $O(N^2)$/matvec, near-zero alloc | small grids; checking the FFT |
+| `:fft_gmres` | `FFTDDAOperator3D` | $O(N\log N)$/matvec, padded kernel spectrum | more than a few hundred voxels |
 
-The iterative path validates its tolerance, iteration limit, and restart
-memory. It also rejects Krylov failure, non-finite fields, and excessive
+The iterative paths validate their tolerance, iteration limit, and restart
+memory. They also reject Krylov failure, non-finite fields, and excessive
 unpreconditioned true residuals by default. Set
 `check_gmres_convergence=false` only when deliberately retrieving a partial
 iterate for solver diagnostics.
 
-For larger grids, build `fft_dda_operator_3d(grid, k0, eps_r)` and drive it with
-a Krylov solver directly: on a uniform grid the dipole-interaction matrix is
-block-Toeplitz, so the dense all-pairs sum becomes a zero-padded convolution
-(padded dims $(2n_x-1, 2n_y-1, 2n_z-1)$) evaluated by FFT, giving $O(N\log N)$
-matvecs that match the dense operator to machine precision (Section 6).
+On a uniform grid the dipole-interaction matrix is block-Toeplitz, so the dense
+all-pairs sum becomes a zero-padded convolution evaluated by FFT, giving
+$O(N\log N)$ matvecs that match the dense operator to machine precision
+(Section 6). `:fft_gmres` therefore returns the same fields as `:gmres`, and for
+$16^3$ voxels it is more than a hundred times faster.
 
 ### 5.3 Induced Dipoles and Fields
 
@@ -349,8 +350,8 @@ each length up to a product of 2, 3, 5 and 7, for which the transforms are fast,
 so any number of voxels per axis works well. The result is identical to the dense
 operator to machine precision (verified to $< 10^{-12}$ in the FFT tests).
 
-- `fft_dda_operator_3d(grid, k0, eps_r)` -- electric path; drive with a Krylov solver.
-- `fft_em_dda_operator_3d(grid, k0, eps_r, mu_r)` -- coupled EM path; also wired into `solve_em_dda_3d(...; solver=:fft_gmres)`.
+- `fft_dda_operator_3d(grid, k0, eps_r)` -- electric path, used by `solve_dda_3d(...; solver=:fft_gmres)`. The adjoint operator uses the same transforms, because the dyadic is symmetric.
+- `fft_em_dda_operator_3d(grid, k0, eps_r, mu_r)` -- coupled EM path, used by `solve_em_dda_3d(...; solver=:fft_gmres)`.
 
 FFT operators require a uniform grid (the source of the Toeplitz structure) and
 a strictly positive `k0`.
@@ -518,17 +519,13 @@ voxels also keep the volume of the body.
 
 ### 8.1 Switching to the FFT Operator
 
-For larger grids, swap the matrix-free operator for the FFT-accelerated one and
-drive GMRES with `Krylov` directly. The matvec matches `dda_operator_3d` to
-machine precision while scaling as $O(N\log N)$:
+For larger grids, swap the matrix-free operator for the FFT-accelerated one. The
+matvec matches `dda_operator_3d` to machine precision while scaling as
+$O(N\log N)$:
 
 ```julia
-using DiffMoM, Krylov, LinearAlgebra
-
-A_fft = fft_dda_operator_3d(grid, k0, epsv)
-rhs = reduce(vcat, E_inc)                       # flatten Vector{CVec3} -> 3N vector
-x, stats = Krylov.gmres(A_fft, rhs; rtol=1e-9, atol=0.0, itmax=200)
-@assert stats.solved
+res_fft = solve_dda_3d(grid, k0, epsv, E_inc; solver=:fft_gmres, tol=1e-9)
+@assert res_fft.E_exc ≈ res.E_exc
 ```
 
 ---
@@ -555,13 +552,13 @@ asserted in the repository (not estimated here):
 | Operator | Cost / matvec | Storage | Use when |
 |----------|---------------|---------|----------|
 | Dense (`assemble_dda_3d`, `solver=:direct`) | $O(N^2)$ apply, $O(N^3)$ factor | $O(N^2)$ | tiny grids; you also want the LU for a cheap adjoint |
-| Matrix-free (`dda_operator_3d`, `solver=:gmres`) | $O(N^2)$ | $O(N)$, near-zero alloc | any non-tiny grid that still fits $O(N^2)$ matvecs |
-| FFT (`fft_dda_operator_3d` + Krylov) | $O(N\log N)$ | $O(N)$ + padded spectrum | large uniform grids |
+| Matrix-free (`dda_operator_3d`, `solver=:gmres`) | $O(N^2)$ | $O(N)$, near-zero alloc | small grids; checking the FFT |
+| FFT (`fft_dda_operator_3d`, `solver=:fft_gmres`) | $O(N\log N)$ | $O(N)$ + padded spectrum | more than a few hundred voxels |
 
-The default `solver=:direct` factorizes a dense matrix -- pass `solver=:gmres`
-for anything beyond a few hundred voxels, and switch to the FFT operator as the
-voxel count grows. The matrix-free `mul!` is intentionally *not* threaded to
-hold the tight allocation budget asserted by the tests.
+The default `solver=:direct` factorizes a dense matrix -- pass
+`solver=:fft_gmres` for anything beyond a few hundred voxels. The matrix-free
+`mul!` is intentionally *not* threaded to hold the tight allocation budget
+asserted by the tests.
 
 ### 9.3 Pitfalls
 
@@ -585,7 +582,7 @@ $\mathbf{Q}$ by its Hermitian part $(\mathbf{Q}+\mathbf{Q}^{\dagger})/2$, which
 gives the same $J$):
 
 1. Solve the forward system for $\mathbf{E}$.
-2. Solve the adjoint system $A^{\dagger}\boldsymbol{\lambda} = \mathbf{Q}\mathbf{E}$ with `solve_dda_adjoint_3d` (the `:direct` mode reuses the stored verified dense factorization from the forward solve).
+2. Solve the adjoint system $A^{\dagger}\boldsymbol{\lambda} = \mathbf{Q}\mathbf{E}$ with `solve_dda_adjoint_3d` (the `:direct` mode reuses the stored verified dense factorization from the forward solve; `solver=:gmres` serves iterative forward solves and uses the FFT if they did).
 3. Form the real gradient with `gradient_epsr_dda_3d`:
 
 ```math
@@ -677,7 +674,7 @@ Before moving on, make sure you can:
 - [ ] Write the coupled-dipole system $\mathbf{E}_i - \sum_{j\neq i}\mathbf{G}_{ij}\alpha_j\mathbf{E}_j = \mathbf{E}^{\text{inc}}_i$ and its block form $A_{ij} = \delta_{ij}\mathbf{I} - \mathbf{G}_{ij}\alpha_j$.
 - [ ] Reproduce the electric dipole dyadic and explain its radiation vs near terms.
 - [ ] Compute the normalized Clausius-Mossotti polarizability and recognize the $\varepsilon_r = -2$ singularity.
-- [ ] Excite, solve (`:direct` / `:gmres` / FFT), and post-process induced dipoles and far fields.
+- [ ] Excite, solve (`:direct` / `:gmres` / `:fft_gmres`), and post-process induced dipoles and far fields.
 - [ ] Extend to the coupled `6 x 6` EM DDA and the bianisotropic mapping.
 - [ ] Compute a permittivity design gradient with the DDA adjoint.
 

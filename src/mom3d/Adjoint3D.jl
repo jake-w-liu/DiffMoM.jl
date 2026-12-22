@@ -329,6 +329,7 @@ function gradient_epsr_dda_3d(res::DDAResult3D, lambda; grad_E_total=nothing)
             "Re-run solve_dda_3d with radiative_correction=false."))
 
     lambda_flat = _coerce_adjoint_rhs_3d(lambda, N, "lambda")
+    adjoint_fields = _fft_adjoint_fields_3d(res.A, lambda_flat)
     grad = zeros(Float64, N)
     depolarization = _voxel_depolarization_3d(res.grid)
 
@@ -349,6 +350,10 @@ function gradient_epsr_dda_3d(res::DDAResult3D, lambda; grad_E_total=nothing)
             grad[j] = _dda_material_gradient_range_bigfloat(
                 res, lambda_flat, j, depolarization)
             continue
+        end
+        if adjoint_fields !== nothing
+            grad[j] = 2real(dot(adjoint_fields[j], dalpha * res.E_exc[j]))
+            isfinite(grad[j]) && continue
         end
         total, needs_exact = _dda_material_gradient_fast(
             res, lambda_flat, j, dalpha)
