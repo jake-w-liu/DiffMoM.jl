@@ -38,6 +38,49 @@ function layout_test_gds(path;hierarchy=false)
     put(4,0); write(path,reduce(vcat,records)); return path
 end
 
+# Elements, cells and libraries in database units of 1 nm.
+layout_test_element(kind,points;layer=1,fields=())=vcat(layout_test_record(kind,0),
+    layout_test_record(13,2,layout_test_u16(layer)),layout_test_record(14,2,layout_test_u16(0)),
+    (layout_test_record(f...) for f in fields)...,layout_test_record(16,3,layout_test_xy(points)),layout_test_record(17,0))
+layout_test_boundary(points;layer=1)=layout_test_element(8,hcat(points,points[:,1]);layer)
+layout_test_cell(name,elements...)=vcat(layout_test_record(5,2,zeros(UInt8,24)),
+    layout_test_record(6,6,layout_test_string(name)),elements...,layout_test_record(7,0))
+layout_test_library(cells...)=vcat(layout_test_record(0,2,layout_test_u16(600)),
+    layout_test_record(1,2,zeros(UInt8,24)),layout_test_record(2,6,layout_test_string("TEST")),
+    layout_test_record(3,5,vcat(layout_test_real(1e-3),layout_test_real(1e-9))),cells...,layout_test_record(4,0))
+layout_test_read(reader,content;kw...)=mktempdir() do dir
+    file=joinpath(dir,"layout"); write(file,content); reader(file;kw...)
+end
+# Number of 1 um cells that a drawing covers in a box of 200 um. The port sits
+# on a strip at the lower wall, on a layer of its own.
+function layout_test_cells(document)
+    strip=LayoutPolygon((7,0),[5 195 195 5;5 5 9 9].*1e-6)
+    drawing=PlanarLayoutDocument("",[strip;document.polygons],[],1e-9)
+    stack=PlanarStackup([PlanarLayer(1.,1.,1e-4),PlanarLayer(4.,1.,1e-4)],TERM_GND,TERM_GND,200e-6,200e-6)
+    layout=layout_planar_layout(drawing,stack,CellGrid(200e-6,200e-6,200,200),
+        Dict((7,0)=>1,(1,0)=>1,"Cu"=>1),[PlanarPort(1,:x,100,6:9,50.)])
+    return count(@view layout.problem.sheets[1].mask[:,11:end])
+end
+layout_test_cells(elements::Vector{UInt8}...)=layout_test_cells(layout_test_read(read_gdsii,
+    layout_test_library(layout_test_cell("TOP",elements...))))
+
+@testset "GDSII polygons with holes" begin
+    um(points)=layout_test_boundary(round.(Int,1000 .*(100 .+points)))
+    # Outline 10 x 10 with a hole 4 x 4 that is joined by a cut line. In the
+    # second one a cut line leads on to a hole 2 x 1.
+    @test layout_test_cells(um([0 10 10 0 0 3 3 7 7 3 3 0;0 0 10 10 5 5 7 7 3 3 5 5]))==84
+    @test layout_test_cells(um([0 20 20 0 0 3 3 7 7 9 9 11 11 9 9 7 7 3 3 0;
+        0 0 10 10 5 5 7 7 5 5 6 6 5 5 5 5 3 3 5 5]))==182
+    # A ring with sloping sides and a sloping cut line.
+    ring=[25 0 -50 0 50 25 10 20 0 -20 0 10;25 50 0 -50 0 25 10 0 -20 0 20 10]
+    @test layout_test_cells(um(ring.+[.3,.1]))==count(20<abs(i-100.8)+abs(j-100.6)<50 for i in 1:200,j in 1:200)
+    # Edges that cross, two squares that overlap, and a hole that runs in the
+    # same direction as the outline, which other programs fill.
+    @test_throws ArgumentError layout_test_cells(um([0 10 10 0;0 10 0 9]))
+    @test_throws ArgumentError layout_test_cells(um([10 10 5 0 0 10 10 15 15 5 5 5;5 10 10 10 0 0 5 5 15 15 10 5]))
+    @test_throws ArgumentError layout_test_cells(um([0 10 10 0 0 3 3 7 7 3 3 0;0 0 10 10 5 5 3 3 7 7 5 5]))
+end
+
 @testset "GDSII/DXF physical layout import" begin
     mktempdir() do dir
         file=layout_test_gds(joinpath(dir,"line.gds"))

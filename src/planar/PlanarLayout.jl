@@ -89,7 +89,7 @@ function _layout_wall_contacts!(sheet::SheetLevel, points, grid::CellGrid)
 end
 
 function _layout_footprint(points, grid::CellGrid, name)
-    planar_normalize_polygon(points; label=name)
+    planar_normalize_polygon(points; label=name, cut_lines=true)
     tol = 1e-10 * min(grid.dx, grid.dy)
     all(p -> -tol <= p[1] <= grid.a+tol && -tol <= p[2] <= grid.b+tol, points) ||
         throw(ArgumentError("$name extends outside the analysis box"))

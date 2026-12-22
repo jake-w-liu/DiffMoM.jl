@@ -53,6 +53,30 @@ function _p2_signed_area(v::Vector{_P2})
     return 0.5 * a
 end
 
+# Area of the even-odd fill of a boundary whose edges do not cross. Between
+# two successive vertex heights every width is linear, so the one at the middle
+# gives the exact area.
+function _p2_even_odd_area(v::Vector{_P2})
+    ys = sort!(unique([p[2] for p in v]))
+    xs = Float64[]
+    a = 0.0
+    for k in 1:length(ys)-1
+        y = (ys[k] + ys[k+1]) / 2
+        empty!(xs)
+        for i in eachindex(v)
+            p = v[i]
+            q = v[i == length(v) ? 1 : i + 1]
+            (p[2] > y) != (q[2] > y) &&
+                push!(xs, p[1] + (y - p[2]) * (q[1] - p[1]) / (q[2] - p[2]))
+        end
+        sort!(xs)
+        for j in 1:2:length(xs)-1
+            a += (ys[k+1] - ys[k]) * (xs[j+1] - xs[j])
+        end
+    end
+    return a
+end
+
 # 2-D cross product of (a - o) x (b - o).
 _p2_cross(o::_P2, a::_P2, b::_P2) =
     (a[1] - o[1]) * (b[2] - o[2]) - (a[2] - o[2]) * (b[1] - o[1])
@@ -78,7 +102,9 @@ _p2_seg_len(a::_P2, b::_P2) = sqrt((b[1] - a[1])^2 + (b[2] - a[2])^2)
 
 # Segments a-b and c-d intersect or touch? Allocation-free. `tol` is a
 # distance (metres); each cross product is compared against tol * |segment|.
-function _p2_seg_intersect(a::_P2, b::_P2, c::_P2, d::_P2, tol::Float64)
+# With touch = false only segments that cross each other count.
+function _p2_seg_intersect(a::_P2, b::_P2, c::_P2, d::_P2, tol::Float64;
+        touch::Bool = true)
     d1 = _p2_cross(c, d, a)
     d2 = _p2_cross(c, d, b)
     d3 = _p2_cross(a, b, c)
@@ -89,6 +115,7 @@ function _p2_seg_intersect(a::_P2, b::_P2, c::_P2, d::_P2, tol::Float64)
        ((d3 > tab && d4 < -tab) || (d3 < -tab && d4 > tab))
         return true                     # proper crossing
     end
+    touch || return false
     (abs(d1) <= tcd && _p2_on_seg(a, c, d, tol)) && return true
     (abs(d2) <= tcd && _p2_on_seg(b, c, d, tol)) && return true
     (abs(d3) <= tab && _p2_on_seg(c, a, b, tol)) && return true
@@ -154,14 +181,18 @@ function _planar_scale(v::Vector{_P2})
 end
 
 """
-    planar_normalize_polygon(raw; label="polygon") -> (vertices, bbox)
+    planar_normalize_polygon(raw; label="polygon", cut_lines=false) -> (vertices, bbox)
 
 Normalize a raw vertex list: drop a closing duplicate and consecutive
 duplicates, require >= 3 vertices, nonzero area, a simple boundary (no
 non-adjacent edge intersections or touches), and reorient to CCW. Returns
-the normalized `Vector{SVector{2,Float64}}` and its bbox.
+the normalized `Vector{SVector{2,Float64}}` and its bbox. With
+`cut_lines=true` edges may touch or coincide, as in an outline that is joined
+to its holes by cut lines; edges that cross and parts that are covered twice
+still reject.
 """
-function planar_normalize_polygon(raw::Vector{_P2}; label::AbstractString = "polygon")
+function planar_normalize_polygon(raw::Vector{_P2}; label::AbstractString = "polygon",
+        cut_lines::Bool = false)
     length(raw) >= 3 || throw(ArgumentError("$label requires at least three vertices"))
     all(p -> all(isfinite, p), raw) ||
         throw(ArgumentError("$label vertices must be finite"))
@@ -192,6 +223,7 @@ function planar_normalize_polygon(raw::Vector{_P2}; label::AbstractString = "pol
     end
     # Simplicity: no pair of non-adjacent edges may intersect or touch.
     etol = 1e-12 * scale
+    touched = false
     @inbounds for i in 1:n
         a = pts[i]
         b = pts[i == n ? 1 : i + 1]
@@ -200,10 +232,14 @@ function planar_normalize_polygon(raw::Vector{_P2}; label::AbstractString = "pol
             (j == i || j == i + 1 || (i == 1 && j == n)) && continue
             c = pts[j]
             d = pts[j == n ? 1 : j + 1]
-            _p2_seg_intersect(a, b, c, d, etol) && throw(ArgumentError(
+            _p2_seg_intersect(a, b, c, d, etol) || continue
+            touched = cut_lines && !_p2_seg_intersect(a, b, c, d, etol; touch = false)
+            touched || throw(ArgumentError(
                 "$label is self-intersecting (edges $i and $j cross or touch)"))
         end
     end
+    touched && abs(_p2_even_odd_area(pts) - abs(area)) > 1e-9 * _p2_bbox_diag2(bbox) &&
+        throw(ArgumentError("$label is self-intersecting (a part is covered twice)"))
     area < 0 && reverse!(pts)
     return pts, _p2_bbox(pts)
 end

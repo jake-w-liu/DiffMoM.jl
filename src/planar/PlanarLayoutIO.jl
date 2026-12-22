@@ -418,6 +418,7 @@ meshing instead of the full footprint.
 `nothing` explicitly skips a drawing layer; unknown mappings and geometry
 lost at the selected grid fail. `origin` is subtracted after the dimensionless
 `linear_transform` acts on SI coordinates, so drawing-axis reflection is explicit.
+Holes may be joined to the outline of their polygon by cut lines, as in GDSII.
 Use `solve_planar(layout,f)` to evaluate the preserved material models."""
 function layout_planar_layout(layout::PlanarLayoutDocument,stack::PlanarStackup,grid::CellGrid,
         layer_map::AbstractDict,ports::AbstractVector;origin=(0.,0.),
