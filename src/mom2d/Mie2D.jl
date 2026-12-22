@@ -867,18 +867,10 @@ function mie_scattered_field_2d(k0::Float64, a::Float64, eps_r::Float64,
             ordinary_observation_count += 1
         end
     end
-    terms_per_ordinary_observation = try
-        requested_order <= _MIE2D_SEQUENCE_ORDER_THRESHOLD ?
-            Base.Checked.checked_add(
-                Base.Checked.checked_mul(2, requested_order), 1) :
-            Base.Checked.checked_add(requested_order, 1)
-    catch error
-        error isa OverflowError || rethrow()
-        throw(ArgumentError("2D Mie ordinary field work overflows Int"))
-    end
     ordinary_terms = try
+        # The orders n and -n form one term.
         Base.Checked.checked_mul(
-            ordinary_observation_count, terms_per_ordinary_observation)
+            ordinary_observation_count, requested_order + 1)
     catch error
         error isa OverflowError || rethrow()
         throw(ArgumentError("2D Mie ordinary field work overflows Int"))
@@ -912,11 +904,6 @@ function mie_scattered_field_2d(k0::Float64, a::Float64, eps_r::Float64,
     c, N = mie_coefficients_2d(k0, a, eps_r; nmax=nmax, pec=pec)
 
     E_scat = zeros(ComplexF64, M)
-    sequence_workspace = N > _MIE2D_SEQUENCE_ORDER_THRESHOLD ? (
-        Vector{Float64}(undef, N + 2),
-        Vector{Float64}(undef, N + 2),
-        Vector{Float64}(undef, N + 1),
-    ) : nothing
 
     for m in 1:M
         rho = hypot(r_obs[m][1], r_obs[m][2])
@@ -941,31 +928,26 @@ function mie_scattered_field_2d(k0::Float64, a::Float64, eps_r::Float64,
             continue
         end
 
-        if N <= _MIE2D_SEQUENCE_ORDER_THRESHOLD
-            @inbounds for n in -N:N
-                coefficient = c[n + N + 1]
-                iszero(coefficient) && continue
-                E_scat[m] += (-im + 0.0)^n * coefficient *
-                             besselh(n, 2, radial_argument) *
-                             cis(rem2pi(n * phase_delta, RoundNearest))
+        # The upward recurrence keeps the digits of H_n, which grows with n.
+        previous = complex(
+            besselj(0, radial_argument), -bessely(0, radial_argument))
+        current = complex(
+            besselj(1, radial_argument), -bessely(1, radial_argument))
+        field = c[N + 1] * previous
+        phase = one(ComplexF64)
+        @inbounds for n in 1:N
+            phase *= -im
+            coefficient = c[N + 1 + n]
+            if !iszero(coefficient)
+                field += phase * coefficient * current *
+                         2cos(rem2pi(n * phase_delta, RoundNearest))
             end
-        else
-            radial_j, radial_y, radial_ratios = sequence_workspace
-            _mie2d_exterior_sequences_float!(
-                radial_j, radial_y, radial_ratios, radial_argument, N)
-            @inbounds for n in 0:N
-                coefficient = c[N + 1 + n]
-                iszero(coefficient) && continue
-                radial_hankel = ComplexF64(
-                    radial_j[n + 1], -radial_y[n + 1])
-                angular = n == 0 ? 1.0 :
-                          2cos(rem2pi(n * phase_delta, RoundNearest))
-                E_scat[m] += (-im + 0.0)^n * coefficient *
-                             radial_hankel * angular
-            end
+            previous, current =
+                current, (2n / radial_argument) * current - previous
         end
-        isfinite(E_scat[m]) ||
+        isfinite(field) ||
             error("2D Mie scattered field at observation $m is non-finite")
+        E_scat[m] = field
     end
 
     return E_scat

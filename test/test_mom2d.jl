@@ -1074,9 +1074,15 @@ end
             k0, a, eps_r, [Vec2(NaN, 2a)]; nmax=3)
         @test_throws ArgumentError mie_scattered_field_2d(
             k0, a, eps_r, observations; phi_inc=Inf, nmax=3)
+        # One term for the orders n and -n together
         @test_throws ArgumentError mie_scattered_field_2d(
             1.0, 1.0, 1.0, [Vec2(2.0, 0.0)];
-            nmax=1, pec=true, max_field_terms=2)
+            nmax=1, pec=true, max_field_terms=1)
+        @test mie_scattered_field_2d(
+            1.0, 1.0, 1.0, [Vec2(2.0, 0.0)];
+            nmax=1, pec=true, max_field_terms=2) ==
+              mie_scattered_field_2d(
+            1.0, 1.0, 1.0, [Vec2(2.0, 0.0)]; nmax=1, pec=true)
         mie_output_bytes = sizeof(ComplexF64) * length(observations)
         @test_throws ArgumentError mie_scattered_field_2d(
             k0, a, eps_r, observations;
@@ -1131,6 +1137,28 @@ end
         scattered = mie_scattered_field_2d(k0, 5.0, 4.0, points; phi_inc=0.3)
         incident = [cis(-k0 * (cos(0.3) * p[1] + sin(0.3) * p[2])) for p in points]
         @test total ≈ scattered .+ incident rtol=1e-12
+
+        # The series agrees with its sum in extended precision, for few and for
+        # many orders, on the surface and away from it. The angle times the order
+        # and the distance in wavelengths are rounded, which sets the limit.
+        for (size, epsr) in ((0.3, 4.0), (6.0, 2.5), (60.0, 3.0)),
+            distance in (1.0, 1.4, 4.0)
+
+            coefficients, order = mie_coefficients_2d(1.0, size, epsr)
+            point = Vec2(
+                size * distance * cos(2.1), size * distance * sin(2.1))
+            reference = setprecision(BigFloat, 256) do
+                radius = hypot(BigFloat(point[1]), BigFloat(point[2]))
+                angle = atan(BigFloat(point[2]), BigFloat(point[1])) - BigFloat(0.3)
+                ComplexF64(sum(
+                    complex(big(0.0), big(-1.0))^n * coefficients[order + 1 + n] *
+                    complex(besselj(n, radius), -bessely(n, radius)) *
+                    (n == 0 ? 1 : 2) * cos(n * angle) for n in 0:order))
+            end
+            @test only(mie_scattered_field_2d(
+                1.0, size, epsr, [point]; phi_inc=0.3)) ≈ reference rtol =
+                4 * (order + size * distance) * eps()
+        end
 
         # A cylinder of the outer medium leaves the incident wave unchanged.
         # Its phase keeps all digits at any distance.

@@ -545,7 +545,7 @@ evaluated with unit incident amplitude.
 | `phi_inc` | `Float64` | `0.0` | Incidence angle (rad); `0` is +x. |
 | `nmax` | `Nothing` or `Int` | `nothing` | Maximum Mie order (auto if `nothing`). |
 | `pec` | `Bool` | `false` | If `true`, treat as a PEC cylinder. |
-| `max_field_terms` | `Int` | `50_000_000` | Maximum aggregate ordinary partial-wave terms across all observation points. |
+| `max_field_terms` | `Int` | `50_000_000` | Maximum aggregate ordinary partial-wave terms across all observation points: `N + 1` per point, because the orders `n` and `-n` form one term. |
 | `max_output_bytes` | `Integer` | `Sys.free_memory()` | Maximum raw payload of the returned vector, checked before field work. |
 
 **Returns:** `Vector{ComplexF64}` of scattered-field values, length M.
