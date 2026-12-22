@@ -83,6 +83,11 @@ end
     @test_throws ArgumentError planar_project_layout(p;max_bytes=1)
     p.data["metals"]["wire"]["thickness"]="=.0001*freq/1e9"
     @test_throws ArgumentError planar_project_layout(p)
+    for direction in ("up","down"),kind in ("volume","thick")
+        named=_physical_project(kind;direction);named.data["polygons"][1]["net"]="signal"
+        check=planar_connectivity(named)
+        @test check.net_components==Dict("signal"=>[1]) && isempty(check.open_nets)
+    end
     p=_physical_project("volume")
     p.data["ports"][1]["type"]="internal"
     p.data["polygons"][1]["vertices"][1][1]=.5

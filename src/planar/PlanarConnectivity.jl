@@ -208,11 +208,17 @@ function planar_connectivity(layout::PlanarLayout; kw...)
     bynet = result.net_components
     for shape in layout.shapes, p in shape.polygons
         isempty(p.net) && continue
-        lv = findfirst(s -> s.interface == p.level, layout.problem.sheets)
         mask = _layout_footprint(p.vertices, layout.problem.grid, p.name)
         components = get!(bynet, p.net, Int[])
-        for cell in eachindex(mask)
-            mask[cell] && push!(components, result.sheet_components[lv][cell])
+        # A volume polygon names the interface at the bottom of its prism.
+        for (levels, labels, at) in ((layout.problem.sheets, result.sheet_components, s -> s.interface),
+                (layout.problem.vols, result.volume_components, v -> v.layer-1))
+            for (level, label) in zip(levels, labels)
+                at(level) == p.level || continue
+                for cell in eachindex(mask)
+                    mask[cell] && !iszero(label[cell]) && push!(components, label[cell])
+                end
+            end
         end
     end
     foreach(unique!, values(bynet))

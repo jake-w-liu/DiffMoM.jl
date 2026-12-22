@@ -240,7 +240,9 @@ function _project_physical_layout(project,stack,grid,shape,entries;
         raw.basis.x0,raw.basis.y0,raw.basis.width,
         [iszero(p) ? 0 : something(findfirst(!iszero,view(C,p,:)),0) for p in raw.basis.port])
     meta=PlanarProblem(raw.stack,raw.grid,raw.sheets,firstports,raw.vias,meta_basis,raw.vols,raw.bricks)
-    expanded_shape=PlanarShape(shape.name,vcat(polynomials,[p for p in shape.polygons if haskey(volume_for,p.name)]),
+    prisms=[PlanarShapePolygon(p.name,at(first(physical[p.name].boundaries)),p.metal,p.net,p.vertices)
+        for p in shape.polygons if haskey(volume_for,p.name)]
+    expanded_shape=PlanarShape(shape.name,vcat(polynomials,prisms),
         allvias,shape.pins,shape.meta)
     return PlanarLayout(meta,[expanded_shape],mids,mnames,Any[metals[n] for n in mnames],
         models,raw,C,paths,bulk_models),bulk
