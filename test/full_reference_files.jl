@@ -332,4 +332,5 @@ const FULL_REFERENCE_AFTER_CORE = [
     "test_patch_preconditioning.jl",
     "test_thin_gaps.jl",
     "test_manual.jl",
+    "test_public_helpers.jl",
 ]
