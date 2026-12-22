@@ -2369,9 +2369,13 @@ end
                                preconditioner_factor=nothing)
 
 Build the linear system used by forward/adjoint solves:
-  Z_reg = Z_raw + αR
+  Z_reg = Z_raw - αR
   Z_eff = M^{-1} Z_reg
   rhs_eff = M^{-1} rhs
+
+The sign is that of the patch matrices in `Z_raw = Z_efie - Σ_p θ_p M_p`. With
+`R = Σ_p M_p` from `make_mass_regularizer`, the regularization adds a
+resistance of `α` ohms to every patch.
 
 If no regularization/preconditioning is requested, returns `(Z_raw, rhs, nothing)`.
 Returns `(Z_eff, rhs_eff, factor)` where `factor` is the reusable verified
@@ -2408,7 +2412,7 @@ function prepare_conditioned_system(Z_raw::Matrix{<:Number},
                 "regularization_alpha is positive but regularization_R is nothing"))
         R = _validated_conditioning_matrix(
             regularization_R, N, "regularization_R"; retained=false)
-        _add_scaled_matrix!(Z_eff, regularization_alpha, R)
+        _add_scaled_matrix!(Z_eff, -regularization_alpha, R)
         all(isfinite, Z_eff) ||
             error("regularized system matrix contains non-finite values")
     end

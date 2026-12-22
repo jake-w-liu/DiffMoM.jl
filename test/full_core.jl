@@ -5427,7 +5427,7 @@ Z_reg, v_reg, _ = prepare_conditioned_system(
 regularization_cancellation_alpha = nextfloat(1.0)
 regularization_cancellation_entry = nextfloat(1.0)
 regularization_cancellation_input = reshape(
-    ComplexF64[-regularization_cancellation_alpha *
+    ComplexF64[regularization_cancellation_alpha *
                regularization_cancellation_entry],
     1,
     1,
@@ -5436,7 +5436,7 @@ regularization_cancellation_matrix = reshape(
     ComplexF64[regularization_cancellation_entry], 1, 1)
 regularization_cancellation_reference = setprecision(BigFloat, 256) do
     ComplexF64(
-        Complex{BigFloat}(regularization_cancellation_input[1]) +
+        Complex{BigFloat}(regularization_cancellation_input[1]) -
         BigFloat(regularization_cancellation_alpha) *
         Complex{BigFloat}(regularization_cancellation_matrix[1]))
 end
@@ -5536,7 +5536,7 @@ conditioning_Z_regularized, conditioning_v_regularized, _ =
         regularization_R=conditioning_rhs_matrix,
         preconditioner_M=conditioning_preconditioner,
     )
-@test conditioning_Z_regularized == conditioning_reference_matrix
+@test conditioning_Z_regularized == -conditioning_reference_matrix
 @test conditioning_v_regularized == conditioning_reference_vector
 
 conditioning_zero_Mp = [zeros(ComplexF64, 2, 2)]

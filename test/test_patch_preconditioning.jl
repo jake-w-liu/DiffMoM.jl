@@ -111,6 +111,62 @@ end
     end
 end
 
+@testset "Regularization adds sheet resistance" begin
+    # With the sum of the patch matrices, alpha ohms are added to the resistance
+    # of every patch. The current then absorbs power, and the matrix moves away
+    # from singularity.
+    wavelength = 0.1
+    k = 2pi / wavelength
+    mesh = make_rect_plate(wavelength, wavelength, 6, 6)
+    rwg = build_rwg(mesh)
+    Mp = precompute_patch_mass(
+        mesh, rwg, assign_patches_grid(mesh; nx=2, ny=2, nz=1))
+    patches = length(Mp)
+    Z = assemble_Z_efie(mesh, rwg, k)
+    v = Vector{ComplexF64}(assemble_excitation(
+        mesh, rwg, make_plane_wave(Vec3(0.0, 0.0, -k), 1.0, Vec3(1.0, 0.0, 0.0))))
+    R = make_mass_regularizer(Mp)
+    alpha = 100.0
+    regularized, rhs, _ = prepare_conditioned_system(
+        Z, v; regularization_alpha=alpha, regularization_R=R)
+    @test rhs == v
+    @test regularized ≈ assemble_full_Z(Z, Mp, fill(alpha, patches)) rtol=1e-14
+    @test cond(regularized) < cond(Z) / 2
+
+    # The wave supplies the radiated power and the loss in alpha ohms.
+    current = regularized \ v
+    grid = make_sph_grid(24, 48)
+    fields = radiation_vectors(mesh, rwg, grid, k)
+    radiated = radiated_power(
+        compute_farfield(fields, current, length(grid.w)), grid)
+    lost = alpha * real(dot(current, R, current)) / 2
+    @test lost > 0.1 * radiated
+    @test radiated + lost ≈ input_power(current, v) rtol=1e-2
+
+    # The optimizers solve the same system. Its objective and its gradient come
+    # from own solutions and central differences here.
+    polarization = pol_linear_x(grid)
+    Q_total = Matrix(build_Q(fields, grid, polarization))
+    Q_cone = Matrix(build_Q(
+        fields, grid, polarization; mask=cap_mask(grid; theta_max=pi / 6)))
+    theta = [50.0, 80.0, 120.0, 200.0]
+    for reactive in (false, true)
+        solution(x) = (assemble_full_Z(Z, Mp, x; reactive=reactive) - alpha * R) \ v
+        power(x) = (I = solution(x); real(dot(I, Q_cone, I)))
+        ratio(x) = (I = solution(x); real(dot(I, Q_cone, I)) / real(dot(I, Q_total, I)))
+        options = (regularization_alpha=alpha, reactive=reactive,
+                   maxiter=1, verbose=false)
+        _, power_trace = optimize_lbfgs(Z, Mp, v, Q_cone, theta; options...)
+        _, ratio_trace = optimize_directivity(
+            Z, Mp, v, Q_cone, Q_total, theta; options...)
+        for (objective, trace) in ((power, power_trace), (ratio, ratio_trace))
+            slope = [fd_grad(objective, theta, p; h=1e-3) for p in 1:patches]
+            @test trace[1].J ≈ objective(theta) rtol=1e-10
+            @test trace[1].gnorm ≈ norm(slope) rtol=1e-6
+        end
+    end
+end
+
 @testset "Check of dense solutions" begin
     row_error = DiffMoM._direct_backward_error
     rng = Xoshiro(41)

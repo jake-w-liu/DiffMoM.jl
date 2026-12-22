@@ -206,7 +206,7 @@ target problem.
 
 | Option | Type | Default | Description |
 |--------|------|---------|-------------|
-| `regularization_alpha` | `Float64` | `0.0` | Regularization coefficient. Adds `alpha * R` to the system matrix where `R = sum(Mp)`. |
+| `regularization_alpha` | `Float64` | `0.0` | Regularization coefficient. Subtracts `alpha * R` from the system matrix. With the default `R = sum(Mp)`, this adds a resistance of `alpha` ohms to every patch. |
 | `regularization_R` | Matrix or `nothing` | `nothing` | Custom regularization matrix. Default: `sum(Mp)` when alpha > 0. |
 | `preconditioner_M` | Matrix or `nothing` | `nothing` | Explicit left preconditioner matrix. Takes precedence over `preconditioning` mode. |
 | `preconditioning` | `Symbol` | `:off` | `:off` (disabled), `:on` (always), or `:auto` (enable when `iterative_solver=true` or N reaches the configured threshold). |

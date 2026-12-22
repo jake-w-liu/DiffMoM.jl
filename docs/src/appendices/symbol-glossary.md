@@ -74,7 +74,7 @@ Quick reference for mathematical symbols used throughout `DiffMoM.jl` documentat
 | $G(\mathbf r,\mathbf r')$ | Green's function | $G=e^{-ikR}/(4\pi R)$ |
 | $\mathbf M_p$ | Patch mass matrix | $(M_p)_{mn}=\langle\mathbf f_m,\mathbf f_n\rangle$ over patch `p` |
 | $\mathbf Z_{\mathrm{imp}}$ | Impedance matrix | $\mathbf Z_{\mathrm{imp}}=-\sum_p\theta_p\mathbf M_p$ |
-| $\mathbf Z_\alpha$ | Regularized system | $\mathbf Z_\alpha=\mathbf Z+\alpha\mathbf R$ |
+| $\mathbf Z_\alpha$ | Regularized system | $\mathbf Z_\alpha=\mathbf Z-\alpha\mathbf R$ |
 
 ---
 

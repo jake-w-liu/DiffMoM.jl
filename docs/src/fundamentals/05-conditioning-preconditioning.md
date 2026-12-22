@@ -69,10 +69,14 @@ as a dense Hermitian `ComplexF64` matrix.
 `prepare_conditioned_system` applies optional regularization:
 
 ```math
-Z_{\text{reg}} = Z_{\text{raw}} + \alpha R,
+Z_{\text{reg}} = Z_{\text{raw}} - \alpha R,
 ```
 
-when `regularization_alpha != 0` and `regularization_R` is provided.
+when `regularization_alpha != 0` and `regularization_R` is provided. The sign is
+that of the patch matrices in `Z_raw`, so this `R` adds a resistance of `alpha`
+ohms to every patch, and the current loses power in it. For passive patches, the
+smallest singular value of `Z_reg` is therefore at least `alpha` times the
+smallest eigenvalue of `R`.
 
 ### 2.2 Left Preconditioning
 

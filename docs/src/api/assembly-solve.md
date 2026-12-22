@@ -763,7 +763,9 @@ These advanced functions implement mass-based preconditioning and regularization
 
 Build a Hermitian positive-semidefinite mass-based regularizer: `R = sum_p Mp[p]`.
 
-Adding `alpha * R` to the system matrix improves conditioning at the cost of introducing a small perturbation.
+`prepare_conditioned_system` subtracts `alpha * R` from the system matrix. This
+adds a resistance of `alpha` ohms to every patch and improves the conditioning.
+The solution is then that of the plate with the added resistance.
 
 **Parameters:** `Mp::Vector{<:AbstractMatrix}`: Patch mass matrices. `max_output_bytes` bounds the raw payload of the dense result before allocation.
 
@@ -829,7 +831,7 @@ transformed patch matrices and is checked before the first matrix allocation.
 Build the conditioned linear system used by forward and adjoint solves:
 
 ```
-Z_reg = Z_raw + alpha * R          (regularization)
+Z_reg = Z_raw - alpha * R          (regularization)
 Z_eff = M^{-1} * Z_reg             (left preconditioning)
 rhs_eff = M^{-1} * rhs
 ```

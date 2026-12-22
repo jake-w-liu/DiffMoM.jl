@@ -129,7 +129,7 @@ Box constraints are enforced via **projection**: after each L‑BFGS step, param
 - `gmres_maxiter`: Maximum GMRES iterations.
 - `preconditioning`: `:off`, `:on`, or `:auto` (see Chapter 5). In `:auto` mode, `select_preconditioner` uses `iterative_solver` and the configured unknown-count threshold.
 - `iterative_solver`: A Boolean flag passed to `select_preconditioner` that influences auto‑preconditioning decisions. When `true`, the auto‑preconditioner logic accounts for the use of an iterative solver. Note: this does **not** switch the solver itself; use the `solver` keyword (`:direct` or `:gmres`) for that.
-- `regularization_alpha`: Weight applied to the selected regularization matrix.
+- `regularization_alpha`: Weight $\alpha$ of the regularization matrix in $\mathbf{Z}-\alpha\mathbf{R}$. With the default matrix, it is a resistance in ohms that is added to every patch.
 
 ### 3.4 Verbosity and Tracing
 

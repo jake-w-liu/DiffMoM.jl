@@ -351,7 +351,7 @@ function optimize_directivity(
 - `m_lbfgs`: L‑BFGS memory size (default 10).
 - `alpha0`: Factor of the gradient in steps without curvature information. By default (`nothing`), such a step changes the parameter with the largest slope by a tenth of the largest parameter, and by at least 10 Ω.
 - `lb`, `ub`: Box constraints (lower and upper bounds); `nothing` for unconstrained (default).
-- `regularization_alpha`: Tikhonov regularization parameter (default 0.0). Non‑zero values add $\alpha \mathbf{R}$ to the system matrix.
+- `regularization_alpha`: Tikhonov regularization parameter (default 0.0). Non‑zero values subtract $\alpha \mathbf{R}$ from the system matrix. The default $\mathbf{R}$ then adds a resistance of $\alpha$ ohms to every patch.
 - `regularization_R`: Custom regularization matrix; if `nothing` (default), a mass‑based regularizer is used when `regularization_alpha > 0`.
 - `preconditioner_M`: Matrix $\mathbf{M}$ of the left preconditioner $\mathbf{M}^{-1}\mathbf{Z}$ (default `nothing`).
 - `preconditioning`: `:off` (default), `:on`, or `:auto`. Builds $\mathbf{M}$ from the patch mass matrices (see Chapter 5).
