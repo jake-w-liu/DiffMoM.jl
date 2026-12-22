@@ -2445,13 +2445,28 @@ function _sonnet_thick_geometry(p::SonnetProject,freq,variables;
     for k in newL:-1:1
         center=(newz[k]+newz[k+1])/2
         host=searchsortedlast(boundaries,center)
-        row=copy(bottom_rows[host]);row[1]=string((newz[k+1]-newz[k])/p.length_scale)
+        row=copy(bottom_rows[host])
+        # A sheet resistance is that of the whole layer. Its parts keep the conductivity.
+        if length(row)>8 && _sonnet_ieq(row[9],"SRVY")
+            row[6]=string(_sonnet_dielectric_sigma(p,row,freq,variables));row[9]="CDVY"
+        end
+        row[1]=string((newz[k+1]-newz[k])/p.length_scale)
         push!(layers,row)
     end
     nextid=maximum(q->q.id,p.polygons;init=0)+1
     polys=SonnetPolygon[];duplicate=Dict{Int,Int}()
     for q in p.polygons
         target=q.target;level=levelmap[q.level]
+        if q.kind==:brick
+            # A brick rises to the next level of the file, through all parts of its layer.
+            base=zlevel(q.level)
+            for z in filter(z->base<=z<zlevel(q.level-1),newz)
+                id=z==base ? q.id : (nextid+=1)-1
+                push!(polys,SonnetPolygon(:brick,newlevel(z),q.material,id,q.vertices,
+                    target,q.technology,q.technology_mode,copy(q.flags)))
+            end
+            continue
+        end
         if q.kind==:via
             z_other=q.target=="GND" ? boundaries[1] :
                 q.target=="TOP" ? boundaries[end] : zlevel(parse(Int,q.target))
@@ -2572,8 +2587,8 @@ end
 # declares a brick tech layer; its template `BRI POLY` header's first
 # field is the assigned metal level.  Real `BRI POLY` polygons bind the
 # tech layer through `TLAYNAM <name> INH|NOH`.  A brick on metal level
-# `lev` fills the dielectric layer directly below that plane — native
-# row lev+1 in file order, solver layer L-lev (st.layers is bottom-up;
+# `lev` rises from that plane through the dielectric layer above it —
+# native row lev+1 in file order, solver layer L-lev (st.layers is bottom-up;
 # brickcap level 1 -> layer 2, chipcap level 2 -> layer 2).  The host
 # record's Z-partition field (token 7) controls the brick's axial
 # subsectioning.  The VIE model supports one z-partition (a brick
@@ -2630,9 +2645,6 @@ function _sonnet_brick_epsr(p::SonnetProject,materials,techlayers,
     poly.technology_mode in ("INH","NOH") || throw(ArgumentError(
         "brick polygon $(poly.id) TLAYNAM mode $(poly.technology_mode) " *
         "is unsupported"))
-    tl.level==poly.level || throw(ArgumentError(
-        "brick polygon $(poly.id) level $(poly.level) disagrees with " *
-        "brick tech layer $(poly.technology) level $(tl.level)"))
     decl=get(materials,tl.material,nothing)
     if decl===nothing
         m=match(r"^Brick_(.+)_\d+$",tl.material)
@@ -2797,6 +2809,14 @@ function sonnet_planar_problem(p::SonnetProject;freq::Real=1e9,grid=nothing,
             "dielectric bricks require the parsed GEO tech-layer " *
             "records; programmatic projects lack a brick material table"))
         brick_materials,brick_techlayers=_sonnet_brick_tables(p)
+        # Compare the levels of the file. Thick metal has renumbered those of `p`.
+        for poly in source.polygons
+            poly.kind==:brick && haskey(brick_techlayers,poly.technology) || continue
+            level=brick_techlayers[poly.technology].level
+            level==poly.level || throw(ArgumentError(
+                "brick polygon $(poly.id) level $(poly.level) disagrees with " *
+                "brick tech layer $(poly.technology) level $level"))
+        end
     end
     store_surfaces=_details || _materials
     geometry_workspace=_checked_payload_sum("native raster geometry workspace",
@@ -2862,7 +2882,7 @@ function sonnet_planar_problem(p::SonnetProject;freq::Real=1e9,grid=nothing,
             any(tmp.mask) || throw(ArgumentError(
                 "brick polygon $(poly.id) vanished at raster resolution"))
             # A brick on metal level lev extends upward through the
-            # dielectric layer directly below that plane: native row
+            # dielectric layer above that plane: native row
             # lev+1 in file order, solver layer L-lev (st.layers is
             # bottom-up; brickcap level 1 -> layer 2, chipcap level 2 ->
             # layer 2).  Bricks sharing (layer,epsr) merge into one

@@ -1474,7 +1474,7 @@ END VARSWP
         problem=sonnet_planar_problem(project;freq=1e9,grid=(32,32))
         @test length(problem.bricks)==1
         brick=problem.bricks[1]
-        # Metal level 2 fills the dielectric below its plane: solver
+        # A brick on level 2 fills the dielectric above that plane: solver
         # layer L-2 = 2 ("Host"; st.layers is bottom-up, verified on
         # brickcap/chipcap layouts — level+1 would wrongly give 3).
         @test brick.layer==2
@@ -1569,6 +1569,40 @@ END VARSWP
         emptybrick=brick_level(2,32,32,9+0im)
         @test_throws r"marks no cells" build_planar_problem(problem.stack,
             problem.grid,problem.sheets,problem.ports;bricks=[emptybrick])
+    end
+end
+
+@testset "thick metal leaves the layer that it divides unchanged" begin
+    # A strip along x with two-sheet metal of 0.2 mm on level 1. It rises into
+    # the middle layer "Sub", which it divides into 0.2 and 0.8 mm.
+    strip=[(0,4),(10,4),(10,6),(0,6)];block=[(3,6),(7,6),(7,8),(3,8)]
+    ring(points)=join("$x $y\n" for (x,y) in vcat(points,points[1:1]))*"END\n"
+    sheet(id,level)="$level 5 0 N $id 1 1 100 100 0 0 0 Y\n"*ring(strip)
+    brick(id,level)="BRI POLY\n$level 5 1 N $id 1 1 1 1 0 0 0 N\nTLAYNAM \"B$level\" INH\n"*ring(block)
+    technology(level)="TECHLAY BRICK \"B$level\" \"HiK\" 0 0\nBRI POLY\n$level 0 1 N 0 1 1 1 1 0 0 0 N\nEND\nEND\n"
+    ports(id)="POR1 STD\nPOLY $id 1\n3\n1 50 0 0 0 0 0\nPOR1 STD\nPOLY $id 1\n1\n2 50 0 0 0 0 0\n"
+    function solved(directory,metal,layers,technologies,portrows,polygons)
+        path=joinpath(directory,"thick.son")
+        write(path,"FTYP SONPROJ 19\nDIM\nFREQ GHZ\nLNG MM\nEND DIM\nGEO\n"*
+            "TMET \"Lossless\" 0 SUP 0 0 0 0\nBMET \"Lossless\" 0 SUP 0 0 0 0\nMET \"M\" 1 $metal\n"*
+            "BRI \"HiK\" 1 9 0 0\nBOX $(length(layers)-1) 10 10 20 20 20 0\n"*join(layers.*"\n")*
+            technologies*portrows*"NUM $(length(polygons))\n"*join(polygons)*"END GEO\n")
+        return solve_sonnet_project(read_sonnet_project(path),5e9;raw=true).s
+    end
+    mktempdir() do directory
+        thick="TMM 5.8e7 0 .2 2 CDVY";air="1 1 1 0 0 0 1 \"Air\"";low="1 2 1 0 0 0 1 \"Low\""
+        # 200 ohm per square of the 1 mm layer are 5 S/m.
+        loss(text)=solved(directory,thick,[air,"1 4 1 0 0 $text",low],"",ports(1),[sheet(1,1)])
+        @test loss("200 1 \"Sub\" SRVY")≈loss("5 1 \"Sub\" CDVY") atol=1e-12
+        # A brick on level 1 fills "Sub", so it needs a part in both pieces. The
+        # same circuit written out has two faces with a side wall and two bricks.
+        z=planar_two_sheet_zs(5e9,5.8e7,.2e-3)[1,1]
+        written=solved(directory,"SUP $(real(z)) 0 $(imag(z)) 0",
+            [air,".8 4 1 0 0 0 1 \"SubU\"",".2 4 1 0 0 0 1 \"SubL\"",low],technology(1)*technology(2),
+            ports(1)*ports(2),[sheet(1,2),sheet(2,1),brick(4,2),brick(5,1),
+                "VIA POLYGON\n2 5 -1 N 3 1 1 100 100 0 0 0 Y\nTOLEVEL 1 RING NOCOVERS\n"*ring(strip)])
+        @test solved(directory,thick,[air,"1 4 1 0 0 0 1 \"Sub\"",low],technology(1),
+            ports(1),[sheet(1,1),brick(2,1)])≈written atol=1e-10
     end
 end
 
