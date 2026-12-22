@@ -334,8 +334,9 @@ end
 """Read planar ASCII DXF closed polylines (including bulges), circles and
 filled solids. Unitless files require explicit `unit_m`. Nonplanar extrusion,
 open zero-width paths, variable-width curves, and unsupported entities reject.
-Text/dimension entities remain available as annotations. Curved edges require
-an explicit positive finite SI `curve_tolerance`; circles can instead use an
+Text/dimension entities remain available as annotations. Entities in paper
+space and invisible ones are left out. Curved edges require an
+explicit positive finite SI `curve_tolerance`; circles can instead use an
 explicit integer `circle_segments`. Straight geometry needs no curve tolerance.
 `max_bytes` defaults to OS-reported available memory and limits the input file
 and each generated curve's raw coordinate payload, excluding parser objects
@@ -360,6 +361,14 @@ function read_dxf(path::AbstractString;unit_m=nothing,curve_tolerance=nothing,ci
     polygons=LayoutPolygon[]; annotations=Any[]; i=1
     while i<=length(entities)
         row=entities[i]; kind=row[1][2]; layer=String(_dxf_field(row,8,"0"))
+        # Paper space (67) holds the sheet frame and its text; 60 marks invisible entities.
+        if _dxf_field(row,67,"0")=="1" || _dxf_field(row,60,"0")=="1"
+            i+=1
+            while kind=="POLYLINE" && i<=length(entities) && entities[i][1][2] in ("VERTEX","SEQEND")
+                i+=1
+            end
+            continue
+        end
         _dxf_number(row,210,0.)==0 && _dxf_number(row,220,0.)==0 && _dxf_number(row,230,1.)==1 ||
             throw(ArgumentError("nonplanar DXF extrusion requires a 3D adapter"))
         _dxf_number(row,38,0.)==0 && _dxf_number(row,30,0.)==0 || throw(ArgumentError("nonzero DXF elevation"))

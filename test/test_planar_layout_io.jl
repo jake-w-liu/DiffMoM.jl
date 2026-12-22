@@ -148,6 +148,21 @@ end
     @test_throws ArgumentError read(layout_test_library(layout_test_cell("NONE"),layout_test_cell("TOP",layout_test_array("NONE",0,3))))
 end
 
+layout_test_polyline(points;fields="")="0\nLWPOLYLINE\n8\nCu\n90\n$(size(points,2))\n70\n1\n"*fields*
+    join("10\n$x\n20\n$y\n" for (x,y) in eachcol(points))
+layout_test_vertex(x,y;fields="")="0\nVERTEX\n8\nCu\n10\n$x\n20\n$y\n"*fields
+layout_test_polygons(entities...;kw...)=layout_test_read(read_dxf,layout_test_dxf(entities...);kw...).polygons
+@testset "DXF paper space and invisible entities" begin
+    square=[0 1 1 0;0 0 1 1]; frame=[-9 9 9 -9;-9 -9 9 9]
+    old(fields)="0\nPOLYLINE\n8\nCu\n66\n1\n70\n1\n"*fields*join(layout_test_vertex(p...) for p in eachcol(frame))*"0\nSEQEND\n"
+    for hidden in ("67\n1\n","60\n1\n")
+        polygons=layout_test_polygons(layout_test_polyline(frame;fields=hidden),old(hidden),layout_test_polyline(square),
+            "0\nVIEWPORT\n8\n0\n"*hidden)
+        @test only(polygons).vertices≈1e-3square
+    end
+    @test length(layout_test_polygons(old("67\n0\n60\n0\n"),layout_test_polyline(square)))==2
+end
+
 @testset "GDSII/DXF physical layout import" begin
     mktempdir() do dir
         file=layout_test_gds(joinpath(dir,"line.gds"))
