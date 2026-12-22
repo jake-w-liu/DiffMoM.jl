@@ -289,3 +289,29 @@ end
     @test_throws DimensionMismatch G._add_gram!(copy(Z),basis,grid,[zeros(2,3)])
     @test_throws ArgumentError G._add_gram!(copy(Z),basis,grid,[fill(Inf,2,2)])
 end
+
+@testset "planar core: volume self voltage across the series limit" begin
+    # Mean voltage of a uniform current in one layer between two impedances:
+    # V = Zc/x + A exp(-x s) + B exp(x s), with the end conditions solved in
+    # extended precision.
+    function mean_voltage(gamma, zc, zdn, zup, h)
+        x, z, d, u = big.(ComplexF64.((gamma * h, zc, zdn, zup)))
+        p = z / x
+        # V(0) = -zdn*I(0), V(1) = zup*I(1), I = (A exp(-x s) - B exp(x s))/Zc
+        m = [z+d z-d; (z-u)*exp(-x) (z+u)*exp(x)]
+        a, b = m \ [-p * z, -p * z]
+        return ComplexF64(p + (a * (1 - exp(-x)) + b * (exp(x) - 1)) / x)
+    end
+    w = 2pi * 10e9
+    for epsr in (1.0, 4.0 - 0.1im), pol in (TE_POL, TM_POL), scale in (.2, .9, 1.1, 3.)
+        kc2 = 1e6
+        layer(h) = PlanarLayer(epsr, 1.0, h)
+        gamma = DiffMoM._planar_gamma_layer(pol, kc2, w, layer(1e-3))
+        h = scale * 10^(-1.5) / abs(gamma)     # the series ends at |gamma h| = 10^-1.5
+        stack = PlanarStackup([layer(4e-4), layer(h), layer(7e-4)], TERM_GND, TERM_GND, .01, .01)
+        cascade = planar_mode_cascade(stack, w, kc2, pol)
+        state = DiffMoM._vol_layer_state(stack, cascade, w, kc2, 2, pol)
+        zc = pol === TE_POL ? 1im * w * DiffMoM._MU0 / gamma : gamma / (1im * w * epsr * DiffMoM._EPS0)
+        @test state.mself ≈ mean_voltage(gamma, zc, cascade.zdn[2], cascade.zup[3], h) rtol=1e-8
+    end
+end

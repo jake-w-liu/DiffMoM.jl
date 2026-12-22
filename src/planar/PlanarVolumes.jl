@@ -89,10 +89,12 @@ end
 end
 
 # Bx = B/x, the mean-voltage bracket divided by x.  Direct form cancels
-# to O(x) at small x, so |x| < ~1e-3 uses the series
-#   Bx = 2e1*(B1 + x*B2 + x^2*B3 + x^3*B4 + O(x^4))
+# to O(x) at small x, so |x| < ~0.03 uses the series
+#   Bx = 2e1*(B1 + x*B2 + x^2*B3 + x^3*B4 + x^4*B5 + x^5*B6 + x^6*B7)
 #   B1 = zdn*zup/2,  B2 = Zc*(zdn+zup)/6,
-#   B3 = zdn*zup/12 + Zc^2/24,  B4 = Zc*(zdn+zup)/60
+#   B3 = zdn*zup/12 + Zc^2/24,  B4 = Zc*(zdn+zup)/60,
+#   B5 = zdn*zup/240 + Zc^2/360,  B6 = Zc*(zdn+zup)/1680,
+#   B7 = zdn*zup/10080 + Zc^2/13440
 @inline function _vol_bx(zc::T, zdn::T, zup::T, x::T, e1::T,
         e2::T, sS::T, sC::T) where {T<:Number}
     x2 = x * x
@@ -101,7 +103,11 @@ end
         b2 = zc * (zdn + zup) / 6
         b3 = zdn * zup / 12 + zc * zc / 24
         b4 = zc * (zdn + zup) / 60
-        return 2 * e1 * (b1 + x * (b2 + x * (b3 + x * b4)))
+        b5 = zdn * zup / 240 + zc * zc / 360
+        b6 = zc * (zdn + zup) / 1680
+        b7 = zdn * zup / 10080 + zc * zc / 13440
+        return 2 * e1 * (b1 + x * (b2 + x * (b3 + x * (b4 +
+            x * (b5 + x * (b6 + x * b7))))))
     end
     p1 = ((1 + e2) + sS) / 2
     p2 = x * sS / 2
