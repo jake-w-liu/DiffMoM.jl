@@ -1130,44 +1130,48 @@ function mie_scattered_field_2d(k0::Float64, a::Float64, eps_r::Float64,
     return E_scat
 end
 
+# cos and sin of the incident angle, each as an unevaluated sum of two Float64
+# values. The rounding error of a single value grows with the distance of the
+# observation point in wavelengths.
+function _mie2d_incident_direction(incident_angle::Float64)
+    iszero(incident_angle) && return (1.0, 0.0, 0.0, 0.0)
+    precision = 256 + max(0, exponent(incident_angle))
+    return setprecision(BigFloat, precision) do
+        sine, cosine = sincos(BigFloat(incident_angle))
+        cosine_high, sine_high = Float64(cosine), Float64(sine)
+        return (cosine_high, Float64(cosine - cosine_high),
+                sine_high, Float64(sine - sine_high))
+    end
+end
+
+# The two-value products of `_mie2d_incident_phasor` need error terms inside the
+# Float64 range and a phase below 2^40.
 @inline function _mie2d_incident_phase_requires_exact(
-        k0::Float64, incident_angle::Float64,
-        direction::Vec2, observation::Vec2)
-    first = direction[1] * observation[1]
-    second = direction[2] * observation[2]
-    @inbounds for index in 1:2
-        primitive_direction = direction[index]
-        primitive_coordinate = observation[index]
-        product = primitive_direction * primitive_coordinate
-        if !iszero(primitive_direction) && !iszero(primitive_coordinate) &&
-           (!isfinite(product) || abs(product) < floatmin(Float64))
+        k0::Float64, direction::NTuple{4,Float64}, observation::Vec2)
+    for (component, coordinate) in
+            ((direction[1], observation[1]), (direction[3], observation[2]))
+        (iszero(component) || iszero(coordinate)) && continue
+        product = abs(component * coordinate)
+        (0x1p-900 < product < Inf && 0x1p-900 < k0 * product < 0x1p40) ||
             return true
-        end
     end
+    return false
+end
+
+# exp(-i k0 (x cos + y sin)) with the phase as a sum of two Float64 values
+@inline function _mie2d_incident_phasor(
+        k0::Float64, direction::NTuple{4,Float64}, observation::Vec2)
+    x, y = observation
+    first = direction[1] * x
+    second = direction[3] * y
     total = first + second
+    shifted = total - first
+    remainder = (first - (total - shifted)) + (second - shifted) +
+                fma(direction[1], x, -first) + direction[2] * x +
+                fma(direction[3], y, -second) + direction[4] * y
     phase = k0 * total
-    if !iszero(k0) && !iszero(total) &&
-       (!isfinite(phase) || abs(phase) < floatmin(Float64))
-        return true
-    end
-    isfinite(first) && isfinite(second) && isfinite(phase) || return true
-    magnitude = abs(first) + abs(second)
-    if signbit(first) != signbit(second) &&
-       abs(total) <= 64eps(Float64) * magnitude
-        return true
-    end
-    # `direction` contains rounded Float64 trigonometric values.  Bound the
-    # phase error caused by those rounded values before multiplying by a large
-    # observation coordinate; promoting them after the fact cannot recover
-    # the API angle.  The exact branch evaluates sin/cos at the stored angle.
-    direction_error_bound = abs(k0) * (
-        abs(observation[1]) * eps(abs(direction[1])) +
-        abs(observation[2]) * eps(abs(direction[2])))
-    (!isfinite(direction_error_bound) ||
-     direction_error_bound > 64eps(Float64)) && return true
-    phase_ulp = eps(abs(phase))
-    return phase_ulp >= 0.125 ||
-           exponent(max(abs(first), abs(second), abs(k0))) > 40
+    phase_remainder = fma(k0, total, -phase) + k0 * remainder
+    return cis(-phase) * cis(-phase_remainder)
 end
 
 @inline function _mie2d_incident_phase_precision(
@@ -1326,6 +1330,11 @@ end
 Compute exact total field (incident + scattered) at observation points on or
 outside the cylinder (ρ ≥ a). `max_output_bytes` caps the raw payload of
 the returned vector before incident- or scattered-field work is performed.
+
+Points where the two fields cancel, such as the surface of a conductor, are
+evaluated again in extended precision until a fixed amount of work is used up.
+Further points of this kind keep the ordinary sum, whose error is of the order
+of 1e-15 times the incident field.
 """
 function mie_total_field_2d(k0::Float64, a::Float64, eps_r::Float64,
                              r_obs::AbstractVector{Vec2};
@@ -1348,11 +1357,10 @@ function mie_total_field_2d(k0::Float64, a::Float64, eps_r::Float64,
         "2D Mie total-field output", "max_output_bytes")
     _validate_mie2d_observations(k0, a, r_obs, phi_inc)
     requested_order, _ = _validated_mie2d_order(k0 * a, nmax)
-    khat = Vec2(cos(phi_inc), sin(phi_inc))
+    direction = _mie2d_incident_direction(phi_inc)
     exact_incident_work = 0
     for point in r_obs
-        if _mie2d_incident_phase_requires_exact(
-                k0, phi_inc, khat, point)
+        if _mie2d_incident_phase_requires_exact(k0, direction, point)
             point_work = 3 * _mie2d_incident_phase_precision(
                 k0, phi_inc, point)
             point_work <= _MAX_MIE2D_EXACT_WORK - exact_incident_work ||
@@ -1376,10 +1384,10 @@ function mie_total_field_2d(k0::Float64, a::Float64, eps_r::Float64,
         internal_magnitude <= _MIE2D_INTERNAL_SERIES_LIMIT
     for m in eachindex(r_obs)
         incident = if _mie2d_incident_phase_requires_exact(
-                k0, phi_inc, khat, r_obs[m])
+                k0, direction, r_obs[m])
             _mie_incident_phase_big_2d(k0, phi_inc, r_obs[m], m)
         else
-            exp(-im * (k0 * dot(khat, r_obs[m])))
+            _mie2d_incident_phasor(k0, direction, r_obs[m])
         end
         scattered = E_total[m]
         combined = scattered + incident
@@ -1402,15 +1410,13 @@ function mie_total_field_2d(k0::Float64, a::Float64, eps_r::Float64,
             work_units = _mie2d_exceptional_point_work_units(
                 requested_order, eps_r, pec, coefficients)
             point_work = Base.checked_mul(work_units, precision)
-            point_work <= _MAX_MIE2D_EXACT_WORK - exact_total_work ||
-                throw(ArgumentError(
-                    "2D Mie cancelled total fields exceed the exact-work " *
-                    "limit $_MAX_MIE2D_EXACT_WORK"))
-            exact_total_work += point_work
-            combined = _mie_scattered_point_big_2d(
-                k0, a, eps_r, r_obs[m], phi_inc,
-                requested_order, pec, m;
-                coefficients=coefficients, include_incident=true)
+            if point_work <= _MAX_MIE2D_EXACT_WORK - exact_total_work
+                exact_total_work += point_work
+                combined = _mie_scattered_point_big_2d(
+                    k0, a, eps_r, r_obs[m], phi_inc,
+                    requested_order, pec, m;
+                    coefficients=coefficients, include_incident=true)
+            end
         end
         E_total[m] = combined
         isfinite(combined) ||

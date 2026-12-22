@@ -998,6 +998,39 @@ end
             1.0, 1.0, 0.16; nmax=10)) < 2_048
     end
 
+    @testset "Mie series - field maps and conducting surfaces" begin
+        # The total field vanishes at every point of a conductor, however many
+        # points are requested.
+        surface = [Vec2(cos(t), sin(t)) for t in range(0, 2π, length=361)[1:360]]
+        for k0 in (0.1, 1.0, 2.0)
+            total = mie_total_field_2d(
+                k0, 1.0, 1.0, surface; phi_inc=0.3, nmax=25, pec=true)
+            @test maximum(abs, total) < 1e-13
+        end
+
+        # A map with thousands of points far from the axis is the sum of the
+        # scattered field and the plane wave.
+        k0 = 2π
+        points = [Vec2(x, y) for x in range(-15, 15, length=60)
+                  for y in range(-15, 15, length=60) if hypot(x, y) > 5]
+        total = mie_total_field_2d(k0, 5.0, 4.0, points; phi_inc=0.3)
+        scattered = mie_scattered_field_2d(k0, 5.0, 4.0, points; phi_inc=0.3)
+        incident = [cis(-k0 * (cos(0.3) * p[1] + sin(0.3) * p[2])) for p in points]
+        @test total ≈ scattered .+ incident rtol=1e-12
+
+        # A cylinder of the outer medium leaves the incident wave unchanged.
+        # Its phase keeps all digits at any distance.
+        far = [Vec2(d * cos(t), d * sin(t))
+               for d in (1e2, 1e5, 1e9) for t in (0.2, 1.7, 4.0)]
+        wave = setprecision(BigFloat, 256) do
+            sine, cosine = sincos(BigFloat(0.3))
+            [ComplexF64(cis(-BigFloat(k0) *
+                (cosine * BigFloat(p[1]) + sine * BigFloat(p[2])))) for p in far]
+        end
+        @test maximum(abs, mie_total_field_2d(
+            k0, 1.0, 1.0, far; phi_inc=0.3) - wave) < 5e-16
+    end
+
     @testset "MoM vs Mie convergence" begin
         # Circular dielectric cylinder
         # Note: rectangular-grid VIE has non-monotonic convergence for curved

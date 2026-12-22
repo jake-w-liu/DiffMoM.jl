@@ -575,6 +575,12 @@ keywords `phi_inc=0.0`, `nmax=nothing`, `pec=false`,
 
 **Returns:** `Vector{ComplexF64}` of total-field values, length M.
 
+Field maps and points on the surface may have any number of points within
+`max_field_terms`. Where the two fields cancel, as on a conductor, a point is
+evaluated again in extended precision until a fixed amount of work is used up;
+further points of this kind keep the ordinary sum, whose error is of the order
+of 1e-15 times the incident field.
+
 **Example:**
 
 ```julia
