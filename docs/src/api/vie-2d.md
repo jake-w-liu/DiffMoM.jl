@@ -261,7 +261,9 @@ Z[m,n] = delta[m,n] - k0^2 chi[n] D[m,n]
 
 where `D[m,n] = integral_{cell_n} G_2D(r_m, rp) dA'` is the Green's integral matrix
 (off-diagonal via midpoint rule `G_2D(r_m, r_n) * cell_area`, diagonal via
-`self_cell_integral_2d`). For `chi = 0` (free space) the result is the identity.
+`self_cell_integral_2d`). For cells that are not square, the singular part of
+`G_2D` is integrated over the true rectangle, in the cell itself and up to three
+times its longer side away. For `chi = 0` (free space) the result is the identity.
 
 **Parameters:**
 

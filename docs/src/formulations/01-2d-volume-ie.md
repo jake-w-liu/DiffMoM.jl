@@ -197,7 +197,20 @@ implemented as `equivalent_radius(mesh)`. The integral over the disk has a close
 
 This follows from the identity $\frac{d}{du}\!\left[u\,H_1^{(2)}(u)\right] = u\,H_0^{(2)}(u)$, which lets the radial integral $\int_0^{a_\text{eq}} H_0^{(2)}(k\rho)\,\rho\,d\rho$ be done in closed form (the $-2i/\pi$ term comes from the small-argument behavior of $H_1^{(2)}$). The result is finite with nonzero real and imaginary parts, and the function asserts `k > 0` and `a_eq > 0`.
 
-The diagonal of $D$ is the single value $D_\text{self}$, returned by `self_cell_integral_2d(k, a_eq)` (the same for every cell on a uniform grid); the off-diagonals are midpoint values. This is the only singular integration in the formulation.
+For square cells, the diagonal of $D$ is the single value $D_\text{self}$, returned by `self_cell_integral_2d(k, a_eq)` (the same for every cell on a uniform grid); the off-diagonals are midpoint values. This is the only singular integration in the formulation.
+
+### 4.3 Cells That Are Not Square
+
+The disk and the midpoint rule suit square cells. In a long cell, the distance to the observation point changes much more along the cell than its area suggests. Both rules then misjudge $-\ln r/(2\pi)$, the singular part of $G_\text{2D}$: in cells ten times as long as wide, the diagonal alone would be wrong by about 20 %.
+
+The mean value of $\ln r$ over a rectangle has a closed form. For cells that are not square, `assemble_D_matrix` adds the difference to the values of Sections 4.1 and 4.2, for the cell itself and for all cells whose centre is less than three times the longer side away:
+
+```math
+D_{mn} \;\to\; D_{mn} + \frac{A}{2\pi}\left[\,\ln r_{mn} - \frac{1}{A}\int_{\text{cell}_n} \ln|\mathbf{r}_m - \mathbf{r}'|\, dA'\right],
+\qquad r_{mn} = |\mathbf{r}_m - \mathbf{r}_n|.
+```
+
+On the diagonal, the mean value $\ln a_\text{eq} - \tfrac{1}{2}$ over the disk takes the place of $\ln r_{mn}$. Square cells keep the values of Sections 4.1 and 4.2, because both errors are below 1 % there. The remaining part of $G_\text{2D}$ is smooth and still taken at the cell center, so the *longer* side must be small compared with the wavelength in the material. Cells longer than a third of the free-space wavelength are not corrected.
 
 ---
 
@@ -413,9 +426,11 @@ from the operator class alone.
 - **Staircasing.** Curved scatterers are approximated on a Cartesian grid.
   Check a sequence of refinements because the error need not decrease at every
   individual grid size.
-- **Midpoint quadrature.** Off-diagonal $D_{mn}$ uses a single-point rule.
-  Measure convergence as the cell size changes relative to wavelength and
-  source-observer separation.
+- **Midpoint quadrature.** Off-diagonal $D_{mn}$ uses a single-point rule,
+  apart from the shape correction of Section 4.3. Measure convergence as the
+  cell size changes relative to wavelength and source-observer separation. The
+  longer side of a cell decides the accuracy: more cells in the other direction
+  alone do not improve it.
 - **Real contrast only.** `chi` is `Vector{Float64}`; the VIE path models lossless real-$\varepsilon_r$ dielectrics. No lossy or PEC support in the VIE itself (PEC is only in the Mie oracle).
 - **Exterior observation/sources.** Observation points and line sources must lie outside the domain; coincidence with a cell center makes the midpoint Green's evaluation singular.
 - **Mie truncation.** The oracle uses finite order $N$; boundary conditions and coefficient symmetries hold only to truncation accuracy.
@@ -427,6 +442,7 @@ from the operator class alone.
 | `2D Green's function` | $G = (-i/4)H_0^{(2)}(kR)$, symmetry, zero self-sentinel, decay |
 | `Self-cell integral` | finite, nonzero real/imag parts; asserts on $a_\text{eq}\le0$, $k\le0$ |
 | `VIE assembly and solve` | Matrix dimensions and finiteness, conditioning guard, and the $\chi=0$ free-space limit |
+| `Cells that are not square` | entries against a fine subdivision and the thin-strip formula; a slab with one and with eight layers of cells |
 | `Plane wave` / `Line source` | unit-amplitude phase $e^{-ik_0 x}$; line-source decay |
 | `MoM vs Mie convergence` | dielectric-cylinder refinement against the Mie reference |
 | `Mie series - PEC / dielectric` | coefficient identities, boundary fields, and symmetry |

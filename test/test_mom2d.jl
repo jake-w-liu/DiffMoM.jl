@@ -355,6 +355,56 @@ end
         @test vr_free.E_total ≈ E_inc atol=1e-12
     end
 
+    @testset "Cells that are not square" begin
+        # Integral of G over the cell n of a mesh seen from the centre of cell 1,
+        # from its log part over narrow strips and Gauss points for the rest
+        function cell_integral(mesh, k, n)
+            offset = mesh.centers[n] - mesh.centers[1]
+            node = sqrt(0.6)
+            rule = ((-node, 5 / 18), (0.0, 8 / 18), (node, 5 / 18))
+            strips = 4000
+            logarithm = 0.0
+            for strip in 1:strips
+                # The integral of log(r) along x is known in closed form.
+                y = offset[2] + ((strip - 0.5) / strips - 0.5) * mesh.dy
+                along(x) = x * log(hypot(x, y)) - x + y * atan(x / y)
+                logarithm += (along(offset[1] + mesh.dx / 2) -
+                              along(offset[1] - mesh.dx / 2)) / strips
+            end
+            rest(r) = (-im / 4) * besselh(0, 2, k * r) + log(r) / (2π)
+            smooth = sum(
+                wx * wy * rest(hypot(offset[1] + x * mesh.dx / 2 + 1e-9,
+                                     offset[2] + y * mesh.dy / 2))
+                for (x, wx) in rule, (y, wy) in rule)
+            return mesh.cell_area * smooth - mesh.dy * logarithm / (2π)
+        end
+        k0 = 2π
+        for (nx, ny, dx, dy) in ((4, 12, 0.05, 0.005), (12, 4, 0.004, 0.05),
+                                 (6, 6, 0.04, 0.02))
+            mesh = Mesh2D((0.0, nx * dx), (0.0, ny * dy), nx, ny)
+            D = DiffMoM.assemble_D_matrix(mesh, k0)
+            reference = [cell_integral(mesh, k0, n) for n in 1:mesh.ncells]
+            @test maximum(abs, D[1, :] - reference) < 0.004 * abs(reference[1])
+            @test D == transpose(D)
+        end
+
+        # The mean of log(r) over a strip of the length s is log(s/2) - 1.
+        strip = Mesh2D((0.0, 0.1), (0.0, 1e-9), 10, 1)
+        gamma = Float64(Base.MathConstants.eulergamma)
+        @test DiffMoM.assemble_D_matrix(strip, 0.1)[1, 1] / strip.cell_area ≈
+              -(log(0.1 * 0.01 / 4) + gamma - 1) / (2π) - 0.25im rtol=1e-6
+
+        # A thin slab needs only one layer of cells.
+        rim = [5 * Vec2(cos(t), sin(t)) for t in range(0, 2π, length=25)[1:24]]
+        one_layer, eight_layers = map((1, 8)) do layers
+            mesh = Mesh2D((-1.0, 1.0), (-0.005, 0.005), 20, layers)
+            scattered_field_2d(solve_vie_2d(
+                mesh, k0, fill(9.0, mesh.ncells),
+                planewave_2d(mesh, k0, 0.4)), rim)
+        end
+        @test norm(eight_layers - one_layer) < 0.005 * norm(one_layer)
+    end
+
     @testset "Extreme VIE product scaling" begin
         # Every physical input and final result is representable, but k₀²χ
         # overflows and Z⁻¹D underflows if those intermediates are formed.

@@ -312,6 +312,44 @@ function self_cell_integral_2d(k::Float64, a_eq::Float64)
     return _self_cell_integral_big_2d(k, ka, H1)
 end
 
+# Integral of log(r) over the rectangle between the origin and (x, y)
+@inline function _log_rectangle_integral_2d(x::Float64, y::Float64)
+    return x * y * (log(hypot(x, y)) - 1.5) +
+           (x^2 * atan(y / x) + y^2 * atan(x / y)) / 2
+end
+
+# The disk of equal area and the midpoint rule suit square cells.  In a long
+# cell they misjudge -log(r)/(2π), the singular part of G, in the cell itself
+# and in its neighbours.  This is the difference to the mean value over the
+# rectangle n, seen from the centre of cell m.  Square cells do without it.
+function _cell_shape_correction_2d(mesh::Mesh2D, k::Float64, m::Int, n::Int)
+    side = max(mesh.dx, mesh.dy)
+    width, height = mesh.dx / side, mesh.dy / side
+    area = width * height
+    # A cell longer than a third of a wavelength does not resolve the field.
+    floatmin(Float64) <= area < 0.999 && k * side <= 2.0 || return 0.0
+    row_m, column_m = divrem(m - 1, mesh.nx)
+    row_n, column_n = divrem(n - 1, mesh.nx)
+    x, y = abs(column_m - column_n) * width, abs(row_m - row_n) * height
+    distance = hypot(x, y)
+    distance < 3.0 || return 0.0
+    # The mean of log(r) over the disk of radius a is log(a) - 1/2.
+    uncorrected = m == n ? (log(area / π) - 1) / 2 : log(distance)
+    left, right = x - width / 2, x + width / 2
+    lower, upper = y - height / 2, y + height / 2
+    mean = (_log_rectangle_integral_2d(right, upper) -
+            _log_rectangle_integral_2d(left, upper) -
+            _log_rectangle_integral_2d(right, lower) +
+            _log_rectangle_integral_2d(left, lower)) / area
+    return (uncorrected - mean) / (2π)
+end
+
+# Mean value of G over cell n, seen from the centre of another cell m
+@inline function _cell_mean_2d(mesh::Mesh2D, k::Float64, m::Int, n::Int)
+    return _greens_2d_unchecked(mesh.centers[m], mesh.centers[n], k) +
+           _cell_shape_correction_2d(mesh, k, m, n)
+end
+
 """
     assemble_D_matrix(mesh::Mesh2D, k;
                       max_output_bytes=Sys.free_memory())
@@ -321,6 +359,8 @@ Assemble the Green's function integral matrix D where:
 
 For m ≠ n: midpoint approximation D[m,n] ≈ G₂D(r_m, r_n) × A_n
 For m = n: analytical self-cell integral with equivalent circular cell.
+Cells that are not square: the singular part of G₂D is integrated over the true
+rectangle, in the cell itself and up to three times its longer side away.
 """
 function assemble_D_matrix(
         mesh::Mesh2D, k::Float64;
@@ -337,25 +377,31 @@ function assemble_D_matrix(
 end
 
 function _assemble_D_matrix_unchecked(mesh::Mesh2D, k::Float64)
-    N = mesh.ncells
+    N, nx = mesh.ncells, mesh.nx
     A = mesh.cell_area
     a_eq = _equivalent_radius_unchecked(mesh)
-    D_self = self_cell_integral_2d(k, a_eq)
 
     D = Matrix{ComplexF64}(undef, N, N)
 
-    @inbounds for n in 1:N
-        for m in 1:N
-            if m == n
-                D[m, n] = D_self
-            else
-                D[m, n] =
-                    _greens_2d_unchecked(mesh.centers[m], mesh.centers[n], k) * A
+    # Pairs of cells with the same offset have the same entry.  The first
+    # column holds each of these values once.
+    D[1, 1] = self_cell_integral_2d(k, a_eq) +
+              _cell_shape_correction_2d(mesh, k, 1, 1) * A
+    @inbounds for m in 2:N
+        D[m, 1] = _cell_mean_2d(mesh, k, m, 1) * A
+    end
+    all(isfinite, view(D, :, 1)) ||
+        error("assemble_D_matrix produced non-finite matrix entries.")
+    @inbounds for n in 2:N
+        source_row, source_column = divrem(n - 1, nx)
+        m = 0
+        for row in 0:(mesh.ny - 1)
+            first_entry = abs(row - source_row) * nx + 1
+            for column in 0:(nx - 1)
+                m += 1
+                D[m, n] = D[first_entry + abs(column - source_column), 1]
             end
         end
     end
-
-    all(isfinite, D) ||
-        error("assemble_D_matrix produced non-finite matrix entries.")
     return D
 end
