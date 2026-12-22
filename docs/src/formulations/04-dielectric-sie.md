@@ -93,7 +93,7 @@ For a lossy interior the parameters are complex; the square roots above then car
 The diagonal blocks are the EFIE $T$ operator — the same singularity-treated impedance operator used for PEC scattering (see [Assembly and Solve](../api/assembly-solve.md)). For a region with wavenumber $k$ and impedance $\eta$ it is, symbolically,
 
 ```math
-\big(T \mathbf{a}\big)_m = \Big\langle \mathbf{f}_m,\; i k \eta \!\int_\Gamma \! \Big(\mathbf{f}_n + \tfrac{1}{k^2}\nabla(\nabla'\!\cdot\mathbf{f}_n)\Big) G\, dS' \Big\rangle,
+\big(T \mathbf{a}\big)_m = \Big\langle \mathbf{f}_m,\; -i k \eta \!\int_\Gamma \! \Big(\mathbf{f}_n + \tfrac{1}{k^2}\nabla(\nabla'\!\cdot\mathbf{f}_n)\Big) G\, dS' \Big\rangle,
 ```
 
 assembled by `assemble_Z_efie` with built-in self/near singularity treatment. Each region contributes its own $T$ block (one for the exterior wavenumber/impedance, one for the interior), and the diagonal block of each row is a weighted sum of the two:

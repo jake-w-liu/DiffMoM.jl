@@ -300,7 +300,7 @@ Recall from Chapter 2 the mixed‑potential EFIE operator acting on a surface 
 
 ```math
 \mathcal{T}[\mathbf{J}](\mathbf{r}) = -i\omega\mu_0 \int_\Gamma \mathbf{J}(\mathbf{r}')G(\mathbf{r},\mathbf{r}')\,dS'
-+ \frac{i}{\omega\varepsilon_0}\nabla_s\int_\Gamma (\nabla_s'\cdot\mathbf{J}(\mathbf{r}'))G(\mathbf{r},\mathbf{r}')\,dS'.
+- \frac{i}{\omega\varepsilon_0}\nabla_s\int_\Gamma (\nabla_s'\cdot\mathbf{J}(\mathbf{r}'))G(\mathbf{r},\mathbf{r}')\,dS'.
 ```
 
 Applying Galerkin testing with RWG basis functions $\mathbf{f}_m$ and expanding $\mathbf{J}\approx\sum_n I_n\mathbf{f}_n$ yields the matrix element

@@ -102,7 +102,7 @@ The scattered electric field due to a surface current $\mathbf{J}_s$ can be expr
 \begin{aligned}
 \mathbf{A}(\mathbf{r}) &= \mu_0 \int_\Gamma G(\mathbf{r},\mathbf{r}') \mathbf{J}_s(\mathbf{r}') \, dS' \\
 \mathbf{E}^{\text{sca}}(\mathbf{r}) &= -i\omega\mathbf{A}(\mathbf{r}) - \nabla\phi(\mathbf{r}) \\
-\phi(\mathbf{r}) &= \frac{1}{i\omega\epsilon_0} \int_\Gamma G(\mathbf{r},\mathbf{r}') \nabla' \cdot \mathbf{J}_s(\mathbf{r}') \, dS'
+\phi(\mathbf{r}) &= \frac{i}{\omega\epsilon_0} \int_\Gamma G(\mathbf{r},\mathbf{r}') \nabla' \cdot \mathbf{J}_s(\mathbf{r}') \, dS'
 \end{aligned}
 ```
 
@@ -139,7 +139,7 @@ A more computationally friendly form is obtained by integrating the $\nabla\nabl
 ```math
 \begin{aligned}
 \mathbf{E}^{\text{sca}}(\mathbf{r}) = &-i\omega\mu_0 \int_\Gamma G(\mathbf{r},\mathbf{r}') \mathbf{J}_s(\mathbf{r}') \, dS' \\
-&+ \frac{i}{\omega\epsilon_0} \nabla \int_\Gamma G(\mathbf{r},\mathbf{r}') \nabla' \cdot \mathbf{J}_s(\mathbf{r}') \, dS'
+&- \frac{i}{\omega\epsilon_0} \nabla \int_\Gamma G(\mathbf{r},\mathbf{r}') \nabla' \cdot \mathbf{J}_s(\mathbf{r}') \, dS'
 \end{aligned}
 ```
 

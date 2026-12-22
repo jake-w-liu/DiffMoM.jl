@@ -328,7 +328,7 @@ with the $e^{-ikr}$ radial factor pulled out front. The bistatic radar cross
 section follows from the amplitude:
 
 ```math
-\sigma(\hat{\mathbf{r}}) = 4\pi\,\Re\!\left(\mathbf{F}\cdot\mathbf{F}\right).
+\sigma(\hat{\mathbf{r}}) = 4\pi\,\lvert\mathbf{F}(\hat{\mathbf{r}})\rvert^2.
 ```
 
 ---
@@ -587,7 +587,7 @@ the exciting field:
 \frac{\partial J}{\partial \varepsilon_{r,j}}
    = 2\,\Re\!\left(
         \frac{\partial \alpha_j}{\partial \varepsilon_{r,j}}
-        \sum_{i \neq j} \boldsymbol{\lambda}_i \cdot
+        \sum_{i \neq j} \boldsymbol{\lambda}_i^{\dagger}\,
         \mathbf{G}_{ij}\,\mathbf{E}_j
       \right),
 \qquad

@@ -144,14 +144,14 @@ where $k = \omega\sqrt{\mu_0\epsilon_0}$. Using the free-space Green's function 
 
 ```math
 \mathbf{A}(\mathbf{r}) = \mu_0 \int_{\Gamma} G(\mathbf{r},\mathbf{r}')\mathbf{J}(\mathbf{r}')\,dS', \qquad
-\phi(\mathbf{r}) = \frac{1}{i\omega\epsilon_0} \int_{\Gamma} G(\mathbf{r},\mathbf{r}')\nabla'\cdot\mathbf{J}(\mathbf{r}')\,dS'.
+\phi(\mathbf{r}) = \frac{i}{\omega\epsilon_0} \int_{\Gamma} G(\mathbf{r},\mathbf{r}')\nabla'\cdot\mathbf{J}(\mathbf{r}')\,dS'.
 ```
 
 The last expression uses the continuity equation $\nabla'\cdot\mathbf{J} = -i\omega\rho$. Substituting into $\mathbf{E}^{\mathrm{sca}} = -i\omega\mathbf{A} - \nabla\phi$ gives
 
 ```math
 \mathbf{E}^{\mathrm{sca}}(\mathbf{r}) = -i\omega\mu_0 \int_{\Gamma} G(\mathbf{r},\mathbf{r}')\mathbf{J}(\mathbf{r}')\,dS'
-- \nabla \frac{1}{i\omega\epsilon_0} \int_{\Gamma} G(\mathbf{r},\mathbf{r}')\nabla'\cdot\mathbf{J}(\mathbf{r}')\,dS'.
+- \frac{i}{\omega\epsilon_0} \nabla \int_{\Gamma} G(\mathbf{r},\mathbf{r}')\nabla'\cdot\mathbf{J}(\mathbf{r}')\,dS'.
 ```
 
 Applying the gradient operator under the integral and using $\nabla G = -\nabla' G$ (for functions of $\mathbf{r}-\mathbf{r}'$) leads to
@@ -174,7 +174,7 @@ This expression follows directly from the vector potential formulation $\mathbf{
 
 ```math
 \mathbf{A}(\mathbf{r}) = \mu_0 \int_{\Gamma} G(\mathbf{r},\mathbf{r}')\mathbf{J}(\mathbf{r}')\,dS', \qquad
-\phi(\mathbf{r}) = \frac{1}{i\omega\epsilon_0} \int_{\Gamma} G(\mathbf{r},\mathbf{r}')\nabla'\cdot\mathbf{J}(\mathbf{r}')\,dS'.
+\phi(\mathbf{r}) = \frac{i}{\omega\epsilon_0} \int_{\Gamma} G(\mathbf{r},\mathbf{r}')\nabla'\cdot\mathbf{J}(\mathbf{r}')\,dS'.
 ```
 
 The operator $\left[\mathbf{I} + \frac{1}{k^2}\nabla\nabla\right]$ couples the vector and scalar potentials; its action on the Green's function produces both the "identity" term (vector potential) and the "double-gradient" term (scalar potential).
@@ -224,30 +224,22 @@ I = -\iint_{\Gamma\times\Gamma} \big[\nabla_s\cdot\mathbf{f}_m(\mathbf{r})\big]\
 ```
 
 **Second integration by parts** (with respect to $\mathbf{r}'$):
-Now apply the surface divergence theorem to the integral over $\mathbf{r}'$:
+Now replace $\nabla G$ by $-\nabla' G$ and apply the surface divergence theorem to the integral over $\mathbf{r}'$:
 
 ```math
 \int_\Gamma \nabla G(\mathbf{r},\mathbf{r}')\cdot\mathbf{f}_n(\mathbf{r}')\,dS'
-= -\int_\Gamma G(\mathbf{r},\mathbf{r}')\,\nabla_s'\cdot\mathbf{f}_n(\mathbf{r}')\,dS' + \text{boundary term}.
+= -\int_\Gamma \nabla' G(\mathbf{r},\mathbf{r}')\cdot\mathbf{f}_n(\mathbf{r}')\,dS'
+= \int_\Gamma G(\mathbf{r},\mathbf{r}')\,\nabla_s'\cdot\mathbf{f}_n(\mathbf{r}')\,dS' + \text{boundary term}.
 ```
 
-Again the boundary term vanishes. Substituting and using $\nabla G = -\nabla' G$ gives:
-
-```math
-\begin{aligned}
-I &= -\iint_{\Gamma\times\Gamma} \big[\nabla_s\cdot\mathbf{f}_m(\mathbf{r})\big]\,\big[-\int_\Gamma G(\mathbf{r},\mathbf{r}')\,\nabla_s'\cdot\mathbf{f}_n(\mathbf{r}')\,dS'\big]\,dS \\
-&= +\iint_{\Gamma\times\Gamma} \big[\nabla_s\cdot\mathbf{f}_m(\mathbf{r})\big]\,G(\mathbf{r},\mathbf{r}')\,\big[\nabla_s'\cdot\mathbf{f}_n(\mathbf{r}')\big]\,dS\,dS'.
-\end{aligned}
-```
-
-Thus we obtain the final result:
+Again the boundary term vanishes. Substituting this into $I$ gives the final result:
 
 ```math
 \iint_{\Gamma\times\Gamma} \mathbf{f}_m(\mathbf{r})\cdot\nabla\nabla G(\mathbf{r},\mathbf{r}')\,\mathbf{f}_n(\mathbf{r}')\,dS\,dS'
 = -\iint_{\Gamma\times\Gamma} \big[\nabla_s\cdot\mathbf{f}_m(\mathbf{r})\big]\,G(\mathbf{r},\mathbf{r}')\,\big[\nabla_s'\cdot\mathbf{f}_n(\mathbf{r}')\big]\,dS\,dS',
 ```
 
-where the overall minus sign comes from the fact that we started with $\nabla\nabla G$ and ended with a positive expression, but the original EFIE operator has a minus sign in front of the scalar potential term (see Section 3.2).
+where the minus sign comes from the first integration by parts. In the second one, the sign of $\nabla G = -\nabla' G$ and that of the integration by parts cancel.
 
 
 ### 3.4 Mixed-Potential Matrix Element
