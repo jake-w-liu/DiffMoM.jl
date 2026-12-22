@@ -40,6 +40,14 @@ const _DEFAULT_MAX_BLOCK_DIAG_EXACT_WORK = 20_000_000
     end
 end
 
+"""
+    AbstractPreconditionerData
+
+Supertype of the preconditioners for GMRES. [`build_nearfield_preconditioner`](@ref)
+and [`build_block_diag_preconditioner`](@ref) return its subtypes, and
+[`solve_forward`](@ref) and [`solve_gmres`](@ref) take them with the keyword
+`preconditioner`.
+"""
 abstract type AbstractPreconditionerData end
 
 """

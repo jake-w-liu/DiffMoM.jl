@@ -391,24 +391,56 @@ function make_multi_excitation(excitations, weights=nothing)
 end
 
 # Helper functions
+"""
+    make_delta_gap(edge, voltage, gap_length)
+
+Create a [`DeltaGapExcitation`](@ref) across the RWG edge `edge`. `voltage` is
+in volts. `gap_length` is a positive length in meters without effect on the
+result.
+"""
 function make_delta_gap(edge, voltage, gap_length)
     excitation = DeltaGapExcitation(edge, voltage, gap_length)
     _validate_excitation_model(excitation)
     return excitation
 end
 
+"""
+    make_dipole(position, moment, orientation, type, frequency=1e9)
+
+Create a [`DipoleExcitation`](@ref). `type` is `:electric` or `:magnetic`, and
+`moment` is the complex moment in C·m or A·m². The moment alone determines the
+field. `orientation` is a unit vector that is stored with the source. The
+frequency is in Hz.
+"""
 function make_dipole(position, moment, orientation, type, frequency=1e9)
     excitation = DipoleExcitation(position, moment, orientation, type, frequency)
     _validate_excitation_model(excitation)
     return excitation
 end
 
+"""
+    make_loop(center, normal, radius, current, frequency=1e9)
+
+Create a [`LoopExcitation`](@ref), a circular loop with the unit vector
+`normal`. It radiates like a magnetic dipole with the moment
+`current * π * radius^2 * normal`, so the radius must be small compared with the
+wavelength. The current is in amperes and the frequency in Hz.
+"""
 function make_loop(center, normal, radius, current, frequency=1e9)
     excitation = LoopExcitation(center, normal, radius, current, frequency)
     _validate_excitation_model(excitation)
     return excitation
 end
 
+"""
+    make_monopole(position, axis, height, amplitude, frequency=1e9;
+                  include_image=true)
+
+Create a [`MonopoleExcitation`](@ref) with its foot at `position`. `axis` may
+have any length. With `include_image=true`, the source stands on an infinite
+conducting plane. With `include_image=false`, it is the bare wire for a ground
+plane that is part of the mesh.
+"""
 make_monopole(position, axis, height, amplitude, frequency=1e9;
               include_image::Bool = true) =
     MonopoleExcitation(position, axis, height, amplitude, frequency;

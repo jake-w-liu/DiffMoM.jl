@@ -313,7 +313,17 @@ struct TriMesh
     tri::Matrix{Int}            # (3, Nt) 1-based vertex indices per triangle
 end
 
+"""
+    nvertices(mesh)
+
+Number of vertices of a triangle mesh.
+"""
 nvertices(m::TriMesh) = size(m.xyz, 2)
+"""
+    ntriangles(mesh)
+
+Number of triangles of a triangle mesh.
+"""
 ntriangles(m::TriMesh) = size(m.tri, 2)
 
 """

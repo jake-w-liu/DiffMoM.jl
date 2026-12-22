@@ -486,6 +486,14 @@ end
 
 const _SUM_Q_SCALED_OUTPUT_FALLBACK_PRECISION = 4352
 
+"""
+    SumQMatrix(A, B)
+
+Sum of two objective matrices of the same size. The product with a vector applies
+one matrix after the other, so the sum itself is not formed.
+[`build_multiangle_configs`](@ref) uses it for the total RCS with
+`matrix_free_Q=true`.
+"""
 struct SumQMatrix{A<:AbstractMatrix{ComplexF64},B<:AbstractMatrix{ComplexF64}} <: AbstractMatrix{ComplexF64}
     A::A
     B::B

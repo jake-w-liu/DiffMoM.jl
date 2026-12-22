@@ -310,6 +310,12 @@ struct TensorPermeability3D
     end
 end
 
+"""
+    MagneticMaterial3D(eps_model, mu_model)
+
+Medium with a permittivity model and a permeability model. `material_epsr_3d`
+evaluates the first one and `material_mur_3d` the second one.
+"""
 struct MagneticMaterial3D{TE,TM}
     eps_model::TE
     mu_model::TM

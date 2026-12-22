@@ -244,6 +244,12 @@ end
     return kernel_scale <= component_limit / transformed_dipole_scale
 end
 
+"""
+    fft_dda_kernel_3d(grid, k0; max_storage_bytes=Sys.free_memory())
+
+Compute the [`FFTDDAKernel3D`](@ref) of a voxel grid for the free-space
+wavenumber `k0`. It does not depend on the material.
+"""
 function fft_dda_kernel_3d(
         grid::VoxelGrid3D, k0::Real;
         max_storage_bytes::Integer=_default_max_dense_payload_bytes())
@@ -431,6 +437,13 @@ LinearAlgebra.mul!(y::AbstractVector{ComplexF64},
     return _em_interaction_apply_3d(r, origin, k, q, m, eta0)
 end
 
+"""
+    fft_em_dda_kernel_3d(grid, k0; eta0=376.730313668,
+                         max_storage_bytes=Sys.free_memory())
+
+Compute the [`FFTEMDDAKernel3D`](@ref) of a voxel grid for the free-space
+wavenumber `k0` and impedance `eta0`. It does not depend on the material.
+"""
 function fft_em_dda_kernel_3d(
         grid::VoxelGrid3D, k0::Real;
         eta0::Real=_ETA0_DDA,

@@ -24,6 +24,13 @@ const _MLFMA_NEARFIELD_ENTRY_BYTES =
 
 # ─── Spherical sampling ─────────────────────────────────────────
 
+"""
+    SphereSampling
+
+Directions and weights for the integration over the unit sphere in the MLFMA.
+For the truncation order `L`, the rule has `L + 1` Gauss-Legendre points in
+`cos(θ)` and `2L + 2` equidistant points in `φ`. `khat[:, q]` is direction `q`.
+"""
 struct SphereSampling
     L::Int                    # truncation order
     ntheta::Int
@@ -1739,6 +1746,15 @@ end
 
 # ─── MLFMAOperator ──────────────────────────────────────────────
 
+"""
+    MLFMAOperator
+
+System matrix of the EFIE, MFIE, or CFIE in the form of the multilevel fast
+multipole algorithm, built by [`build_mlfma_operator`](@ref). `Z_near` stores
+the elements between neighboring leaf boxes. Everything else is evaluated in
+`mul!`, which supports the operator and its adjoint. `A[i, j]` works too, but it
+needs a complete product.
+"""
 struct MLFMAOperator <: AbstractMatrix{ComplexF64}
     octree::Octree
     Z_near::SparseMatrixCSC{ComplexF64,Int}
@@ -1814,6 +1830,11 @@ MLFMAOperator(
     _DEFAULT_MAX_MLFMA_EXACT_COMBINE_WORK,
 )
 
+"""
+    MLFMAAdjointOperator
+
+Conjugate transpose of an [`MLFMAOperator`](@ref), returned by `adjoint(A)`.
+"""
 struct MLFMAAdjointOperator <: AbstractMatrix{ComplexF64}
     op::MLFMAOperator
 end

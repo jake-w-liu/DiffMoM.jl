@@ -44,7 +44,7 @@ nonpublic_qualified_accesses = Set(
     if !access.public_access
 )
 @test nonpublic_qualified_accesses == Set(_NONPUBLIC_QUALIFIED_ACCESS_ALLOWLIST)
-@test Docs.hasdoc(DiffMoM, :planewave_dda_3d)
+@test Docs.undocumented_names(DiffMoM) == [:DiffMoM]
 # A docstring belongs to the definition right below it. A helper that is written
 # between the two takes the text away from the public function.
 misplaced_docstrings = [

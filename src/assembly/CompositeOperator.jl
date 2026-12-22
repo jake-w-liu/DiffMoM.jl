@@ -72,6 +72,12 @@ function ImpedanceLoadedOperator(Z_base::AbstractMatrix{ComplexF64},
     return ImpedanceLoadedOperator(Z_base, Mp, theta, false)
 end
 
+"""
+    ImpedanceLoadedAdjointOperator
+
+Conjugate transpose of an [`ImpedanceLoadedOperator`](@ref), returned by
+`adjoint(A)`. It shares the data of its parent and supports `mul!`.
+"""
 struct ImpedanceLoadedAdjointOperator{T<:AbstractMatrix{ComplexF64},
                                        S<:AbstractMatrix} <: AbstractMatrix{ComplexF64}
     parent::ImpedanceLoadedOperator{T,S}

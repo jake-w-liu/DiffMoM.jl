@@ -16,6 +16,13 @@ export assemble_pmchwt_3d, assemble_muller_3d, solve_dielectric_sie_3d
 export farfield_dielectric_sie_3d, scattered_fields_dielectric_sie_3d
 export interior_fields_dielectric_sie_3d, absorbed_power_dielectric_sie_3d
 
+"""
+    DielectricMedium3D
+
+Homogeneous medium with relative permittivity `eps_r`, relative permeability
+`mu_r`, wavenumber `k`, and wave impedance `eta`. Create it with
+[`dielectric_medium_3d`](@ref).
+"""
 struct DielectricMedium3D
     eps_r::ComplexF64
     mu_r::ComplexF64
@@ -23,6 +30,15 @@ struct DielectricMedium3D
     eta::ComplexF64
 end
 
+"""
+    DielectricSIEResult3D
+
+Result of [`solve_dielectric_sie_3d`](@ref). `J` and `M` are the coefficients of
+the electric and magnetic surface currents. `A` is the system matrix or its
+matrix-free operator, and `rhs` is the right-hand side. `A_LU` holds the
+factorization of a direct solution and `stats` the statistics of GMRES; the other
+one is `nothing`. `exterior` and `interior` describe the two media.
+"""
 struct DielectricSIEResult3D{TA<:AbstractMatrix{ComplexF64},TLU,TStats}
     J::Vector{ComplexF64}
     M::Vector{ComplexF64}
@@ -36,6 +52,13 @@ struct DielectricSIEResult3D{TA<:AbstractMatrix{ComplexF64},TLU,TStats}
     interior::DielectricMedium3D
 end
 
+"""
+    MatrixFreeMagneticFieldOperator3D
+
+Matrix-free form of the operator `K` of
+[`assemble_magnetic_field_operator_3d`](@ref), built by
+[`matrixfree_magnetic_field_operator_3d`](@ref).
+"""
 struct MatrixFreeMagneticFieldOperator3D{
         TRWG<:RWGData} <: AbstractMatrix{ComplexF64}
     mesh::TriMesh
@@ -65,6 +88,13 @@ const _MFIE_MATVEC_FALLBACK_PRECISION_3D = 4352
 const _DEFAULT_MAX_SURFACE_NEAR_PAIRS_3D = 20_000_000
 const _SURFACE_EMPTY_VECTOR_BYTES_3D = Base.summarysize(Vec3[])
 
+"""
+    MatrixFreeDielectricSIE3D
+
+Matrix-free form of the system matrix of [`assemble_dielectric_sie_3d`](@ref)
+for the stacked coefficients `[J; M]`, built by
+[`matrixfree_dielectric_sie_operator_3d`](@ref).
+"""
 mutable struct MatrixFreeDielectricSIE3D{
         TZe<:MatrixFreeEFIEOperator,
         TZh<:MatrixFreeEFIEOperator,
@@ -193,6 +223,14 @@ function _dielectric_medium_bigfloat_3d(k0::Float64, eta0::Float64,
     end
 end
 
+"""
+    dielectric_medium_3d(k0, eps_r=1, mu_r=1; eta0=376.730313668)
+
+Create a [`DielectricMedium3D`](@ref) with the wavenumber `k0*sqrt(eps_r*mu_r)`
+and the wave impedance `eta0*sqrt(mu_r/eps_r)`. `k0` and `eta0` are those of free
+space. In a lossy medium, `eps_r` and `mu_r` have negative imaginary parts, and
+so has the wavenumber.
+"""
 function dielectric_medium_3d(k0::Real, eps_r=1.0 + 0im, mu_r=1.0 + 0im;
                               eta0::Real=_ETA0_DDA)
     k0f = Float64(k0)
@@ -642,6 +680,15 @@ function assemble_magnetic_field_operator_3d(mesh::TriMesh, rwg::RWGData, k;
     return K
 end
 
+"""
+    matrixfree_magnetic_field_operator_3d(mesh, rwg, k; quad_order=3,
+                                          singular_quad_order=7,
+                                          max_cache_bytes=Sys.free_memory(),
+                                          max_near_pairs=20_000_000)
+
+Build the operator of [`assemble_magnetic_field_operator_3d`](@ref) without
+storing its matrix. The keywords have the same meaning as in that function.
+"""
 function matrixfree_magnetic_field_operator_3d(mesh::TriMesh, rwg::RWGData, k;
                                                quad_order::Int=3,
                                                singular_quad_order::Int=7,
@@ -1124,6 +1171,15 @@ function _surface_sie_gram_coefficients_3d(coefficients::NTuple{4,ComplexF64})
     return electric, magnetic
 end
 
+"""
+    matrixfree_dielectric_sie_operator_3d(mesh, rwg, k0, epsr_in; mur_in=1,
+                                          epsr_ext=1, mur_ext=1,
+                                          formulation=:pmchwt, ...)
+
+Build the operator of [`assemble_dielectric_sie_3d`](@ref) without storing its
+matrix. The media, the formulation, and the quadrature orders are given as in
+that function. `solve_dielectric_sie_3d` uses the operator with `solver=:gmres`.
+"""
 function matrixfree_dielectric_sie_operator_3d(mesh::TriMesh, rwg::RWGData,
                                                k0::Real, epsr_in=1.0 + 0im;
                                                mur_in=1.0 + 0im,
@@ -1659,12 +1715,22 @@ function assemble_dielectric_sie_3d(mesh::TriMesh, rwg::RWGData, k0::Real,
     return A
 end
 
+"""
+    assemble_pmchwt_3d(mesh, rwg, k0, epsr_in; kwargs...)
+
+[`assemble_dielectric_sie_3d`](@ref) with `formulation=:pmchwt`.
+"""
 assemble_pmchwt_3d(mesh::TriMesh, rwg::RWGData, k0::Real, epsr_in=1.0 + 0im; kwargs...) =
     assemble_dielectric_sie_3d(mesh, rwg, k0, epsr_in; formulation=:pmchwt, kwargs...)
 
 # Second-kind Müller system: μ/ε-weighted diagonal T and off-diagonal K
 # blocks, weighted RHS, and the n̂× Gram identity residue omitted by the
 # principal-value K operator.
+"""
+    assemble_muller_3d(mesh, rwg, k0, epsr_in; kwargs...)
+
+[`assemble_dielectric_sie_3d`](@ref) with `formulation=:muller`.
+"""
 assemble_muller_3d(mesh::TriMesh, rwg::RWGData, k0::Real, epsr_in=1.0 + 0im; kwargs...) =
     assemble_dielectric_sie_3d(mesh, rwg, k0, epsr_in; formulation=:muller, kwargs...)
 

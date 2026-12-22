@@ -762,6 +762,14 @@ Base.eltype(::MatrixFreeEFIEOperator{T}) where {T} = T
 Base.size(A::MatrixFreeEFIEAdjointOperator) = size(A.op)
 Base.eltype(::MatrixFreeEFIEAdjointOperator{T}) where {T} = T
 
+"""
+    efie_entry(A, m, n)
+
+Element `Z[m, n]` of the EFIE matrix. It is integrated when the function is
+called, so no matrix is needed. `A` is a matrix-free EFIE operator, or an ACA
+operator of the EFIE, for which the result does not contain the compression
+error.
+"""
 function efie_entry(A::MatrixFreeEFIEOperator, m::Int, n::Int)
     return _efie_entry(A.cache, m, n)
 end

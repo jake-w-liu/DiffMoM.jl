@@ -332,6 +332,11 @@ function VoxelGrid3D(x_range::Tuple{<:Real,<:Real},
                        x1, y1, z1)
 end
 
+"""
+    make_voxel_grid_3d(x_range, y_range, z_range, nx, ny, nz; kwargs...)
+
+Create a [`VoxelGrid3D`](@ref). The arguments are those of its constructor.
+"""
 make_voxel_grid_3d(
         x_range, y_range, z_range, nx::Int, ny::Int, nz::Int; kwargs...) =
     VoxelGrid3D(x_range, y_range, z_range, nx, ny, nz; kwargs...)

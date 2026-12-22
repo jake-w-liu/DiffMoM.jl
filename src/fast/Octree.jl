@@ -6,6 +6,14 @@
 
 export Octree, OctreeBox, OctreeLevel, build_octree
 
+"""
+    OctreeBox
+
+Box of one level of an [`Octree`](@ref). `bf_range` is the range of its basis
+functions in `perm` for a leaf box and empty for all others. `interaction_list`
+contains the boxes of the same level whose parents are neighbors but which are
+not neighbors themselves.
+"""
 struct OctreeBox
     id::Int                         # 1-based index within level
     ijk::NTuple{3,Int}              # integer grid position (0-based)
@@ -18,6 +26,12 @@ struct OctreeBox
     interaction_list::Vector{Int}   # same-level far-interaction box IDs
 end
 
+"""
+    OctreeLevel
+
+One level of an [`Octree`](@ref) with its non-empty boxes. `ijk_map` returns the
+number of the box at an integer position.
+"""
 struct OctreeLevel
     id::Int                         # 1 = root (coarsest), nLevels = leaf (finest)
     edge_length::Float64
@@ -25,6 +39,13 @@ struct OctreeLevel
     ijk_map::Dict{NTuple{3,Int}, Int}  # (i,j,k) → box index
 end
 
+"""
+    Octree
+
+Tree of cubic boxes over the centers of the RWG functions, built by
+[`build_octree`](@ref). `levels[1]` is the root and `levels[nLevels]` holds the
+leaf boxes. The functions of a leaf box are `perm[box.bf_range]`.
+"""
 struct Octree
     nLevels::Int
     levels::Vector{OctreeLevel}     # levels[1] = root, levels[nLevels] = leaf
