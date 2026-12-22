@@ -183,20 +183,15 @@ end
     # Every archived native response in test/fixtures/native_gndref_probes
     # was produced by the installed Sonnet Lite 18.53 engine. The probe
     # matrix covers AUTO/FLOAT resolution, per-pin forced directions,
-    # lossy and free-space covers, and signed FLOAT pairs. Open-boundary
-    # cases carry a documented residual gate; all others stay below 0.02.
+    # lossy and free-space covers, and signed FLOAT pairs.
     fixture=joinpath(@__DIR__,"fixtures","native_gndref_probes")
-    # Free-space/open-boundary covers carry the documented half-space
-    # residual (~0.05 complex, verified identical cover selection via the
-    # forced-direction native control); all other gates stay below 0.02.
-    openresidual=Dict("boxauto_freetop"=>.06,"forced_below_freetop"=>.06)
     for name in sort([splitext(f)[1] for f in readdir(fixture) if endswith(f,".son")])
         project=read_sonnet_project(joinpath(fixture,name*".son"))
         if isfile(joinpath(fixture,name*".native.s2p"))
             native=only(planar_read_touchstone(joinpath(fixture,name*".native.s2p");nports=2).s)
             actual=solve_sonnet_project(project,1e9;raw=true)
-            @test abs(actual.s[2,1]-native[2,1])<get(openresidual,name,.02)
-            @test abs(actual.s[1,1]-native[1,1])<get(openresidual,name,.02)
+            @test abs(actual.s[2,1]-native[2,1])<.02
+            @test abs(actual.s[1,1]-native[1,1])<.02
         else
             @test_throws ArgumentError solve_sonnet_project(project,1e9;raw=true)
         end

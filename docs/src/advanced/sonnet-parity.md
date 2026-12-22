@@ -191,8 +191,9 @@ is inert and each pin resolves its cover from its own `EXSMDP` record
 (forced `ABOVE`/`BELOW`, else nearest conductive — distance dominates
 loss, non-conductive covers skip, ties take the bottom cover). Mixed
 resolved covers and forced free-space covers reject with the native
-diagnostics; free-space covers map to the open termination. `GNDREF
-FLOAT`, and `AUTO` on a ground-free model (IDEAL R/L/C, NONE), resolve
+diagnostics. A free-space cover is solved as its constant 376.73 Ω sheet
+and takes no return via. `GNDREF FLOAT`, and `AUTO` on a ground-free
+model (IDEAL R/L/C, NONE), resolve
 to the shared floating local ground: signed pin pairs form one
 differential source, unpaired positive pins share the component common,
 and a negative-pin model terminal attaches to that isolated common so
@@ -219,12 +220,10 @@ the pin's own bridge node and the component common — solved responses are
 bit-identical to the unsigned two-pin attach, and Lite ingests the signed
 FLOAT file-model grammar up to its data-file license wall (fixture
 `native_signed_model_pins`; anchored by the installed rfid_tag_pro FLOAT
-component's {+1,-1} pins). Twenty-five projects match the native
-loaded response within complex error 0.02 (typical 0.004), the two
-native-error cases reject identically, and the two open-cover cases
-keep a 0.052 residual attributable to the open-boundary model (cover
-selection itself verified identical to a forced-direction native
-control). The via-mode pin-feed residual has been fully characterized
+component's {+1,-1} pins). Twenty-seven projects match the native
+loaded response within complex error 0.02 (typical 0.004), and the two
+native-error cases reject identically. The via-mode pin-feed residual
+has been fully characterized
 against Lite 18.53 non-de-embedded solves: literal via-column controls
 on the same box/stack match Lite to ~7e-5 while component pins carry a
 bounded imaginary-dominant residual proportional to frequency

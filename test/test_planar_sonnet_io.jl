@@ -317,10 +317,13 @@ end
     @test sonnet_metal_zs(p,["Sheet","1","RES","2"],1e9)==2+0im
     @test sonnet_metal_zs(p,["Sense","1","SEN","1000000"],1e9)==im*1e6
     @test sonnet_metal_zs(p,["PEC","1","SUP","0","0","0","0"],1e9)==0im
+    # A native Free Space cover is one sheet impedance for every box mode, and a
+    # cover that carries no current is a magnetic wall.
     space=["Free Space","0","FREESPACE","376.7303136","0","0","0"]
     termination=DiffMoM._sonnet_termination(p,space,1e9,Dict{String,Float64}())
-    @test termination===DiffMoM.TERM_SPACE
-    @test termination.kind==DiffMoM.TERM_OPEN
+    @test termination.kind==DiffMoM.TERM_SURFACE && termination.zs==376.7303136
+    @test DiffMoM._sonnet_termination(p,["Open","0","NAT","INF","0"],1e9,
+        Dict{String,Float64}()).kind==DiffMoM.TERM_PMC
     @test_throws ArgumentError sonnet_metal_zs(p,space,1e9)
     @test sonnet_metal_zs(p,["PEC","1","NOR","INF",".5","0"],1e9)==0im
     @test imag(sonnet_metal_zs(p,["Kinetic","1","SUP","0","0","0",".11"],1e9))≈2pi*1e9*.11e-12

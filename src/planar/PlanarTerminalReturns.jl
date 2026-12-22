@@ -1,5 +1,8 @@
 export planar_terminal_returns
 
+_planar_ground_cover(cover)=cover.kind in (TERM_PEC,TERM_SURFACE) &&
+    !_planar_free_space_sheet(cover)
+
 """Construct physical box-cover return paths for open-edge terminals.
 `terminals` contains `PlanarPort(...,:terminal_x/:terminal_y,...)` contracts;
 the input problem retains its existing ports and conductor geometry.
@@ -7,8 +10,9 @@ Each pad's metal-adjacent edge cells receive uniform+tapered reference
 via columns to an unobstructed conductive cover. `ground_direction`
 selects each terminal's reference: `:below`/`:above` force a cover and
 `:auto` selects the nearest available conductive cover. A per-terminal
-vector may mix modes. PMC and free-space covers never accept a via;
-lossy surface-impedance covers do.
+vector may mix modes. PMC and free-space covers (an open face or a sheet
+with the wave impedance of free space) never accept a via; lossy
+surface-impedance covers do.
 
 Returns `problem,contraction,z0,paths`. The contraction maps one voltage
 per original port/terminal into the physical raw via sources. For a
@@ -88,7 +92,7 @@ function planar_terminal_returns(prob::PlanarProblem,terminals::AbstractVector{P
         candidates=Tuple{Float64,Symbol,UnitRange{Int}}[]
         for direction in (dirs[k]===:auto ? (:below,:above) : (dirs[k],))
             cover=direction===:below ? prob.stack.bottom : prob.stack.top
-            cover.kind in (TERM_PEC,TERM_SURFACE) || continue
+            _planar_ground_cover(cover) || continue
             layers=direction===:below ? (1:interface) : (interface+1:L)
             isempty(layers) && continue
             function clear_path()

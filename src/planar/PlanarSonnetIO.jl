@@ -1240,15 +1240,14 @@ function sonnet_planar_circuit(p::SonnetNetlistProject;project_response=nothing,
     return final
 end
 
+# A native free-space cover is a sheet of 376.73 ohms per square for every box
+# mode, not an open half-space.
 function _sonnet_termination(p,metal,freq,vars)
     length(metal)>=3 || throw(ArgumentError("incomplete box-cover material"))
-    model=metal[3]
-    model=="FREESPACE" && return TERM_SPACE
     zs=sonnet_metal_zs(p,metal,freq;variables=vars,cover=true)
     iszero(zs) && return TERM_GND
-    # An infinite cover impedance is an open face: the lid does not
-    # conduct, so the box terminates to free space there.
-    isfinite(zs) || return TERM_SPACE
+    # Without surface current the tangential magnetic field vanishes.
+    isfinite(zs) || return PlanarTerminator(TERM_PMC)
     return PlanarTerminator{ComplexF64}(TERM_SURFACE,zs,1+0im,1+0im)
 end
 

@@ -437,7 +437,7 @@ function sonnet_component_files(p::SonnetProject,frequency::Real;
     # free-space covers are skipped by direction resolution). Components
     # that resolve to the floating local ground need no conductive cover.
     if any(component->!_sonnet_component_floating(p,component),p.components)
-        any(cover->_sonnet_termination(p,cover,f,variables).kind in (TERM_PEC,TERM_SURFACE),
+        any(cover->_planar_ground_cover(_sonnet_termination(p,cover,f,variables)),
             (p.top,p.bottom)) ||
             throw(ArgumentError("box-referenced model pins need at least one conductive cover"))
     end

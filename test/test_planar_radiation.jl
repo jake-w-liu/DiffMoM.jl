@@ -141,6 +141,11 @@ end
     @test_throws ArgumentError planar_farfield(prob,X,f;max_bytes=1)
     @test_throws ArgumentError planar_farfield(prob,X,0.)
     @test_throws ArgumentError planar_radiation_stack(prob.stack;top=PlanarTerminator(TERM_SURFACE))
+    # A cover sheet of 376.73 ohms radiates like the open face it stands for.
+    sheet=PlanarTerminator{ComplexF64}(TERM_SURFACE,376.7303136,1.,1.)
+    covered=PlanarStackup(prob.stack.layers,prob.stack.bottom,sheet,prob.stack.a,prob.stack.b)
+    @test planar_radiation_stack(covered).top===TERM_SPACE
+    @test planar_radiation_stack(covered).bottom===prob.stack.bottom
     @test_throws ArgumentError planar_radiation_stack(prob.stack;top=PlanarTerminator{ComplexF64}(TERM_OPEN,0.,1-.1im,1.))
     mktempdir() do dir
         file=joinpath(dir,"radiation.csv");write_planar_radiation_csv(file,pat)

@@ -243,8 +243,10 @@ end
     @test DiffMoM._sonnet_files_contract(project,floatingcomp)===nothing
     bad=deepcopy(project);pin=first(filter(r->first(r.tokens)=="SMDP",bad.components[1]));pin.tokens[7]="2"
     @test_throws ArgumentError sonnet_component_files(bad,300e6)
-    bad=deepcopy(project);bad.top[3]=bad.bottom[3]="FREESPACE"
-    @test_throws ArgumentError sonnet_component_files(bad,300e6)
+    bad=deepcopy(project)
+    foreach(cover->splice!(cover,3:length(cover),["FREESPACE","376.7303136","0","0","0"]),(bad.top,bad.bottom))
+    e=try sonnet_component_files(bad,300e6);nothing catch error;error end
+    @test e isa ArgumentError && occursin("at least one conductive cover",sprint(showerror,e))
     bad=deepcopy(project);slot=findfirst(r->r.tokens==["END","SMDFILES"],bad.records)
     insert!(bad.records,slot,SonnetRecord(700,["1","device_model.s2p"]))
     @test_throws ArgumentError sonnet_component_files(bad,300e6)

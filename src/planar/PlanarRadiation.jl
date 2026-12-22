@@ -28,12 +28,17 @@ function _planar_radiation_power(value,label="accepted power")
     return stored
 end
 
+# A cover sheet with the impedance of free space radiates like the open
+# half-space it stands for.
+_planar_radiation_face(term)=_planar_free_space_sheet(term) ? TERM_SPACE : term
+
 """Choose the infinite-layer radiation environment independently of the
 current solve. PEC terminations represent infinite ground planes. Open
-terminations specify lossless exterior media. A native resistive
-`FREESPACE` cover can explicitly be replaced with `top=TERM_SPACE` (or
-`bottom=TERM_SPACE`) for current-based far-field postprocessing."""
-function planar_radiation_stack(stack::PlanarStackup;bottom=stack.bottom,top=stack.top)
+terminations specify lossless exterior media. A resistive native
+`FREESPACE` cover becomes `TERM_SPACE`, the open half-space it stands for,
+unless `top` or `bottom` names another exterior medium."""
+function planar_radiation_stack(stack::PlanarStackup;
+        bottom=_planar_radiation_face(stack.bottom),top=_planar_radiation_face(stack.top))
     result=PlanarStackup(stack.layers,bottom,top,stack.a,stack.b)
     planar_validate(result)
     for term in (result.bottom,result.top)

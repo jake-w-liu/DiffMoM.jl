@@ -245,7 +245,7 @@ zero, as it does for absent fields — trailing tokens are inert, signed
 entries normalize to their magnitudes (the signed-coth law is
 rrf-symmetric and a negative rdc tracks the magnitude within the parity
 gate), and `INF` marks an open film: an INF sheet contributes no metal
-cells and an INF cover terminates to free space. `NAT` on a via record
+cells and an INF cover is a magnetic wall. `NAT` on a via record
 fails the native parser ("wrong material type"), matching the importer's
 rejection. Verified against Lite 18.53 replays of the installed
 `mems_switch` example's `NAT 0.035 1.287e-05` Nickel record — where

@@ -201,6 +201,15 @@ end
     # the magnitude-normalized film within the parity gate.
     @test maximum(abs,results["nneg2"].s-results["nat_ni"].s)<=1e-6
     @test maximum(abs,results["nneg1"].s-results["nat_ni"].s)<=.01
+    # An INF cover carries no current: a magnetic wall. Compared with the
+    # conducting cover it changes the through response like the native engine.
+    through(name)=solve_sonnet_project(read_sonnet_project(joinpath(fixture,name*".son")),1e9;
+        raw=true,grid=(40,40),mx=160,my=160,method=:dense_fft).s[2,1]
+    function native_through(name)
+        reference=planar_read_touchstone(joinpath(fixture,name*".native.s2p"))
+        return reference.s[findfirst(≈(1e9),reference.frequencies)][2,1]
+    end
+    @test through("natcinf")-through("natcov")≈native_through("natcinf")-native_through("natcov") rtol=.02
     # A zero-field record is a perfect conductor, distinct from the lossy
     # Rdc/Rrf film.
     @test maximum(abs,results["nzz"].s-results["nat_ni"].s)>=1e-4

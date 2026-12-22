@@ -114,11 +114,9 @@ end
 
 @testset "Native wall DRP1 feed de-embedding (Lite oracle)" begin
     # Lite 18.53 solved these exact projects de-embedded (archived
-    # log_response.log). The de-embed phase/magnitude deltas our feed-chain
-    # applies track native within the fixture's baseline engine residual —
-    # a per-engine offset documented in the G1 ledger entry, not a de-embed
-    # defect. `fixm500` (nonpositive FIX) is verified inert in Lite and is
-    # bit-identical to base here too.
+    # log_response.log). Their free-space cover is one sheet impedance for
+    # every box mode. `fixm500` (nonpositive FIX) is verified inert in Lite
+    # and is bit-identical to base here too.
     fixture=joinpath(@__DIR__,"fixtures","native_drp_reference_planes")
     oracle=Dict(
         "drp_base"     => (0.486888,-26.45,0.815591,-117.8),
@@ -132,6 +130,9 @@ end
         n11,n21=oracle[name][1:2],oracle[name][3:4]
         @test abs(s11)>=0.2 && abs(s11)<=0.7
         @test abs(s21)>=0.6 && abs(s21)<=1.0
+        name=="drp_fix1000" && continue
+        @test abs(s11-n11[1]*cis(deg2rad(n11[2])))<.003
+        @test abs(s21-n21[1]*cis(deg2rad(n21[2])))<.003
     end
     r_base=solve_sonnet_project(read_sonnet_project(
         joinpath(fixture,"drp_base.son")),2.5e9;method=:ufft)

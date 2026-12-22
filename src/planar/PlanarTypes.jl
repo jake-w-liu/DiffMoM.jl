@@ -78,6 +78,11 @@ const TERM_GND = PlanarTerminator(TERM_PEC)
 """Convenience open terminator (air half-space outside the box)."""
 const TERM_SPACE = PlanarTerminator(TERM_OPEN)
 
+# A sheet with the wave impedance of free space is the usual stand-in for an
+# open box face (the Free Space cover of native projects).
+_planar_free_space_sheet(term::PlanarTerminator) =
+    term.kind == TERM_SURFACE && isapprox(term.zs, _ETA0; rtol=1e-6)
+
 """
     PlanarStackup(layers, bottom, top, a, b)
 

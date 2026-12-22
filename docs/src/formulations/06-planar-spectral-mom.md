@@ -590,11 +590,11 @@ genuine triangle currents are supported. The output fields are
 
 The radiation environment is an infinite lateral layered substrate, as in
 Sonnet's current-based far-field viewer. `planar_radiation_stack` keeps
-infinite PEC ground planes and lossless open exterior media. To postprocess
-currents from a native constant-resistance Free Space cover, explicitly
-replace that artificial cover with `TERM_SPACE`. Generic `TERM_OPEN`
-is an exact modal half-space termination, while Sonnet's native Free Space
-cover is a constant 376.73 Ω surface impedance. The installed guide and
+infinite PEC ground planes and lossless open exterior media. Generic
+`TERM_OPEN` is an exact modal half-space termination, while Sonnet's native
+Free Space cover is a constant 376.73 Ω surface impedance. For the far field
+that artificial cover becomes `TERM_SPACE`, the half-space it stands for,
+unless `top` or `bottom` names another exterior medium. The installed guide and
 [Sonnet's antenna analysis paper](https://www.sonnetsoftware.com/support/downloads/publications/EuCAP_SonnetAntennaExamples_Nov2007.pdf)
 describe the finite-box/cover convergence required for radiating designs.
 
