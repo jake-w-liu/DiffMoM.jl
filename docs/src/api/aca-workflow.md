@@ -153,6 +153,7 @@ path uses its stored near-field matrix.
 | `gmres_residual` | Unpreconditioned true relative residual against the selected operator, or `NaN` for a direct solve |
 | `mesh_report` | Electrical-resolution report |
 | `warnings` | Workflow warnings retained for the caller |
+| `formulation` | Solved integral equation: `:efie`, `:mfie`, or `:cfie` |
 
 Use `result.method`, rather than the requested `:auto`, when recording a run.
 For iterative results, `result.gmres_residual` is the same true residual used by

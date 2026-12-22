@@ -50,7 +50,7 @@ end
 
 ### `MLFMAOperator <: AbstractMatrix{ComplexF64}`
 
-Matrix-free operator that computes EFIE matrix-vector products using the MLFMA algorithm. Supports `size`, `eltype`, `mul!`, `*`, `adjoint`, and element access `A[i,j]`. Scalar indexing evaluates the complete MLFMA response to the corresponding basis vector. Its preallocated workspace is lock-protected so the same operator can be shared safely across threads.
+Matrix-free operator that computes matrix-vector products of the EFIE, MFIE, or CFIE using the MLFMA algorithm. Supports `size`, `eltype`, `mul!`, `*`, `adjoint`, and element access `A[i,j]`. Scalar indexing evaluates the complete MLFMA response to the corresponding basis vector. Its preallocated workspace is lock-protected so the same operator can be shared safely across threads.
 
 ```julia
 struct MLFMAOperator <: AbstractMatrix{ComplexF64}
@@ -71,6 +71,8 @@ struct MLFMAOperator <: AbstractMatrix{ComplexF64}
     workspace::MLFMAWorkspace
     max_matvec_scratch_bytes::Int
     max_exact_combine_work::Int
+    rx_patterns::Array{ComplexF64,3}
+    formulation::Symbol
 end
 ```
 
@@ -95,6 +97,8 @@ end
 | `workspace` | `MLFMAWorkspace` | *(internal)* Pre-allocated ordinary-path buffers reused by `mul!`; exceptional exponent-banded products use bounded temporary storage. `workspace.work_lock` serializes forward and adjoint access. |
 | `max_matvec_scratch_bytes` | `Int` | Maximum raw temporary payload allowed for one exceptional exponent-banded matvec. |
 | `max_exact_combine_work` | `Int` | Limit of the high-precision work in one matvec. Only an input with components outside `2^±500` needs such work. Beyond the limit it raises an error. |
+| `rx_patterns` | `Array{ComplexF64,3}` | `(4, npts_leaf, N)` receive patterns of the leaf boxes. The EFIE uses `bf_patterns` for this. |
+| `formulation` | `Symbol` | `:efie`, `:mfie`, or `:cfie`. |
 
 **Supported operations:**
 

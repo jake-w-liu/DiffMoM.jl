@@ -554,6 +554,7 @@ struct ScatteringResult
     gmres_residual::Float64
     mesh_report::NamedTuple
     warnings::Vector{String}
+    formulation::Symbol
 end
 ```
 
@@ -571,6 +572,7 @@ end
 | `gmres_residual` | `Float64` | Unpreconditioned true relative residual against the selected operator (`NaN` for direct solves). |
 | `mesh_report` | `NamedTuple` | Output of `mesh_resolution_report` for the mesh at the given frequency. |
 | `warnings` | `Vector{String}` | Any warnings generated during the solve (e.g., under-resolved mesh). |
+| `formulation` | `Symbol` | Solved integral equation: `:efie`, `:mfie`, or `:cfie`. |
 
 **Example:**
 
@@ -597,6 +599,9 @@ struct ImpedanceLoadedOperator{T<:AbstractMatrix{ComplexF64},
     Mp::Vector{S}
     theta::Vector{Float64}
     reactive::Bool
+    work_total::Vector{ComplexF64}
+    work_term::Vector{ComplexF64}
+    work_lock::ReentrantLock
 end
 ```
 
@@ -608,6 +613,8 @@ end
 | `Mp` | `Vector{<:AbstractMatrix}` | Sparse patch mass matrices from `precompute_patch_mass`. |
 | `theta` | `Vector{Float64}` | Current impedance parameter vector (length P). |
 | `reactive` | `Bool` | `false` = resistive (`Z_s = theta`), `true` = reactive (`Z_s = i*theta`). |
+| `work_total`, `work_term` | `Vector{ComplexF64}` | *(internal)* Buffers of length `N` for the products. |
+| `work_lock` | `ReentrantLock` | *(internal)* Serializes the products that share the buffers. |
 
 **Constructor:**
 
@@ -616,9 +623,8 @@ Z_op = ImpedanceLoadedOperator(Z_base, Mp, theta)           # resistive
 Z_op = ImpedanceLoadedOperator(Z_base, Mp, theta, true)     # reactive
 ```
 
-The 3-argument form is a convenience constructor that sets `reactive = false`. The
-4-argument form passes the `reactive::Bool` flag through Julia's default struct
-constructor (the `reactive` value is a positional argument, not a keyword).
+The 3-argument form sets `reactive = false`. In the 4-argument form, `reactive` is
+a positional argument, not a keyword.
 
 **Supported operations:** `size`, `eltype`, `mul!`, `*`, `adjoint`. The adjoint returns an `ImpedanceLoadedAdjointOperator` for adjoint sensitivity solves. See [composite-operators.md](composite-operators.md) for full API details.
 

@@ -25,6 +25,9 @@ struct ImpedanceLoadedOperator{T<:AbstractMatrix{ComplexF64},
     Mp::Vector{S}
     theta::Vector{Float64}
     reactive::Bool
+    work_total::Vector{ComplexF64}
+    work_term::Vector{ComplexF64}
+    work_lock::ReentrantLock
 end
 ```
 
@@ -36,6 +39,8 @@ end
 | `Mp` | `Vector{<:AbstractMatrix}` | Sparse patch mass matrices from `precompute_patch_mass`. Length P (number of design patches). |
 | `theta` | `Vector{Float64}` | Current impedance parameter vector (length P). |
 | `reactive` | `Bool` | `false` = resistive loading (`Z_s = theta`), `true` = reactive loading (`Z_s = i*theta`). |
+| `work_total`, `work_term` | `Vector{ComplexF64}` | *(internal)* Buffers of length `N` for the products. |
+| `work_lock` | `ReentrantLock` | *(internal)* Serializes the products that share the buffers. |
 
 ### Constructor
 

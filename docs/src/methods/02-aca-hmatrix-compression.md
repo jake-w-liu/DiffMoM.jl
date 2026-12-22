@@ -414,8 +414,8 @@ The block approximation for a `LowRankBlock` is $\mathbf{U}\mathbf{V}'$, where t
 The assembled H-matrix is wrapped in an `ACAOperator` that implements the `AbstractMatrix` interface:
 
 ```julia
-struct ACAOperator{TC<:EFIEApplyCache} <: AbstractMatrix{ComplexF64}
-    cache::TC                          # EFIE entry evaluation cache
+struct ACAOperator{TC} <: AbstractMatrix{ComplexF64}
+    cache::TC                          # evaluates EFIE, MFIE, or CFIE entries
     tree::ClusterTree                  # cluster tree with permutations
     dense_blocks::Vector{DenseBlock}   # near-field blocks
     lowrank_blocks::Vector{LowRankBlock}  # far-field blocks

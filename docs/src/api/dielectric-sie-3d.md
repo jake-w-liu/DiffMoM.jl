@@ -133,9 +133,9 @@ y = K_mf * x                # matrix-vector product, length-N x and y
 Matrix-free wrapper for the magnetic-field `K` operator. It is an `AbstractMatrix{ComplexF64}` of size `(N, N)` and supports `size`, `eltype`, `getindex` (single entry via `A[i,j]`), `mul!`, and `*`.
 
 ```julia
-struct MatrixFreeMagneticFieldOperator3D <: AbstractMatrix{ComplexF64}
+struct MatrixFreeMagneticFieldOperator3D{TRWG<:RWGData} <: AbstractMatrix{ComplexF64}
     mesh::TriMesh
-    rwg::RWGData
+    rwg::TRWG
     k::ComplexF64
     wq::Vector{Float64}
     pts::Vector{Vector{Vec3}}
@@ -330,7 +330,7 @@ mutable struct MatrixFreeDielectricSIE3D{TZe,TZh,TK,TG} <: AbstractMatrix{Comple
     c_ze_int::ComplexF64
     c_zh_ext::ComplexF64
     c_zh_int::ComplexF64
-    Gram::AbstractMatrix{ComplexF64}
+    Gram::TG
     c_g_e::ComplexF64
     c_g_h::ComplexF64
     work_J::Vector{ComplexF64}
@@ -340,7 +340,7 @@ mutable struct MatrixFreeDielectricSIE3D{TZe,TZh,TK,TG} <: AbstractMatrix{Comple
     tmp3::Vector{ComplexF64}
     tmp4::Vector{ComplexF64}
     tmp5::Vector{ComplexF64}
-    row_sizes::Vector{NTuple{3,Float64}}
+    row_sizes::Vector{Float64}
     work_lock::ReentrantLock
 end
 ```
@@ -362,7 +362,7 @@ end
 | `c_g_h` | `ComplexF64` | H-row off-diagonal Gram coefficient `(c_zh_ext - c_zh_int) * 0.5`. |
 | `work_J`, `work_M` | `Vector{ComplexF64}` | Length-`N` input buffers for the `J`/`M` sub-blocks. |
 | `tmp1`-`tmp5` | `Vector{ComplexF64}` | Length-`N` scratch buffers for the matvec. |
-| `row_sizes` | `Vector{NTuple{3,Float64}}` | Length-`N` workspace of the `K` products. |
+| `row_sizes` | `Vector{Float64}` | Length-`N` workspace of the `K` products. |
 | `work_lock` | `ReentrantLock` | Serializes access to the reusable work buffers for thread-safe shared use. |
 
 Construct with `matrixfree_dielectric_sie_operator_3d`. For PMCHWT the weights are all `1` and the Gram term is skipped; for Müller they are the mu/eps weights and the Gram term is active.
