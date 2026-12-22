@@ -106,6 +106,26 @@ end
     @test last(trace).gnorm <= 1e-6 * first(trace).gnorm
 end
 
+# The gradient has the unit of the objective, which contains the square of the
+# wavelength. A fixed tolerance ended designs at short wavelengths at once.
+@testset "The default tolerance suits objectives of any scale" begin
+    impedance = ComplexF64[30-60im -20im; -20im 40+50im]
+    v = ComplexF64[-3, -2]
+    q = ComplexF64[-2, -1]
+    masses = [ComplexF64[1 0; 0 0], ComplexF64[0 0; 0 1]]
+    power(theta) = abs2(q' * ((impedance + Diagonal(theta)) \ v))
+    largest = maximum(power([a, b]) for a in 0:5:400, b in 0:5:400)
+    options = (lb=zeros(2), ub=fill(400.0, 2), verbose=false)
+    for scale in (1.0, 1e-20)
+        Q = scale * q * q'
+        theta, _ = optimize_lbfgs(-impedance, masses, v, Q, fill(100.0, 2); maximize=true, options...)
+        @test power(theta) >= largest * (1 - 1e-9)
+        config = AngleConfig(Vec3(0, 0, 1), Vec3(1, 0, 0), v, Q, -1.0)
+        theta, _ = optimize_multiangle_rcs(-impedance, masses, [config], fill(100.0, 2); options...)
+        @test power(theta) >= largest * (1 - 1e-9)
+    end
+end
+
 # GMRES makes no progress on a cyclic shift. The first step leads there, to zero
 # resistance, and must be shortened or solved with a new preconditioner.
 @testset "A step that GMRES cannot solve does not end the search" begin

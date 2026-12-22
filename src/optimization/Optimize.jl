@@ -249,7 +249,21 @@ function _validate_step_scale(alpha0::Union{Nothing,Float64})
     return nothing
 end
 
-function _validate_optimizer_controls(; maxiter::Int, tol::Float64,
+function _validate_gradient_tolerance(tol::Union{Nothing,Float64})
+    isnothing(tol) || (isfinite(tol) && tol >= 0.0) ||
+        throw(ArgumentError(
+            "tol must be finite and nonnegative, or nothing, got $tol"))
+    return nothing
+end
+
+# Gradient norm that ends a run. The objective scales with the square of the field
+# strength and of the length unit, so a fixed default would end a design at short
+# wavelengths before its first step.
+_optimizer_gradient_tolerance(tol::Float64, trace) = tol
+_optimizer_gradient_tolerance(::Nothing, trace) = 1e-7 * first(trace).gnorm
+
+function _validate_optimizer_controls(; maxiter::Int,
+                                      tol::Union{Nothing,Float64},
                                       m_lbfgs::Int,
                                       alpha0::Union{Nothing,Float64},
                                       regularization_alpha::Float64,
@@ -262,8 +276,7 @@ function _validate_optimizer_controls(; maxiter::Int, tol::Float64,
                                       gmres_memory::Int)
     maxiter >= 0 ||
         throw(ArgumentError("maxiter must be nonnegative, got $maxiter"))
-    (isfinite(tol) && tol >= 0.0) ||
-        throw(ArgumentError("tol must be finite and nonnegative, got $tol"))
+    _validate_gradient_tolerance(tol)
     m_lbfgs >= 0 ||
         throw(ArgumentError("m_lbfgs must be nonnegative, got $m_lbfgs"))
     _validate_step_scale(alpha0)
@@ -1018,6 +1031,8 @@ Options:
   reactive:  if true, impedance is Z_s = iθ (reactive/lossless)
   maximize:  if true, maximize J = I†QI instead of minimizing
   lb, ub:    box constraints on θ (projected L-BFGS-B)
+  tol:       norm of the box-projected gradient that ends the run, in units of the
+    objective per ohm. By default it is 1e-7 of the first norm in the trace
   alpha0:    factor of the gradient in steps without curvature information. By
     default such a step changes the parameter with the largest slope by a tenth
     of the largest parameter, and by at least 10 Ω
@@ -1040,7 +1055,7 @@ function optimize_lbfgs(Z_efie::Matrix{ComplexF64},
                         Q::Matrix{ComplexF64},
                         theta0::Vector{Float64};
                         maxiter::Int=100,
-                        tol::Float64=1e-10,
+                        tol::Union{Nothing,Float64}=nothing,
                         m_lbfgs::Int=10,
                         alpha0::Union{Nothing,Float64}=nothing,
                         verbose::Bool=true,
@@ -1339,7 +1354,7 @@ function optimize_lbfgs(Z_efie::Matrix{ComplexF64},
 
         iter > maxiter && break
 
-        if gnorm <= tol
+        if gnorm <= _optimizer_gradient_tolerance(tol, trace)
             if verbose
                 println("Converged at iteration $iter")
             end

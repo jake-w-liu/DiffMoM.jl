@@ -205,7 +205,7 @@ Minimize total weighted backscatter RCS using projected L-BFGS with adjoint grad
 | Option | Type | Default | Description |
 |--------|------|---------|-------------|
 | `maxiter` | `Int` | `100` | Maximum L-BFGS iterations. |
-| `tol` | `Float64` | `1e-10` | Gradient-norm convergence tolerance. |
+| `tol` | `Float64` or `nothing` | `nothing` | Norm of the box-projected gradient that ends the run, in units of the objective per ohm. The default is `1e-7` of the first norm in the trace. |
 | `m_lbfgs` | `Int` | `10` | L-BFGS memory length. |
 | `alpha0` | `Float64` or `nothing` | `nothing` | Factor of the gradient in steps without curvature information, chosen as in `optimize_lbfgs` by default. |
 | `verbose` | `Bool` | `true` | Print iteration progress. |

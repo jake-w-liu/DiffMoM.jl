@@ -800,7 +800,8 @@ Uses `ImpedanceLoadedOperator` internally to build Z(θ) = Z_base + Z_imp(θ).
 - `theta0`: initial impedance parameter vector
 
 # Keyword arguments
-- `maxiter`, `tol`, `m_lbfgs`: L-BFGS parameters
+- `maxiter`, `m_lbfgs`: L-BFGS parameters
+- `tol`: gradient norm that ends the run, chosen as in `optimize_lbfgs` by default
 - `alpha0`: factor of the gradient in steps without curvature information,
   chosen as in `optimize_lbfgs` by default
 - `reactive`: impedance mode (false=resistive, true=reactive)
@@ -849,7 +850,7 @@ function optimize_multiangle_rcs(Z_base::AbstractMatrix{ComplexF64},
                                   configs::Vector{AngleConfig},
                                   theta0::Vector{Float64};
                                   maxiter::Int=100,
-                                  tol::Float64=1e-10,
+                                  tol::Union{Nothing,Float64}=nothing,
                                   m_lbfgs::Int=10,
                                   alpha0::Union{Nothing,Float64}=nothing,
                                   verbose::Bool=true,
@@ -882,8 +883,7 @@ function optimize_multiangle_rcs(Z_base::AbstractMatrix{ComplexF64},
     maxiter >= 0 ||
         throw(ArgumentError("maxiter must be nonnegative, got $maxiter"))
     evaluation_limit = _optimizer_evaluation_limit(maxiter)
-    (isfinite(tol) && tol >= 0.0) ||
-        throw(ArgumentError("tol must be finite and nonnegative, got $tol"))
+    _validate_gradient_tolerance(tol)
     m_lbfgs >= 0 ||
         throw(ArgumentError("m_lbfgs must be nonnegative, got $m_lbfgs"))
     _validate_step_scale(alpha0)
@@ -1173,7 +1173,7 @@ function optimize_multiangle_rcs(Z_base::AbstractMatrix{ComplexF64},
 
         iter > maxiter && break
 
-        if gnorm <= tol
+        if gnorm <= _optimizer_gradient_tolerance(tol, trace)
             verbose && println("Converged at iteration $iter (projected gradient <= tol)")
             break
         end

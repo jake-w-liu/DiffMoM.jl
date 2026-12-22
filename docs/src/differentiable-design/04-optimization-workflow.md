@@ -102,7 +102,7 @@ The initial guess $\boldsymbol{\theta}^{(0)}$ can significantly influence conver
 | Parameter | What to inspect when tuning |
 |-----------|-----------------------------|
 | `maxiter` | Whether the trace reaches the iteration cap before another stopping condition. |
-| `tol` | Repeatability of the final objective and observables as the absolute gradient-norm threshold changes. |
+| `tol` | Repeatability of the final objective and observables as the gradient-norm threshold changes. |
 | `m_lbfgs` | Stored curvature history, runtime, and accepted-step progress. |
 
 The line search uses backtracking Armijo and starts each search at step length
@@ -157,8 +157,8 @@ Plotting `J` against iteration shows the accepted objective sequence.
 
 - **Objective direction**: Accepted iterates should reduce `J` for minimization
   or increase it for maximization.
-- **Gradient threshold**: Compare the final projected `gnorm` directly with
-  `tol`.
+- **Gradient threshold**: Compare the final projected `gnorm` with `tol`, or with
+  `1e-7` of the first `gnorm` if `tol` was not given.
 - **Solve work**: For `optimize_lbfgs`, differences in `n_fwd` expose the
   number of line-search trial solves between accepted iterates.
 
@@ -175,7 +175,8 @@ Plotting `J` against iteration shows the accepted objective sequence.
 
 An optimizer run ends when any of the following occurs:
 
-1. **Gradient norm criterion**: $\|\mathbf{g}\| \le \mathtt{tol}$.
+1. **Gradient norm criterion**: $\|\mathbf{g}\| \le \mathtt{tol}$. Without a value,
+   `optimize_lbfgs` and `optimize_multiangle_rcs` take `1e-7` of the first norm.
 2. **Iteration limit**: the `maxiter` loop is exhausted.
 3. **Line-search failure**: no trial step satisfies the acceptance condition.
 4. **Stagnation** (`optimize_multiangle_rcs` only): the last ten steps changed the
