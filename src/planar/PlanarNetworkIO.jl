@@ -500,6 +500,10 @@ function _touchstone_minimum_workspace(n,max_bytes)
         max_bytes,"Touchstone minimum workspace","max_bytes")
 end
 
+# Sonnet writes at least two numbers behind TERM and FTERM. Other lines, as
+# `! Term 1 is the input`, are ordinary comments.
+const _TOUCHSTONE_TERMINATION=
+    r"^\s*!\s*(F?TERM)(\s+[+\-]?(?:[0-9.]+|nan|inf)\S*\s+(?:&|[+\-]?(?:[0-9.]+|nan|inf)).*)$"i
 _touchstone_tryfloat(text)=tryparse(Float64,replace(text,'D'=>'E','d'=>'e'))
 function _touchstone_options(text;max_bytes=_default_max_dense_payload_bytes(),other_owned=0)
     # No array of tokens or uppercase copy of an arbitrarily long line.
@@ -702,7 +706,7 @@ function planar_read_touchstone(path::AbstractString;nports::Union{Nothing,Integ
     for (line_no,line) in enumerate(lines)
         text=strip(first(split(line,'!';limit=2)))
         state==:information && uppercase(text)!="[END INFORMATION]" && continue
-        extension=match(r"^\s*!\s*(F?TERM)\b(.*)$"i,line)
+        extension=match(_TOUCHSTONE_TERMINATION,line)
         if extension!==nothing
             ended && throw(ArgumentError("termination record after Touchstone [End]"))
             termination_kind===nothing || throw(ArgumentError("duplicate Sonnet termination record"))

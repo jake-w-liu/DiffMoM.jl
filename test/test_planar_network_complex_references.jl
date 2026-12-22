@@ -209,6 +209,11 @@ end
         end
         write(file,header*row*"! TERM 50 20 75 -10\n")
         @test_throws ArgumentError planar_read_touchstone(file)
+        # Ordinary comments may start with the same word, anywhere.
+        for text in ("! Term 1 is the input","! TERM: 50 ohm","! term","! Termination: matched","!TERM 1")
+            write(file,header*text*"\n"*row*text*"\n")
+            @test planar_read_touchstone(file).z0==[50.,50.]
+        end
         write(file,replace(header," S "=>" Y ")*"! TERM 50 20 75 -10\n"*row)
         @test_throws ArgumentError planar_read_touchstone(file)
         write(file,header*"! FTERM 50 10 1e-9 2e-12 &\n75 -10 .5e-9 4e-12\n"*replace(row,"1 "=>"0 ";count=1))
