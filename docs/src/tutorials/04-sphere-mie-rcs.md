@@ -13,8 +13,8 @@ julia --project=. examples/04_pec_sphere_mie.jl
 ```
 
 The example generates an icosphere, solves it, samples a bounded spherical grid,
-and compares one azimuth cut with `mie_bistatic_rcs_pec`. The `subdiv`, `a`,
-`freq`, and `grid` assignments in `examples/04_pec_sphere_mie.jl` own the
+and compares one azimuth cut with `mie_bistatic_rcs_pec`. The `a`, `freq`, `mesh`,
+and `grid` assignments in `examples/04_pec_sphere_mie.jl` own the
 executable setup. It writes no files.
 
 The command exits nonzero unless its energy-ratio, cut-error, and backscatter

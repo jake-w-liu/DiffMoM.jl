@@ -61,9 +61,10 @@ python validation/meep/run_reflectance_curve_comparison.py \
 Outputs in `data/`:
 - `julia_<prefix>_geometry.json`
 - `julia_<prefix>_reference.json`
-- `meep_<prefix>_results.json`
-- `meep_<prefix>_cross_validation_report.json`
-- `<prefix_base>_curve_summary.csv`
+- `julia_<prefix>_modes.csv`
+- `meep_<prefix>_results.json` and `.csv`
+- `meep_<prefix>_cross_validation_report.json` and `.md`
+- `<prefix_base>_curve_summary.csv` and `.json`
 - `<prefix_base>_reflectance_curve.png`
 
 ---

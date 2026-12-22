@@ -48,7 +48,7 @@ julia --project=. --startup-file=no examples/04_pec_sphere_mie.jl
 
 The example creates an icosphere, solves the dense EFIE, evaluates a midpoint
 spherical grid, and compares the stored azimuth cut nearest zero with Mie values
-at the same directions. Its `subdiv`, `a`, `freq`, and `grid` assignments own
+at the same directions. Its `a`, `freq`, `mesh`, and `grid` assignments own
 the executable setup.
 
 It exits nonzero unless the declared energy-ratio, cut-error, and backscatter
