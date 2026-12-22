@@ -71,8 +71,12 @@ PlanarCascade(zdn::Vector{T}, zup::Vector{T}, up::Vector{T}, dn::Vector{T}) wher
                             gamma / (1im * omega * eps)
 end
 
+# Exterior half-space.  Below cutoff the outgoing wave has gamma = +i*beta;
+# taking this root of -gamma^2 keeps it for either sign of a small imaginary
+# part, so complex frequency steps stay on the same solution.
 @inline function _planar_gamma(kc2::Float64, k2::T) where {T<:Number}
-    return sqrt(ComplexF64(kc2) - k2)
+    g2 = ComplexF64(kc2) - k2
+    return real(g2) < 0 ? 1im * sqrt(-g2) : sqrt(g2)
 end
 
 @inline _planar_k2(omega::Number, epsr::Number, mur::Number) =
