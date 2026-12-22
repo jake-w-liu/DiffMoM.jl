@@ -190,12 +190,13 @@ Assembly is O(N^2) in both time and memory. Each entry `Z[m,n]` involves a doubl
 
 **Returns:** `Matrix{ComplexF64}` of size `N x N` where `N = rwg.nedges`.
 
-For triangles with no common vertex, the cache tests whether their
-bounding spheres intersect. Each sphere extends from the triangle
-centroid to its farthest vertex. Intersecting spheres select analytical scalar and
-first moments of `1/R` with a split outer rule. Touching panels whose projected interiors overlap
-use a bounded affine remainder for the vector term. Separated spheres
-and other vertex-only neighbors use ordinary product quadrature.
+For each pair of triangles, the cache tests whether their bounding spheres
+intersect. Each sphere extends from the triangle centroid to its farthest
+vertex, so the spheres of triangles with a common vertex always intersect.
+Such a pair uses the closed forms of the integral and of the first moments of
+`1/R` over one triangle, and a numerical rule over the other one, which is cut
+along the projected edges. The entry is a weighted mean of both orders. All other
+pairs use ordinary product quadrature.
 
 **Performance:** Dense storage scales as O(N^2). Regular entry assembly scales
 as O(N^2 * Nq^2), where Nq is the number of quadrature points; singular and

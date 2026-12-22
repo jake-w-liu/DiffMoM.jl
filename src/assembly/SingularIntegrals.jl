@@ -530,30 +530,46 @@ end
 # The normal field approaches a half-jump over a parallel source triangle.
 # Split the test panel along the three projected source edges before outer
 # quadrature. Each cut leaves a convex remainder and at most one outside piece.
+#
+# The line with the least of the panel on its inner side comes first. The pieces
+# then depend on the shape of the two triangles and not on the order of their
+# vertices. A sheet and its copy across a thin gap get the same pieces even if
+# their normals are opposite.
 function _sum_close_panels(f::F, total, a, b, normal) where {F}
-    # At most six vertices in exact arithmetic. Even with roundoff,
-    # a cut adds at most min(n_positive,n_negative) vertices on either
-    # side, so 3 → 4 → 6 → 9 slots cover all three cuts.
-    polygon = MVector{9,Vec3}(undef)
-    inside = MVector{9,Vec3}(undef)
-    outside = MVector{9,Vec3}(undef)
+    first, second, third = ntuple(Val(3)) do j
+        x = b[j]
+        inward = cross(normal, b[mod1(j + 1, 3)] - x)
+        len, radius = norm(inward), _panel_radius(a, x)
+        reach = max(dot(a[1] - x, inward), dot(a[2] - x, inward),
+                    dot(a[3] - x, inward)) / len
+        # Far from the origin the rounding errors of the coordinates are
+        # larger than those of their differences.
+        tol = 32eps(Float64) * (len + radius) * (norm(x) + radius)
+        (reach, x, inward, tol)
+    end
+    second[1] < first[1] && ((first, second) = (second, first))
+    third[1] < second[1] && ((second, third) = (third, second))
+    second[1] < first[1] && ((first, second) = (second, first))
+
+    # A cut adds at most one vertex to a piece: 3 → 4 → 5 → 6.
+    polygon = MVector{6,Vec3}(undef)
+    inside = MVector{6,Vec3}(undef)
+    outside = MVector{6,Vec3}(undef)
     for i in 1:3
         polygon[i] = a[i]
     end
     count = 3
-    for j in 1:3
-        x = b[j]
-        inward = cross(normal, b[mod1(j + 1, 3)] - x)
-        tol = 32eps(Float64) * norm(inward) * _panel_radius(a, x)
+    for (_, x, inward, tol) in (first, second, third)
         p = @inbounds polygon[count]
         dp = dot(p - x, inward)
-        ni = no = 0
-        nonzero = false
+        ni = no = shared = 0
         @inbounds for i in 1:count
             q = polygon[i]
             dq = dot(q - x, inward)
-            nonzero |= abs(dq) > tol
-            if (dp < -tol && dq > tol) || (dq < -tol && dp > tol)
+            crosses = min(dp, dq) < -tol && max(dp, dq) > tol
+            shared += crosses + (abs(dq) <= tol)
+            shared > 2 && break
+            if crosses
                 cut = p + (dp / (dp - dq)) * (q - p)
                 ni += 1
                 no += 1
@@ -570,9 +586,13 @@ function _sum_close_panels(f::F, total, a, b, normal) where {F}
             end
             p, dp = q, dq
         end
-        nonzero || continue
+        # The two sides share the two ends of the cut and nothing else. With a
+        # third common point the panel lies in the cutting plane, as a wall that
+        # stands on the source triangle does, and both sides would count it.
+        shared > 2 && continue
+        ni < 3 && break
+        no < 3 && continue
         total = _sum_close_polygon(f, total, outside, no)
-        ni < 3 && return total
         @inbounds for i in 1:ni
             polygon[i] = inside[i]
         end

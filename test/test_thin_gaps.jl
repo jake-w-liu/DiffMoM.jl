@@ -59,6 +59,27 @@ deviation(Z, limit) = norm(Z - limit) / norm(limit)
     end
 end
 
+@testset "The order of the vertices does not matter" begin
+    # The two faces of a closed thin box have opposite normals.
+    k, gap = 1.0, 1e-4
+    sheet = plate(1.0, 4; shift=0.2)
+    one = build_rwg(sheet)
+    N = one.nedges
+    limit = thin_gap_matrix(sheet, one, k, gap / 4)
+    for order in ([2, 3, 1], [1, 3, 2])
+        lower = TriMesh(sheet.xyz .- [0.0, 0.0, gap / 4], sheet.tri[order, :])
+        both = join_meshes(sheet, lower)
+        rwg = build_rwg(both)
+        # A copied function may flow in the opposite direction.
+        direction = map(1:N) do n
+            t = one.tplus[n]
+            sign(div_rwg(rwg, n, t) * div_rwg(rwg, N + n, t + ntriangles(sheet)))
+        end
+        Z = assemble_Z_efie(both, rwg, k)
+        @test deviation(Z[1:N, 1:N] - Z[1:N, N+1:2N] * Diagonal(direction), limit) < 10gap
+    end
+end
+
 @testset "The matrix-free and MLFMA operators use the same entries" begin
     k = 1.0
     both = with_copy_below(plate(1.0, 2; shift=0.2), 1e-3)

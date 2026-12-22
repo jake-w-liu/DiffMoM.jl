@@ -68,6 +68,34 @@ end
     @test Matrix(D._nearfield_csc_batched(e, centers, 20.0)) == E
 end
 
+@testset "The pieces of a cut triangle cover it exactly once" begin
+    # Two parallel sheets and a wall that stands on both. The wall lies in planes
+    # along which the triangles of the sheets cut it.
+    sheet = make_rect_plate(1.0, 1.0, 4, 4)
+    wall = make_rect_plate(1.0, 0.25, 4, 1)
+    standing = [1 0 0; 0 0 -1; 0 1 0] * wall.xyz .+ [0, 0.5, 0.125]
+    n = size(sheet.xyz, 2)
+    body = TriMesh(hcat(sheet.xyz, sheet.xyz .+ [0, 0, 0.25], standing),
+                   hcat(sheet.tri, sheet.tri .+ n, wall.tri .+ 2n))
+    matrix(mesh) = assemble_Z_efie(mesh, build_rwg(mesh; precheck=false), k)
+    reference = matrix(body)
+    for i in 1:6
+        # After a turn and a shift by many edge lengths the wall is
+        # perpendicular only up to the rounding errors of the coordinates.
+        s, c = sincos(0.7i)
+        u, v = sincos(1.1i)
+        turn = [1 0 0; 0 v -u; 0 u v] * [c -s 0; s c 0; 0 0 1]
+        mesh = TriMesh(turn * body.xyz .+ 100i * turn[:, 1], body.tri)
+        corners = [ntuple(j -> D._mesh_vertex(mesh, mesh.tri[j, t]), 3)
+                   for t in 1:ntriangles(mesh)]
+        covered = [D._sum_close_panels(0.0, a, corners[t], triangle_normal(mesh, t)) do p, q, center, jac
+                       jac / 2
+                   end for a in corners, t in eachindex(corners)]
+        @test all(area -> isapprox(area, 1 / 32; rtol=1e-10), covered)
+        @test norm(matrix(mesh) - reference) < 1e-10 * norm(reference)
+    end
+end
+
 @testset "Tilted panels and oblique edges keep the correct static jump" begin
     a, b = Vec3(2, 1, 1), Vec3(1, 3, 2)
     p = (a + b) / 4

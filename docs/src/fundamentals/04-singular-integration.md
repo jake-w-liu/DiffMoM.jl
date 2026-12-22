@@ -161,6 +161,11 @@ along the source normal, cut the test triangle into polygons. Each polygon is
 covered with a fan of triangles about its vertex mean, and each of these gets a
 rule with 7 points, or 28 and 112 points for a higher `quad_order`.
 
+The polygons cover the test triangle exactly once. A test triangle that lies in
+a cutting plane itself, for example in a wall that stands on the source triangle,
+is not cut there. The line that leaves the least of the test triangle on its
+inner side cuts first, so the polygons do not depend on the order of the vertices.
+
 ### 4.4 One Value for Each Pair
 
 The rule treats the two triangles differently, so exchanging them changes the
@@ -172,7 +177,8 @@ triangles has one value for all basis functions. Any remainder is divided by
 
 `_close_cell` therefore returns the mean of both orders, weighted in favor of the
 numerical integral over the smaller triangle. A pair and its copy across a thin
-gap then also have the same error, which cancels in the field of the gap.
+gap then also have the same error, even if the two sheets have opposite normals.
+It cancels in the field of the gap.
 
 ---
 
