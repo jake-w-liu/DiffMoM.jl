@@ -126,6 +126,8 @@ Thick conductors must fit within their host dielectric layer.
 ## Physical ports, calibration and loaded circuits
 
 Ports identify a polygon edge and have a unique `name` and `number`.
+Results list the external ports in the order of the project, not by
+`number`; `port_names` gives the order.
 `box_wall` requires a physical box wall. Open interior edges receive
 explicit PEC-cover return vias; the returned layout retains their EM lead
 effects. `terminal_ground=:below/:above/:auto` chooses a clear cover.
@@ -200,8 +202,8 @@ transformers, Touchstone file blocks and inline complex S series use MNA.
 File paths are relative to the loaded project's file. File and inline
 responses use the public databank interpolation and reference conversion.
 Component anchor ports are hidden by default; `external=true/false`
-overrides this choice. An unloaded hidden port needs an explicit
-termination. Named linear SPICE subcircuits use ordered explicit `nodes`
+overrides this choice. A hidden port without a component needs an explicit
+termination and rejects otherwise. Named linear SPICE subcircuits use ordered explicit `nodes`
 matching their formal pins and a `subckt` definition name. For example,
 given a library definition `.subckt ladder p1 p2 ref rval=10`:
 

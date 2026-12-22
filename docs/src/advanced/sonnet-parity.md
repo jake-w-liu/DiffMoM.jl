@@ -352,8 +352,8 @@ zero offsets, reordered groups, ordinary duplicate points, repeated whole
 polygons and all RAD scaling headers. Ninety-four retained native
 parameter/literal pairs match their complete matrices bit for bit. Linear,
 triangular, exponential and simple sequential hypotheses retain their original
-failures. Other explicitly listed references, including scaled ANC and SYM
-references, still require separate adapters. A dedicated decode pass on
+failures. Scaled ANC and scaled SYM references that are listed explicitly
+still require separate adapters. A dedicated decode pass on
 single-occurrence scaled ANC mixed point sets falsified composed scaled
 passes, additive deltas and deduplicated hypotheses: the composed candidate
 matched one target width only by raster-cell coincidence and missed a second
@@ -362,14 +362,16 @@ additive scaled-delta movements and each ordinary point taking a further
 share whose law is undecoded. Scaled moving references therefore stay
 rejected rather than approximated; the retained pairs and falsification
 data are in `test/fixtures/native_geovar_scaled_mixed_reference`.
-A separate decode pass on unscaled SYM explicit references partially
-decoded the law: `REF2` takes `3*r*delta/4` (bit-identical for `r` in 1:2
-across expansion, contraction and direction) and ordinary points
-deduplicate to `ceil(c*r/2)` half-deltas, order-independent. The
-anchor-side ordinary movement is non-monotonic in `delta` — `-delta/2` at
-0.0625 and 0.046875 but unmoved at 0.0390625 and 0.03125 — and defeats
-every tested rule, so unscaled SYM moving references stay rejected;
-evidence is in `test/fixtures/native_geovar_sym_moving_reference`.
+Unscaled SYM dimensions accept one or two explicit moving references in a
+literal point list. `REF2` then moves by `3*r*delta/4`, and at least by one
+raster step in a list with further points. Each of these other points moves
+by at most `ceil(c*r/2)` half-deltas, and the anchor side moves only when
+`3*r*delta/4` exceeds one cell. A list that reaches across the symmetry
+plane is accepted with one reference entry and with the vertex of `REF1` in
+the list; `REF2` then moves by the full `delta`. Three or more entries,
+other lists across the plane and whole-polygon selectors on the anchor side
+reject, because no literal geometry reproduces their native result.
+Evidence is in `test/fixtures/native_geovar_sym_moving_reference`.
 The repeated-reference displacement subtracts quantities before SI conversion
 and uses bounded precision for range cases. Ordinary displacement calculations
 allocate no memory; aggregate point/storage guards remain in place. Exact
@@ -492,8 +494,12 @@ complete six-PASS/two-FAIL baseline and hashes are retained in
 `validation/planar_audit/run_zero_nominal_geovar_reference.jl`.
 Scaled zero dimensions, other dimension kinds and distinct-coordinate zero
 references remain guarded. Positive source values lost in SI remain rejected.
-Overlapping/dependent dimensions and moved component/interior/via attachments
-still require explicit adapters. Point/parameter/storage budgets and stored
+Anchored dimensions may depend on each other and resolve in native order.
+Dimensions on different axes or on opposite sides may share points; other
+overlaps and circular definitions reject. Sheet and via ports follow their
+moved edge, and moved co-calibrated ports reject. Component pins keep the
+coordinates of the file, so a dimension that moves the pad edge away from a
+pin rejects. Point/parameter/storage budgets and stored
 coordinate cancellation reject before emitting a changed project.
 Exact native sources, matrices, metadata, rejected hypotheses, implementation
 snapshots and checksums are retained in `test/fixtures/native_scaled_geovar`;

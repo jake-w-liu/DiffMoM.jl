@@ -369,7 +369,7 @@ needs no ground node (IDEAL R/L/C, NONE), route through
 [`sonnet_floating_model`](@ref) and share one floating local ground.
 FEED pad widths are inferred from the complete straight polygon edge;
 CELL selects the pin coordinate's single cell and CUST the declared
-width centered on it, clamped inside the edge. Unsupported ground
+width centered on it, which must fit inside the edge. Unsupported ground
 references, unknown terminal-width modes, misaligned/ambiguous pads fail
 explicitly.
 SPARAM/SMDFILES and literal linear CKT SPROJ models with explicit
