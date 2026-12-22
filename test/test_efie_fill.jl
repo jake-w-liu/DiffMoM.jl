@@ -133,6 +133,17 @@ end
               ntriangles(mesh), D._adjacent_pair_count(c.adjacent))
 end
 
+@testset "Two blocks of a compressed symmetric matrix are transposes" begin
+    mesh = together(plate, shifted(plate, [0.1, 0.0, 1.0]))
+    A = build_aca_operator(mesh, build_rwg(mesh), 2pi; leaf_size=8)
+    blocks = Dict((block.row_range, block.col_range) => block for block in A.lowrank_blocks)
+    @test !isempty(blocks)
+    @test all(blocks) do ((rows, columns), block)
+        partner = blocks[(columns, rows)]
+        partner.U == conj(block.V) && partner.V == conj(block.U)
+    end
+end
+
 @testset "CFIE matrices from all routes" begin
     mesh = box(0.3, 0.2, 0.4)
     rwg = build_rwg(mesh)

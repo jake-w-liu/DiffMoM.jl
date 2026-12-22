@@ -374,6 +374,13 @@ Threads.@threads for i in eachindex(tasks)
 end
 ```
 
+The EFIE matrix is symmetric unless the basis functions have Bloch phases, and the
+block partition is always symmetric. For a symmetric matrix this loop therefore
+computes only the blocks on and above the diagonal. Every other block is a
+transposed copy of its partner: $\mathbf{D}^T$ for a dense block, and the factors
+$\bar{\mathbf{V}}$ and $\bar{\mathbf{U}}$ for a low-rank block
+$\mathbf{U}\mathbf{V}'$.
+
 ### 5.2 Batched Dense Block Fill
 
 Dense blocks use the routine `_fill_dense_block_batched!`, which evaluates each pair of triangles once.

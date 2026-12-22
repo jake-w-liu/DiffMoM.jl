@@ -113,6 +113,11 @@ struct LowRankBlock
     V::Matrix{ComplexF64}
 end
 
+_transposed_block(block::DenseBlock) =
+    DenseBlock(block.col_range, block.row_range, permutedims(block.data))
+_transposed_block(block::LowRankBlock) =
+    LowRankBlock(block.col_range, block.row_range, conj(block.V), conj(block.U))
+
 @inline function _aca_extreme_component(component::Real)
     scale = abs(Float64(component))
     isfinite(scale) || return true
@@ -789,8 +794,9 @@ Near-field blocks (inadmissible) are stored dense; far-field blocks
 (admissible) are compressed to low-rank form via partially-pivoted ACA.
 
 Dense blocks and the rows and columns of low-rank blocks evaluate each triangle
-pair once for all basis functions on it. Block construction is parallelized with
-@threads.
+pair once for all basis functions on it. The EFIE matrix of a mesh without Bloch
+phases is symmetric, so only its blocks on and above the diagonal are evaluated.
+Block construction is parallelized with @threads.
 
 # Arguments
 - `mesh::TriMesh`: triangle mesh
@@ -915,10 +921,24 @@ function build_aca_operator(mesh::TriMesh, rwg::RWGData, k;
         tasks, tree, max_rank, max_storage_bytes))
     storage_lock = ReentrantLock()
 
+    # The block partition is symmetric. If the matrix is symmetric too, a block below
+    # the diagonal is the transpose of its partner above it.
+    partners = zeros(Int, length(tasks))
+    copies = ones(Int, length(tasks))
+    if cache isa EFIEApplyCache && !rwg.has_periodic_bloch
+        positions = Dict((task.row_node, task.col_node) => i for (i, task) in enumerate(tasks))
+        for (i, task) in enumerate(tasks)
+            task.row_node > task.col_node || continue
+            partners[i] = positions[(task.col_node, task.row_node)]
+            copies[partners[i]] = 2
+        end
+    end
+
     # Phase 2: process blocks in parallel
     results = Vector{Union{DenseBlock, LowRankBlock}}(undef, length(tasks))
     remainders = zeros(length(tasks))
-    Threads.@threads for i in eachindex(tasks)
+    Threads.@threads :greedy for i in eachindex(tasks)
+        partners[i] > 0 && continue
         task = tasks[i]
         rn = tree.nodes[task.row_node]
         cn = tree.nodes[task.col_node]
@@ -965,7 +985,7 @@ function build_aca_operator(mesh::TriMesh, rwg::RWGData, k;
                     extra_entries = max(0, dense_entries - planned_entries)
                     extra_bytes = try
                         Base.Checked.checked_mul(
-                            extra_entries, sizeof(ComplexF64))
+                            extra_entries, copies[i] * sizeof(ComplexF64))
                     catch overflow
                         overflow isa OverflowError || rethrow()
                         throw(ArgumentError(
@@ -990,6 +1010,12 @@ function build_aca_operator(mesh::TriMesh, rwg::RWGData, k;
                 end
             end
         end
+    end
+
+    Threads.@threads for i in eachindex(tasks)
+        partners[i] > 0 || continue
+        results[i] = _transposed_block(results[partners[i]])
+        remainders[i] = remainders[partners[i]]
     end
 
     # Separate into dense and low-rank block vectors
