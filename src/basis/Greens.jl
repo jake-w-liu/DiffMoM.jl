@@ -6,7 +6,9 @@ export greens, greens_smooth, grad_greens
 
 const _GREEN_FALLBACK_PRECISION = 2304
 const _GREEN_NORMAL_EXPONENT_LIMIT = 128
-const _GREEN_PHASE_FAST_EXPONENT_LIMIT = 40
+const _GREEN_MIN_DISTANCE = ldexp(1.0, -_GREEN_NORMAL_EXPONENT_LIMIT)
+const _GREEN_MAX_DISTANCE = ldexp(1.0, _GREEN_NORMAL_EXPONENT_LIMIT)
+const _GREEN_MAX_PHASE = ldexp(1.0, 40)
 const _GREEN_EXPREL_TERMS = 18
 const _INV_FOUR_PI = inv(4.0 * Float64(π))
 const _GreenFloatWavenumber = Union{Float64,ComplexF64}
@@ -135,11 +137,11 @@ end
     return dGdR * SVector(dx, dy, dz) / distance
 end
 
+# If the squares overflow or underflow, the distance leaves the range of the fast
+# formulas as well.
 @inline function _green_float_geometry(r::Vec3, rp::Vec3)
-    dx = r[1] - rp[1]
-    dy = r[2] - rp[2]
-    dz = r[3] - rp[3]
-    return dx, dy, dz, hypot(hypot(dx, dy), dz)
+    separation = r - rp
+    return separation, sqrt(dot(separation, separation))
 end
 
 @inline function _green_float_component_requires_fallback(value::Float64)
@@ -150,42 +152,26 @@ end
            value_exponent > _GREEN_NORMAL_EXPONENT_LIMIT
 end
 
-@inline function _green_float_phase_requires_fallback(
-        component::Float64, distance::Float64)
-    (iszero(component) || iszero(distance)) && return false
-    return exponent(abs(component)) + exponent(distance) + 1 >
-           _GREEN_PHASE_FAST_EXPONENT_LIMIT
-end
-
+# The fast formulas need a distance whose cube is far from the limits of
+# Float64, a phase that keeps its digits when it is reduced, and no strong
+# growth. A decaying wave falls to zero and needs no check. The difference of the
+# coordinates is rounded correctly, whatever their size is.
 @inline function _green_float_requires_fallback(
-    r::Vec3,
-    rp::Vec3,
-    dx::Float64,
-    dy::Float64,
-    dz::Float64,
     distance::Float64,
     k::_GreenFloatWavenumber,
     phase_argument::ComplexF64,
 )
-    return _green_float_component_requires_fallback(r[1]) ||
-           _green_float_component_requires_fallback(r[2]) ||
-           _green_float_component_requires_fallback(r[3]) ||
-           _green_float_component_requires_fallback(rp[1]) ||
-           _green_float_component_requires_fallback(rp[2]) ||
-           _green_float_component_requires_fallback(rp[3]) ||
-           _green_float_component_requires_fallback(dx) ||
-           _green_float_component_requires_fallback(dy) ||
-           _green_float_component_requires_fallback(dz) ||
-           _green_float_component_requires_fallback(distance) ||
+    return !(_GREEN_MIN_DISTANCE <= distance <= _GREEN_MAX_DISTANCE) ||
            _green_float_component_requires_fallback(Float64(real(k))) ||
            _green_float_component_requires_fallback(Float64(imag(k))) ||
-           _green_float_phase_requires_fallback(Float64(real(k)), distance) ||
-           _green_float_phase_requires_fallback(Float64(imag(k)), distance) ||
-           _green_float_component_requires_fallback(real(phase_argument)) ||
-           _green_float_component_requires_fallback(imag(phase_argument)) ||
-           # Growth may overflow. A wave that decays, as in a metal, may vanish.
-           real(phase_argument) > 128.0
+           !(abs(imag(phase_argument)) < _GREEN_MAX_PHASE) ||
+           !(-_GREEN_MAX_PHASE < real(phase_argument) <= 128.0)
 end
+
+# The common lossless case has a purely imaginary argument.
+@inline _green_exponential(phase_argument::Complex) =
+    iszero(real(phase_argument)) ? cis(imag(phase_argument)) :
+    exp(phase_argument)
 
 @inline function _green_exprel(phase_argument::ComplexF64)
     term = one(phase_argument)
@@ -203,8 +189,8 @@ end
 
 @inline function _green_radial_exponential_factor(
     phase_argument::ComplexF64)
-    if abs(phase_argument) > 0.5
-        return exp(phase_argument) *
+    if abs2(phase_argument) > 0.25
+        return _green_exponential(phase_argument) *
                (phase_argument - one(phase_argument))
     end
 
@@ -232,8 +218,8 @@ end
 @inline function _green_smooth_radial_ratio(
     phase_argument::Complex{T},
 ) where {T<:AbstractFloat}
-    if abs(phase_argument) > 1.0
-        return (exp(phase_argument) *
+    if abs2(phase_argument) > 1.0
+        return (_green_exponential(phase_argument) *
                 (phase_argument - one(phase_argument)) +
                 one(phase_argument)) /
                (phase_argument * phase_argument)
@@ -347,47 +333,24 @@ end
     end
 end
 
-@inline function _green_gradient_component(
-    delta::Float64,
-    distance::Float64,
-    radial_exponential_factor::ComplexF64,
-)
-    iszero(delta) && return 0.0 + 0.0im
-    direction = delta / distance
-    if distance >= 1.0
-        radial_scale = (radial_exponential_factor / distance) / distance
-        return _INV_FOUR_PI * (radial_scale * direction)
-    end
-    return ((_INV_FOUR_PI * radial_exponential_factor * direction) /
-            distance) / distance
-end
-
 @inline function _greens_unchecked(
     r::Vec3, rp::Vec3, k::_GreenFloatWavenumber)
-    dx, dy, dz, distance = _green_float_geometry(r, rp)
-    iszero(distance) && return 0.0 + 0.0im
-
-    q = ComplexF64(imag(k), -real(k))
-    phase_argument = q * distance
-    if _green_float_requires_fallback(
-        r, rp, dx, dy, dz, distance, k, phase_argument)
+    separation, distance = _green_float_geometry(r, rp)
+    phase_argument = ComplexF64(imag(k), -real(k)) * distance
+    if _green_float_requires_fallback(distance, k, phase_argument)
+        iszero(separation) && return 0.0 + 0.0im
         return _greens_exact(r, rp, k)
     end
-
-    value = exp(phase_argument) * (_INV_FOUR_PI / distance)
-    isfinite(value) && return value
-    return _greens_exact(r, rp, k)
+    return _green_exponential(phase_argument) * (_INV_FOUR_PI / distance)
 end
 
 @inline function _greens_smooth_unchecked(
     r::Vec3, rp::Vec3, k::_GreenFloatWavenumber)
-    dx, dy, dz, distance = _green_float_geometry(r, rp)
+    separation, distance = _green_float_geometry(r, rp)
     q = ComplexF64(imag(k), -real(k))
-    iszero(distance) && return q * _INV_FOUR_PI
-
     phase_argument = q * distance
-    if _green_float_requires_fallback(
-        r, rp, dx, dy, dz, distance, k, phase_argument)
+    if _green_float_requires_fallback(distance, k, phase_argument)
+        iszero(separation) && return q * _INV_FOUR_PI
         return _greens_smooth_exact(r, rp, k)
     end
 
@@ -395,69 +358,41 @@ end
     # exp(i x)-1 = 2i sin(x/2) exp(i x/2) avoids both cancellation
     # and the general complex series. The range checks above exclude
     # underflow of the half angle and its square.
-    value = if iszero(real(phase_argument)) && abs(imag(phase_argument)) <= 0.5
+    if iszero(real(phase_argument))
         sn, cs = sincos(0.5 * imag(phase_argument))
-        ComplexF64(-sn, cs) * (2sn * _INV_FOUR_PI / distance)
-    elseif abs(phase_argument) <= 0.5
-        (q * _INV_FOUR_PI) * _green_exprel(phase_argument)
-    else
-        expm1(phase_argument) * (_INV_FOUR_PI / distance)
+        return ComplexF64(-sn, cs) * (2sn * _INV_FOUR_PI / distance)
+    elseif abs2(phase_argument) <= 0.25
+        return (q * _INV_FOUR_PI) * _green_exprel(phase_argument)
     end
-    isfinite(value) && return value
-    return _greens_smooth_exact(r, rp, k)
+    return expm1(phase_argument) * (_INV_FOUR_PI / distance)
 end
 
 @inline function _grad_greens_unchecked(
     r::Vec3, rp::Vec3, k::_GreenFloatWavenumber)
-    dx, dy, dz, distance = _green_float_geometry(r, rp)
-    if iszero(distance)
-        return CVec3(0.0 + 0.0im, 0.0 + 0.0im, 0.0 + 0.0im)
-    end
-
-    q = ComplexF64(imag(k), -real(k))
-    phase_argument = q * distance
-    if _green_float_requires_fallback(
-        r, rp, dx, dy, dz, distance, k, phase_argument)
+    separation, distance = _green_float_geometry(r, rp)
+    phase_argument = ComplexF64(imag(k), -real(k)) * distance
+    if _green_float_requires_fallback(distance, k, phase_argument)
+        iszero(separation) && return zero(CVec3)
         return _grad_greens_exact(r, rp, k)
     end
-
-    radial_exponential_factor =
-        _green_radial_exponential_factor(phase_argument)
-    value = CVec3(
-        _green_gradient_component(
-            dx, distance, radial_exponential_factor),
-        _green_gradient_component(
-            dy, distance, radial_exponential_factor),
-        _green_gradient_component(
-            dz, distance, radial_exponential_factor),
-    )
-    all(isfinite, value) && return value
-    return _grad_greens_exact(r, rp, k)
+    inverse = inv(distance)
+    radial_scale = _INV_FOUR_PI * inverse * inverse * inverse
+    return (_green_radial_exponential_factor(phase_argument) *
+            radial_scale) * separation
 end
 
 @inline function _grad_greens_smooth_unchecked(
     r::Vec3, rp::Vec3, k::_GreenFloatWavenumber)
-    dx, dy, dz, distance = _green_float_geometry(r, rp)
-    if iszero(distance)
-        return CVec3(0.0 + 0.0im, 0.0 + 0.0im, 0.0 + 0.0im)
-    end
-
+    separation, distance = _green_float_geometry(r, rp)
     q = ComplexF64(imag(k), -real(k))
     phase_argument = q * distance
-    if _green_float_requires_fallback(
-        r, rp, dx, dy, dz, distance, k, phase_argument)
+    if _green_float_requires_fallback(distance, k, phase_argument)
+        iszero(separation) && return zero(CVec3)
         return _grad_greens_smooth_exact(r, rp, k)
     end
-
     radial_derivative = (q * q) * _INV_FOUR_PI *
                         _green_smooth_radial_ratio(phase_argument)
-    value = radial_derivative * CVec3(
-        dx / distance,
-        dy / distance,
-        dz / distance,
-    )
-    all(isfinite, value) && return value
-    return _grad_greens_smooth_exact(r, rp, k)
+    return (radial_derivative / distance) * separation
 end
 
 """

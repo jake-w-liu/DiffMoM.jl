@@ -1,4 +1,4 @@
-using Test, DiffMoM, LinearAlgebra, SparseArrays
+using Test, DiffMoM, LinearAlgebra, Random, SparseArrays
 
 function _assembly_range_mul_allocation(y, operator, x)
     mul!(y, operator, x)
@@ -210,6 +210,32 @@ end
         end
         @test real(value) ≈ real(reference) rtol=6eps(Float64)
         @test imag(value) ≈ imag(reference) rtol=6eps(Float64)
+    end
+end
+
+@testset "Green functions against high precision, also for strong decay" begin
+    # Between two triangles of a good conductor the wave falls by hundreds of
+    # orders of magnitude. This must not cost more than an ordinary value.
+    allocations(f, args...) = (f(args...); @allocated f(args...))
+    rng = MersenneTwister(3)
+    a = Vec3(0.3, 0.2, 0.1)
+    cases = [(a + Vec3(randn(rng, 3)) * 10.0^i, 10.0^j - im * loss)
+             for i in -5:2 for j in -2:1 for loss in (0.0, 0.1)]
+    append!(cases, [(Vec3(-0.5, 0.2, 0.7), 3.0 - im * loss) for loss in (150, 600, 5000)])
+    for (b, k) in cases
+        exact = setprecision(384) do
+            separation = BigFloat.(a) - BigFloat.(b)
+            R = sqrt(sum(abs2, separation))
+            z = -im * Complex{BigFloat}(k) * R
+            ComplexF64(exp(z) / (4big(π) * R)),
+            ComplexF64((exp(z) - 1) / (4big(π) * R)),
+            ComplexF64.(exp(z) * (z - 1) / (4big(π) * R^3) * separation)
+        end
+        tolerance = 4eps(Float64) * (1 + abs(k) * norm(a - b))
+        for (f, value) in zip((greens, greens_smooth, grad_greens), exact)
+            @test f(a, b, k) ≈ value rtol=tolerance
+            @test allocations(f, a, b, k) == 0
+        end
     end
 end
 
