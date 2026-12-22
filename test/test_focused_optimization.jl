@@ -203,6 +203,26 @@ end
     end
 end
 
+# Each patch has a small part of the current. The range check used to read all of
+# it for every patch, and one extreme entry sent all patches through exact sums.
+@testset "The gradient of a patch depends only on the current it carries" begin
+    mesh = make_rect_plate(1.0, 1.0, 4, 4)
+    rwg = build_rwg(mesh)
+    count = ntriangles(mesh)
+    masses = precompute_patch_mass(mesh, rwg, PatchPartition(collect(1:count), count))
+    current, adjoint_current = cis.(1:rwg.nedges), cis.((1:rwg.nedges).^2)
+    with_outlier = copy(current)
+    with_outlier[1] = 1e-300
+    others = [iszero(M[:, 1]) for M in masses]
+    @test sum(others) == count - 2
+    config = DensityConfig(3.0, 1000.0 + 20im, 0.5)
+    gradients = (I -> gradient_impedance(masses, I, adjoint_current),
+                 I -> gradient_density(masses, I, adjoint_current, fill(0.5, count), config))
+    for gradient in gradients
+        @test gradient(with_outlier)[others] == gradient(current)[others]
+    end
+end
+
 # References only shift a logarithmic objective by a constant, so they must not
 # decide when the search ends. Each step lowers the power by about 0.1 %.
 @testset "Reference values do not end a logarithmic design" begin

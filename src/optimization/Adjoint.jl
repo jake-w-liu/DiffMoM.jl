@@ -96,6 +96,13 @@ end
     return false
 end
 
+@inline _ieee_bilinear_term_requires_fallback(
+    left_value::Number, matrix_value::Number, right_value::Number, ::Type{R},
+) where {R<:Union{Float32,Float64}} =
+    _ieee_dense_extreme_factor(left_value, R) ||
+    _ieee_dense_extreme_factor(matrix_value, R) ||
+    _ieee_dense_extreme_factor(right_value, R)
+
 @inline function _ieee_bilinear_matrix_requires_fallback(
     matrix::AbstractMatrix,
     ::Type{R},
@@ -171,6 +178,9 @@ end
            abs((left_imag * matrix_imag) * right_imag)
 end
 
+# The sum of the magnitudes of all terms, whether an entry that takes part is
+# exceptional, and the number of terms. A patch matrix has few entries, so only
+# their rows and columns of the two vectors are looked at.
 function _ieee_bilinear_component_magnitude(
     left::AbstractVector,
     matrix::AbstractMatrix,
@@ -179,6 +189,9 @@ function _ieee_bilinear_component_magnitude(
     ::Type{R},
 ) where {R<:Union{Float32,Float64}}
     magnitude = zero(R)
+    (_ieee_bilinear_values_require_fallback(left, R) ||
+     _ieee_bilinear_values_require_fallback(right, R)) &&
+        return magnitude, true, length(matrix)
     @inbounds for row in axes(matrix, 1)
         left_value = left[row]
         for column in axes(matrix, 2)
@@ -205,12 +218,13 @@ function _ieee_bilinear_component_magnitude(
     @inbounds for column in axes(matrix, 2)
         right_value = right[column]
         for position in nzrange(matrix, column)
+            left_value = left[rows[position]]
             matrix_value = values[position]
-            _ieee_dense_extreme_factor(matrix_value, R) &&
+            _ieee_bilinear_term_requires_fallback(
+                left_value, matrix_value, right_value, R) &&
                 return magnitude, true, length(values)
             magnitude += _ieee_bilinear_entry_magnitude(
-                left[rows[position]], matrix_value,
-                right_value, component, R)
+                left_value, matrix_value, right_value, component, R)
         end
     end
     return magnitude, !isfinite(magnitude), length(values)
@@ -225,12 +239,14 @@ function _ieee_bilinear_component_magnitude(
 ) where {R<:Union{Float32,Float64}}
     magnitude = zero(R)
     @inbounds for position in eachindex(matrix.vals)
+        left_value = left[matrix.rows[position]]
         matrix_value = matrix.vals[position]
-        _ieee_dense_extreme_factor(matrix_value, R) &&
+        right_value = right[matrix.cols[position]]
+        _ieee_bilinear_term_requires_fallback(
+            left_value, matrix_value, right_value, R) &&
             return magnitude, true, length(matrix.vals)
         magnitude += _ieee_bilinear_entry_magnitude(
-            left[matrix.rows[position]], matrix_value,
-            right[matrix.cols[position]], component, R)
+            left_value, matrix_value, right_value, component, R)
     end
     return magnitude, !isfinite(magnitude), length(matrix.vals)
 end
@@ -243,12 +259,10 @@ function _ieee_bilinear_component_requires_fallback(
     value::Real,
     ::Type{R},
 ) where {R<:Union{Float32,Float64}}
-    _ieee_bilinear_values_require_fallback(left, R) && return true
-    _ieee_bilinear_values_require_fallback(right, R) && return true
-    magnitude, matrix_is_exceptional, entry_count =
+    magnitude, exceptional, entry_count =
         _ieee_bilinear_component_magnitude(
             left, matrix, right, component, R)
-    matrix_is_exceptional && return true
+    exceptional && return true
     error_factor = _ieee_product_error_factor(R, 4, entry_count)
     return _ieee_product_component_is_suspicious(
         value, magnitude, error_factor)
