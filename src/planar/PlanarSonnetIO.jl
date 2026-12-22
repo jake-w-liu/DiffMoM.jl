@@ -92,6 +92,10 @@ struct SonnetNetlistProject
     records::Vector{SonnetRecord}
 end
 
+# Editors write rounded coordinates: edges drawn on the grid are off it by up
+# to 1e-4 cell in the installed native examples.
+const _SONNET_EDGE_TOLERANCE=1e-3
+
 # Native port-edge checks allow half an actual cell plus 0.0001 cell at a
 # wall. Compare in cell coordinates: SI subtraction can flip boundary ties.
 function _sonnet_polygon_edge_count(vertices)
@@ -105,7 +109,8 @@ function _sonnet_port_edge_indices(vertices,edge)
     return edge+1,mod1(edge+2,n)
 end
 
-function _sonnet_shared_port_segment(p,poly,first,second)
+# Edges within `tol` of each other coincide.
+function _sonnet_shared_port_segment(p,poly,first,second,tol=0.)
     v=poly.vertices;a=(v[1,first],v[2,first]);b=(v[1,second],v[2,second])
     a!=b || throw(ArgumentError("native port has a degenerate edge"))
     axis=abs(b[1]-a[1])>=abs(b[2]-a[2]) ? 1 : 2
@@ -116,11 +121,11 @@ function _sonnet_shared_port_segment(p,poly,first,second)
         for i in 1:n
             j=mod1(i+1,n);c=(w[1,i],w[2,i]);d=(w[1,j],w[2,j])
             lo=max(lower,min(c[axis],d[axis]));hi=min(upper,max(c[axis],d[axis]))
-            lo<hi || continue
-            collinear=if a[1]==b[1]
-                c[1]==d[1]==a[1]
-            elseif a[2]==b[2]
-                c[2]==d[2]==a[2]
+            hi-lo>tol || continue
+            collinear=if abs(a[1]-b[1])<=tol
+                max(abs(c[1]-a[1]),abs(d[1]-a[1]))<=tol
+            elseif abs(a[2]-b[2])<=tol
+                max(abs(c[2]-a[2]),abs(d[2]-a[2]))<=tol
             else
                 iszero(_planar_orient2d(a...,b...,c...)) && iszero(_planar_orient2d(a...,b...,d...))
             end
@@ -673,12 +678,12 @@ function _sonnet_cup_terminal(p::SonnetProject,ps,poly,mask,padmask,level,gr,var
     v=poly.vertices
     dx,dy=v[1,next]-v[1,index],v[2,next]-v[2,index]
     (dx!=0 || dy!=0) || throw(ArgumentError("native CUP port has a degenerate edge"))
-    abs(dx)<=1e-8*max(gr.a,gr.b) || abs(dy)<=1e-8*max(gr.a,gr.b) ||
+    min(abs(dx)/gr.dx,abs(dy)/gr.dy)<=_SONNET_EDGE_TOLERANCE ||
         throw(ArgumentError("diagonal native CUP port is rejected natively"))
     xaxis=abs(dx)<abs(dy)
     coordinate=(xaxis ? v[1,index] : v[2,index])/(xaxis ? gr.dx : gr.dy)
     edge=round(Int,coordinate)
-    abs(coordinate-edge)<=1e-7 ||
+    abs(coordinate-edge)<=_SONNET_EDGE_TOLERANCE ||
         throw(ArgumentError("native CUP port edge is not aligned to the raster grid"))
     lo,hi=xaxis ? minmax(v[2,index],v[2,next]) : minmax(v[1,index],v[1,next])
     termwr=filter(r->uppercase(r.tokens[1])=="TERMW",ps.records)
@@ -3152,23 +3157,32 @@ function sonnet_planar_problem(p::SonnetProject;freq::Real=1e9,grid=nothing,
             # out of the reported network (documented em behavior); the
             # terminal carries no contraction label, so its gap voltage
             # is clamped to zero — an ideal short at that location.
-            start,finish=_sonnet_shared_port_segment(p,poly,index,next)
+            start,finish=_sonnet_shared_port_segment(p,poly,index,next,
+                _SONNET_EDGE_TOLERANCE*min(gr.dx,gr.dy))
             dx,dy=finish[1]-start[1],finish[2]-start[2]
             # Native Lite 18.53 itself rejects diagonal source ports
             # ("Illegal circuit configuration. Port is diagonal."), so the
             # adapter rejection is parity, not a missing capability —
             # archived probes live in test/fixtures/native_diag_port_probes.
-            abs(dx)<=1e-8*max(a,b) || abs(dy)<=1e-8*max(a,b) ||
+            min(abs(dx)/gr.dx,abs(dy)/gr.dy)<=_SONNET_EDGE_TOLERANCE ||
                 throw(ArgumentError("diagonal native gap port is rejected natively"))
             direction=abs(dx)<abs(dy) ? :x : :y
             coordinate=direction==:x ? start[1]/gr.dx : start[2]/gr.dy
-            edge=round(Int,coordinate)
-            abs(coordinate-edge)<=1e-7 || throw(ArgumentError("gap port is not aligned to the selected raster grid"))
+            edge=clamp(round(Int,coordinate),1,(direction==:x ? nx : ny)-1)
+            abs(coordinate-edge)<=_SONNET_EDGE_TOLERANCE ||
+                throw(ArgumentError("gap port is not aligned to the selected raster grid"))
             sh=sheets[sheetidx[poly.level]]
             lower,upper=direction==:x ? minmax(start[2],finish[2]) : minmax(start[1],finish[1])
-            across=direction==:x ? 2 : 1
-            candidates=findall(cell->lower<=_planar_sample(gr,across,cell)<upper,
-                1:(direction==:x ? ny : nx))
+            spacing=direction==:x ? gr.dy : gr.dx
+            # The raster decides about a cell whose centre is an end of the edge.
+            driven(cell)=direction==:x ? sh.mask[edge,cell] && sh.mask[edge+1,cell] :
+                sh.mask[cell,edge] && sh.mask[cell,edge+1]
+            slack=_SONNET_EDGE_TOLERANCE*spacing
+            candidates=findall(1:(direction==:x ? ny : nx)) do cell
+                center=(cell-.5)*spacing
+                lower+slack<center<upper-slack ||
+                    (lower-slack<=center<=upper+slack && driven(cell))
+            end
             isempty(candidates) && throw(ArgumentError("gap port edge vanished at raster resolution"))
             span=first(candidates):last(candidates)
             push!(ports,PlanarPort(sheetidx[poly.level],direction,edge,span,z0;
@@ -3183,8 +3197,12 @@ function sonnet_planar_problem(p::SonnetProject;freq::Real=1e9,grid=nothing,
         any(occupied) || throw(ArgumentError("port $(ps.number) disappeared at raster resolution"))
         # Select only the connected wall segment containing the native port.
         axis=wall in (:west,:east) ? 2 : 1;spacing=axis==2 ? gr.dy : gr.dx
-        coordinate=v[axis,index]/2+v[axis,next]/2
-        center=clamp(floor(Int,coordinate/spacing)+1,1,length(occupied))
+        coordinate=(v[axis,index]/2+v[axis,next]/2)/spacing
+        # The middle of the edge is a grid line when the port has an even number
+        # of cells or its ends are cell centres. Only one side may be metal then.
+        above,below=clamp.(floor.(Int,coordinate.+(_SONNET_EDGE_TOLERANCE,
+            -_SONNET_EDGE_TOLERANCE)).+1,1,length(occupied))
+        center=occupied[above] ? above : below
         occupied[center] || throw(ArgumentError("port $(ps.number) does not lie on rasterized metal"))
         firstcell=lastcell=center
         while firstcell>1 && occupied[firstcell-1];firstcell-=1;end

@@ -1053,6 +1053,40 @@ end
     end
 end
 
+@testset "ports find their metal in rounded and half-cell outlines" begin
+    # Strips along x in a 10 mm box with cells of 0.25 mm in x and 0.5 mm in y.
+    function strips(directory,ports,outlines...)
+        path=joinpath(directory,"strips.son")
+        write(path,"FTYP SONPROJ 19\nDIM\nFREQ GHZ\nLNG MM\nEND DIM\nGEO\n"*
+            "TMET \"Lossless\" 0 SUP 0 0 0 0\nBMET \"Lossless\" 0 SUP 0 0 0 0\n"*
+            "BOX 1 10 10 80 40 20 0\n1 1 1 0 0 0\n1 2 1 0 0 0\n"*
+            join("POR1 STD\nPOLY $polygon 1\n$edge\n$number 50 0 0 0 0 0\n"
+                for (number,(polygon,edge)) in enumerate(ports))*"NUM $(length(outlines))\n"*
+            join("0 5 -1 N $id 1 1 100 100 0 0 0 Y\n$x0 $y0\n$x0 $y1\n$x1 $y1\n$x1 $y0\n$x0 $y0\nEND\n"
+                for (id,(x0,x1,y0,y1)) in enumerate(outlines))*"END GEO\n")
+        return read_sonnet_project(path)
+    end
+    mktempdir() do directory
+        # Editors write about eight digits, so the two sides of a port differ
+        # by up to 1e-4 cell in installed examples.
+        gap(left,right)=strips(directory,((1,2),),(0,left,4,5),(right,10,4,5))
+        exact=solve_sonnet_project(gap(5,5),3e9;raw=true).s
+        for (left,right) in ((5.0000001,5),(5,4.99998),(5.00002,4.99999))
+            @test solve_sonnet_project(gap(left,right),3e9;raw=true).s==exact
+        end
+        @test_throws ArgumentError sonnet_planar_problem(gap(5.01,5.01))
+        # Ends on cell centres: the port takes the cells that the raster gave
+        # to the strip, at the wall and between two strips.
+        for cells in (1,3),k in 0:19-cells
+            y0=.25+.5k;y1=y0+.5cells
+            wall=sonnet_planar_problem(strips(directory,((1,0),(1,2)),(0,10,y0,y1)))
+            @test all(collect(q.cells)==findall(only(wall.sheets).mask[1,:]) for q in wall.ports)
+            inside=sonnet_planar_problem(strips(directory,((1,2),),(0,5,y0,y1),(5,10,y0,y1)))
+            @test collect(only(inside.ports).cells)==findall(only(inside.sheets).mask[1,:])
+        end
+    end
+end
+
 @testset "Native CUP calibration-group solve (E2)" begin
     # Lite 18.53 archived evidence: an interior open-edge simplified
     # co-calibrated port de-embeds a pure lumped launch-junction
