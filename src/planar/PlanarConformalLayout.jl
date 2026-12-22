@@ -82,6 +82,7 @@ end
 # exact arrangement would turn such a difference into a real gap or a real sliver of
 # metal, which opens or shorts a circuit. Give coordinates within the precision of the
 # layout one common value, and make every vertex that lies on an edge a vertex of it.
+# The box and the supplied shapes keep their values, constraints adapt to them.
 function _planar_conformal_snap(polygons,holes,constraints,box)
     shapes=PlanarPolygon[polygons;holes]
     segments=[(Int(level),Float64.(Tuple(a)),Float64.(Tuple(b))) for (level,(a,b)) in constraints]
@@ -93,13 +94,15 @@ function _planar_conformal_snap(polygons,holes,constraints,box)
     common=map((1,2)) do axis
         walls=box===nothing ? Float64[] : [0.,box[axis]]
         # Adding zero turns -0.0, which a dictionary tells apart, into 0.0.
+        supplied=Set(v[axis]+0. for p in shapes for v in p.vertices)
         coordinates=sort!(unique!([walls;[p[axis]+0. for p in points]]))
         table=Dict{Float64,Float64}();start=1
         for i in eachindex(coordinates)
             i<lastindex(coordinates) && coordinates[i+1]-coordinates[i]<=tolerance && continue
-            group=view(coordinates,start:i);wall=findfirst(in(walls),group)
+            group=view(coordinates,start:i)
+            chosen=something(findfirst(in(walls),group),findfirst(in(supplied),group),1)
             for x in group
-                table[x]=group[something(wall,1)]
+                table[x]=group[chosen]
             end
             start=i+1
         end
