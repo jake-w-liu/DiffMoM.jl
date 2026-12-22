@@ -519,7 +519,7 @@ function solve_scattering(mesh::TriMesh, freq_hz::Real, excitation;
     )
     return_state || return result
     state = _retain_scattering_state(
-        mesh, rwg, selected_operator, retained_factor, P_nf, v, I_coeffs,
+        mesh, rwg, selected_operator, retained_factor, P_nf, v, copy(I_coeffs),
         frequency, propagation_speed, quad_order, selected_method,
         (tol=gmres_tol, maxiter=gmres_maxiter, memory=gmres_memory,
          check_gmres_convergence=check_gmres_convergence,

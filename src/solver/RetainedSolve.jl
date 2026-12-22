@@ -82,9 +82,10 @@ function _retained_solve_work_bytes(state::RetainedScatteringState, columns::Int
         _checked_array_payload_bytes(
             UInt8, 2 * _DIRECT_BIGFLOAT_BYTES_PER_REAL + sizeof(Complex{BigFloat}), n),
         24 * _DIRECT_BIGFLOAT_BYTES_PER_REAL)
-    # Input conversion, returned solution, column solves/residuals, and reports
-    # coexist with the previous physical RHS/current and all retained operators.
-    total = BigInt(_retained_storage_bytes(state)) + 2BigInt(rhs_bytes) +
+    # Input conversion, retained and returned solution, column solves/residuals,
+    # and reports coexist with the previous physical RHS/current and all retained
+    # operators.
+    total = BigInt(_retained_storage_bytes(state)) + 3BigInt(rhs_bytes) +
             vector_bytes + residual_exact_bytes + BigInt(2sizeof(Float64)) * columns
     total <= typemax(Int) ||
         throw(ArgumentError("retained solve workspace estimate overflows Int"))
@@ -209,7 +210,8 @@ function _solve_retained!(
             # a refined mesh. Discard the old source association in that case.
             rhs === state.rhs || (state.excitation = nothing)
             state.rhs = rhs_copy
-            state.I_coeffs = solution
+            # The caller may scale the returned currents in place.
+            state.I_coeffs = copy(solution)
             state.rhs_revision += UInt(1)
             state.signature = _retained_configuration_signature(state)
         end
@@ -226,8 +228,9 @@ end
 
 Solve one vector RHS or a matrix of RHS columns using retained scattering
 operators and the canonical checked solver. Return coefficients with the same
-shape as `rhs`. A successful forward call updates the state's physical RHS,
-current, revision, and solve report; a failed call leaves them unchanged.
+shape as `rhs`; they are a copy that may be changed. A successful forward call
+updates the state's physical RHS, current, revision, and solve report; a failed
+call leaves them unchanged.
 Supplying a different numeric RHS clears the retained excitation descriptor,
 because its continuation to a finer mesh is then unspecified.
 

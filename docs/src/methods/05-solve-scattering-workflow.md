@@ -196,7 +196,8 @@ and solve measurements remain in `prepared.result`.
 
 Treat state fields as read-only. Changes to geometry, physical operator,
 frequency, quadrature, solver options, or saved RHS/current invalidate reuse.
-Build a new state after such changes. Passing a different RHS through
+Build a new state after such changes. The currents in `prepared.result` and those
+returned by `solve_prepared!` are copies, so they may be scaled or changed. Passing a different RHS through
 `solve_prepared!` is supported and increments `rhs_revision`; it clears the
 old incident-field descriptor because a tested RHS alone does not define the
 excitation on a different mesh. A state lock serializes repeated solves.

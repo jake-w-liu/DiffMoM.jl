@@ -285,6 +285,21 @@ end
     end
 end
 
+@testset "Returned currents are independent of the retained state" begin
+    mesh = make_rect_plate(0.08,0.06,2,1)
+    k = 2pi * 3e9 / 299792458.0
+    wave = make_plane_wave(Vec3(0,0,-k), 1.0, Vec3(1,0,0))
+    result, state = solve_scattering(mesh, 3e9, wave; method=:dense_direct,
+        return_state=true, check_resolution=false, verbose=false)
+    current = copy(result.I_coeffs)
+    result.I_coeffs ./= maximum(abs, result.I_coeffs)
+    again = solve_prepared!(state)
+    @test again ≈ current rtol=1e-12
+    again .*= 2
+    @test solve_prepared!(state; rhs=2state.rhs) ≈ 2current rtol=1e-12
+    @test state.I_coeffs ≈ 2current rtol=1e-12
+end
+
 @testset "Independent preconditioner and angular input scales" begin
     A = ComplexF64[1 2;0 1]
     P = DiagonalPreconditionerData(fill(ComplexF64(0x1p-400), 2), Inf, 0.5)
