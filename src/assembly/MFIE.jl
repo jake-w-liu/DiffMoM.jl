@@ -607,8 +607,8 @@ rules. Folded neighbors with overlapping projections, vertex neighbors with a
 small angle between them and disjoint pairs with overlapping centroid spheres
 use a graded polygon rule. If a triangle is not small against the wavelength and
 the skin depth, these pairs integrate the whole wave over the source triangle.
-Remaining pairs use the product rule. With `test=_DirectTest()` the block is `<f_m, ∫_{t_n} ∇G × f_n dS'>`, the coupling of
-the dielectric equations.
+Remaining pairs use the product rule. With `test=_DirectTest()` the block is
+`<f_m, ∫_{t_n} ∇G × f_n dS'>`, the coupling of the dielectric equations.
 """
 function _mfie_pair_block(cache::MFIEApplyCache, tm::Int, tn::Int,
                           test=_RotatedTest())
@@ -769,9 +769,9 @@ _pec_cache_rwg(cache::CFIEApplyCache) = cache.mfie.rwg
 
 """
 Greedy coloring of the triangle edge-adjacency graph. Triangles of one color
-share no RWG function, so threads assembling different test triangles of one
-color write disjoint matrix rows. A closed mesh has edge degree three, so at
-most four colors are used.
+share no RWG function, so threads assembling different test (source) triangles
+of one color write disjoint matrix rows (columns). A closed mesh has edge degree
+three, so at most four colors are used.
 """
 function _mfie_triangle_color_classes(cache::MFIEApplyCache)
     Nt = length(cache.areas)
@@ -796,27 +796,192 @@ function _mfie_triangle_color_classes(cache::MFIEApplyCache)
     return classes
 end
 
+# Sine and cosine without branches, so that a loop with them can be vectorized. The
+# reduction is exact up to the limit, and the polynomials are those of fdlibm.
+const _LOOP_SINCOS_LIMIT = 2.0^16
+@inline function _loop_sincos(x::Float64)
+    n = round(x * 0.6366197723675814)
+    y = x - n * 1.5707963267341256
+    y -= n * 6.077100506303966e-11
+    y -= n * 2.0222662487959506e-21
+    z = y * y
+    s = muladd(y * z, evalpoly(z, (
+        -0.16666666666666632, 0.00833333333332249, -0.00019841269829857949,
+        2.7557313707070068e-6, -2.5050760253406863e-8, 1.58969099521155e-10)), y)
+    c = muladd(z * z, evalpoly(z, (
+        0.0416666666666666, -0.001388888888887411, 2.480158728947673e-5,
+        -2.7557314351390663e-7, 2.087572321298175e-9, -1.1359647557788195e-11)),
+        muladd(z, -0.5, 1.0))
+    quadrant = n - 4 * floor(0.25 * n)
+    second, third = quadrant == 1, quadrant == 2
+    swapped = second | (quadrant == 3)
+    a, b = ifelse(swapped, c, s), ifelse(swapped, s, c)
+    return ifelse(quadrant >= 2, -a, a), ifelse(second | third, -b, b)
+end
+
+# Number of test triangles whose separated pairs with a source triangle share a loop
+const _MFIE_TILE = 64
+
+# Arrays of a task of the dense fill. The first index runs over the test triangles.
+struct _MFIETile
+    points::Array{Float64,3}     # [i, d, p], test point p
+    tested::Array{Float64,4}     # [i, d, l, p], test vector of the function l
+    gradient::Matrix{Float64}    # [i, 1:6], real and imaginary part of A(r)
+    vectors::Array{Float64,3}    # [i, 1:6, l], sums of t × A
+    scalars::Array{Float64,3}    # [i, 1:2, l], sums of (t × A) · (r - c_n)
+    separated::Vector{Bool}
+end
+_MFIETile(Nq::Int) = _MFIETile(
+    zeros(_MFIE_TILE, 3, Nq), zeros(_MFIE_TILE, 3, 3, Nq), zeros(_MFIE_TILE, 6),
+    zeros(_MFIE_TILE, 6, 3), zeros(_MFIE_TILE, 2, 3), fill(false, _MFIE_TILE))
+
+function _load_tests!(tile::_MFIETile, cache::MFIEApplyCache, tests)
+    @inbounds for (p, w) in enumerate(cache.wq), (i, tm) in enumerate(tests)
+        r = cache.pts[tm][p]
+        for d in 1:3
+            tile.points[i, d, p] = r[d]
+        end
+        for l in 1:3
+            m, side = cache.tri_bases[l, tm], cache.tri_sides[l, tm]
+            t = (2 * cache.areas[tm] * w * cache.half_scale[side, m]) * _mfie_test_vector(
+                _RotatedTest(), r - cache.half_vertex[side, m], cache.normals[tm])
+            for d in 1:3
+                tile.tested[i, d, l, p] = t[d]
+            end
+        end
+    end
+    return tile
+end
+
+# Add w ∇(exp(-ikR)/R) at the test points p for one source point. The loop is
+# vectorized for a real k, which needs no call of `exp`.
+function _add_tile_gradient!(tile::_MFIETile, p::Int, count::Int, source::Vec3,
+                             w::Float64, k::Union{Float64,ComplexF64})
+    A, points = tile.gradient, tile.points
+    kr, ki = reim(k)
+    @inbounds @simd ivdep for i in 1:count
+        x = points[i, 1, p] - source[1]
+        y = points[i, 2, p] - source[2]
+        z = points[i, 3, p] - source[3]
+        R2 = x * x + y * y + z * z
+        R = sqrt(R2)
+        s, c = _loop_sincos(kr * R)
+        f = w / (R2 * R)
+        k isa Real || (f *= exp(ki * R))
+        g = 1 - ki * R
+        a = -f * (g * c + kr * R * s)
+        b = f * (g * s - kr * R * c)
+        A[i, 1] += a * x
+        A[i, 2] += a * y
+        A[i, 3] += a * z
+        A[i, 4] += b * x
+        A[i, 5] += b * y
+        A[i, 6] += b * z
+    end
+    return tile
+end
+
+# Add the test points p to the sums for the test function l. The entry with the free
+# vertex v of the source function follows from t · (A × (r - v)) = (t × A) · (r - v).
+function _add_tile_moments!(tile::_MFIETile, p::Int, l::Int, count::Int, center::Vec3)
+    A, U, S = tile.gradient, tile.vectors, tile.scalars
+    tested, points = tile.tested, tile.points
+    @inbounds @simd ivdep for i in 1:count
+        x = points[i, 1, p] - center[1]
+        y = points[i, 2, p] - center[2]
+        z = points[i, 3, p] - center[3]
+        t1, t2, t3 = tested[i, 1, l, p], tested[i, 2, l, p], tested[i, 3, l, p]
+        u1 = t2 * A[i, 3] - t3 * A[i, 2]
+        u2 = t3 * A[i, 1] - t1 * A[i, 3]
+        u3 = t1 * A[i, 2] - t2 * A[i, 1]
+        v1 = t2 * A[i, 6] - t3 * A[i, 5]
+        v2 = t3 * A[i, 4] - t1 * A[i, 6]
+        v3 = t1 * A[i, 5] - t2 * A[i, 4]
+        U[i, 1, l] += u1
+        U[i, 2, l] += u2
+        U[i, 3, l] += u3
+        U[i, 4, l] += v1
+        U[i, 5, l] += v2
+        U[i, 6, l] += v3
+        S[i, 1, l] += u1 * x + u2 * y + u3 * z
+        S[i, 2, l] += v1 * x + v2 * y + v3 * z
+    end
+    return tile
+end
+
+# Add the pairs of the source triangle `tn` with the loaded test triangles to `Z`
+function _add_mfie_tile!(Z::Matrix{ComplexF64}, tile::_MFIETile, cache::MFIEApplyCache,
+                         tests, tn::Int, vectorized::Bool)
+    @inbounds for (i, tm) in enumerate(tests)
+        separated = vectorized && !_panel_bounds_overlap(
+            cache.centroids[tm], cache.radii[tm], cache.centroids[tn], cache.radii[tn])
+        tile.separated[i] = separated && !_coplanar_panels(cache, tm, tn)
+        (separated || tm == tn) && continue
+        block = _mfie_pair_block(cache, tm, tn)
+        for ln in 1:3, lm in 1:3
+            Z[cache.tri_bases[lm, tm], cache.tri_bases[ln, tn]] += block[lm, ln]
+        end
+    end
+    count = length(tests)
+    any(view(tile.separated, 1:count)) || return Z
+    center, k = cache.centroids[tn], cache.k
+    U, S = fill!(tile.vectors, 0.0), fill!(tile.scalars, 0.0)
+    @inbounds for p in eachindex(cache.wq)
+        fill!(tile.gradient, 0.0)
+        for (source, w) in zip(cache.pts[tn], cache.wq)
+            iszero(imag(k)) ? _add_tile_gradient!(tile, p, count, source, w, real(k)) :
+                              _add_tile_gradient!(tile, p, count, source, w, k)
+        end
+        for l in 1:3
+            _add_tile_moments!(tile, p, l, count, center)
+        end
+    end
+    @inbounds for ln in 1:3
+        n, side = cache.tri_bases[ln, tn], cache.tri_sides[ln, tn]
+        scale = 2 * cache.areas[tn] * _INV_FOUR_PI * cache.half_scale[side, n]
+        x, y, z = cache.half_vertex[side, n] - center
+        for l in 1:3, (i, tm) in enumerate(tests)
+            tile.separated[i] || continue
+            Z[cache.tri_bases[l, tm], n] += scale * complex(
+                S[i, 1, l] - (U[i, 1, l] * x + U[i, 2, l] * y + U[i, 3, l] * z),
+                S[i, 2, l] - (U[i, 4, l] * x + U[i, 5, l] * y + U[i, 6, l] * z))
+        end
+    end
+    return Z
+end
+
+# The vectorized loops have no fallback for extreme numbers. The distance of two
+# separated triangles lies between a fraction of the smaller radius and the size of
+# the mesh.
+function _mfie_loops_in_range(cache::MFIEApplyCache)
+    origin = first(cache.centroids)
+    size = 2 * maximum(norm(c - origin) + r for (c, r) in zip(cache.centroids, cache.radii))
+    return minimum(cache.radii) > ldexp(1.0, -100) && size < ldexp(1.0, 100) &&
+           abs(cache.k) * size < _LOOP_SINCOS_LIMIT && imag(cache.k) * size < 100
+end
+
 """
-Accumulate the dense MFIE matrix into `Z` (no scaling). Each test triangle
-contributes its Gram block and its interactions with every other triangle.
+Accumulate the dense MFIE matrix into `Z` (no scaling): the Gram blocks and the
+interactions of each source triangle with every other triangle. The pairs that use
+the product rule are summed for `_MFIE_TILE` test triangles at once. The result does
+not depend on the number of threads.
 """
 function _accumulate_mfie_dense!(Z::Matrix{ComplexF64}, cache::MFIEApplyCache)
-    Nt = length(cache.areas)
+    triangles = eachindex(cache.areas)
+    @inbounds for t in triangles
+        gram = _mfie_gram_block(cache, t)
+        for ln in 1:3, lm in 1:3
+            Z[cache.tri_bases[lm, t], cache.tri_bases[ln, t]] -= 0.5 * gram[lm, ln]
+        end
+    end
+    vectorized = _mfie_loops_in_range(cache)
     for class in _mfie_triangle_color_classes(cache)
-        Threads.@threads for idx in eachindex(class)
-            tm = class[idx]
-            gram = _mfie_gram_block(cache, tm)
-            @inbounds for ln in 1:3, lm in 1:3
-                m = cache.tri_bases[lm, tm]
-                n = cache.tri_bases[ln, tm]
-                Z[m, n] -= 0.5 * gram[lm, ln]
-            end
-            @inbounds for tn in 1:Nt
-                tn == tm && continue
-                block = _mfie_pair_block(cache, tm, tn)
-                for ln in 1:3, lm in 1:3
-                    Z[cache.tri_bases[lm, tm], cache.tri_bases[ln, tn]] +=
-                        block[lm, ln]
+        Threads.@threads :greedy for sources in collect(Iterators.partition(class, 8))
+            tile = _MFIETile(length(cache.wq))
+            for tests in Iterators.partition(triangles, _MFIE_TILE)
+                _load_tests!(tile, cache, tests)
+                for tn in sources
+                    _add_mfie_tile!(Z, tile, cache, tests, tn, vectorized)
                 end
             end
         end

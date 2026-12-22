@@ -469,6 +469,34 @@ end
     @test block == entries
 end
 
+@testset "vectorized dense fill gives the entries of single pairs" begin
+    arguments = vcat(range(-2.0^16, 2.0^16; length=20_001), (0:4000) .* (π / 4))
+    @test all(arguments) do x
+        s, c = DiffMoM._loop_sincos(x)
+        max(abs(s - sin(big(x))), abs(c - cos(big(x)))) < 2.3e-16
+    end
+
+    # More triangles than one loop takes; a real, a decaying and a growing wave
+    mesh = icosphere(1.0, 2)
+    rwg = build_rwg(mesh)
+    rows, columns = 1:5:rwg.nedges, 2:7:rwg.nedges
+    for (k, quad_order) in ((1.3, 3), (9.0 - 0.4im, 7), (1.3 + 0.4im, 3))
+        cache = DiffMoM._build_mfie_cache(mesh, rwg, k; quad_order)
+        @test DiffMoM._mfie_loops_in_range(cache)
+        Z = assemble_Z_mfie(mesh, rwg, k; quad_order)
+        entries = [DiffMoM._mfie_entry(cache, m, n) for m in rows, n in columns]
+        @test maximum(abs, entries - Z[rows, columns]) < 1e-14 * maximum(abs, Z)
+    end
+
+    # Lengths beyond the range of the loops. All entries grow with the square of them.
+    tiny = TriMesh(ldexp.(mesh.xyz, -110), mesh.tri)
+    tiny_rwg = build_rwg(tiny; precheck=false)
+    tiny_k = ldexp(1.3, 110)
+    @test !DiffMoM._mfie_loops_in_range(DiffMoM._build_mfie_cache(tiny, tiny_rwg, tiny_k))
+    @test assemble_Z_mfie(tiny, tiny_rwg, tiny_k; mesh_precheck=false) ≈
+          ldexp(1.0, -220) * assemble_Z_mfie(mesh, rwg, 1.3) rtol = 1e-13
+end
+
 @testset "outward normals do not depend on the triangle winding" begin
     mesh = icosphere(1.0, 1)
     inverted = flipped(mesh)
