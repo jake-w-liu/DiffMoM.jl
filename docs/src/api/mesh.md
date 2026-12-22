@@ -160,7 +160,7 @@ Reads a triangle mesh from a Wavefront OBJ file. OBJ is a widely supported text 
 
 **Supported OBJ records:**
 - `v x y z` -- vertex coordinates
-- `f i j k ...` -- polygon faces (polygons with more than 3 vertices are fan-triangulated automatically)
+- `f i j k ...` -- polygon faces (polygons with more than 3 corners are cut into triangles; they may be concave, but a face that crosses itself is an error)
 
 Texture and normal suffixes (`f v/t/n`) are accepted but ignored. Both
 positive and negative OBJ vertex indices are supported.

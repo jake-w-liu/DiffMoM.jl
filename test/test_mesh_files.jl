@@ -1,0 +1,46 @@
+module MeshFiles
+using Test, LinearAlgebra, DiffMoM
+
+const FOLDER = mktempdir()
+function read_text(reader, name, text)
+    path = joinpath(FOLDER, name)
+    write(path, text)
+    return reader(path)
+end
+obj_vertices(xyz) = join("v $(join(point, ' '))\n" for point in eachcol(xyz))
+
+@testset "OBJ faces of any shape are covered once" begin
+    c, s = cos(0.7), sin(0.7)
+    plane = [c -s 0; s c 0; 0 0 1] * [1 0 0; 0 c -s; 0 s c]
+    function check(corners)
+        xyz = plane * [i == 3 ? 0.0 : Float64(p[i]) for i in 1:3, p in corners]
+        n = length(corners)
+        mesh = read_text(read_obj_mesh, "face.obj", obj_vertices(xyz) * "f $(join(1:n, ' '))\n")
+        area = sum(p[1] * q[2] - q[1] * p[2] for (p, q) in zip(corners, circshift(corners, -1))) / 2
+        @test ntriangles(mesh) == n - 2
+        @test sum(triangle_area(mesh, t) for t in 1:n-2) ≈ abs(area)
+        @test all(t -> triangle_normal(mesh, t) ≈ sign(area) * plane[:, 3], 1:n-2)
+    end
+
+    angle = [(0, 0), (2, 0), (2, 1), (1, 1), (1, 2), (0, 2)]
+    comb = vcat([(21, 0)], [p for i in 10:-1:0 for p in ((2i + 1, 9), (2i, 9), (2i, 1), (2i - 1, 1))][1:end-2], [(0, 0)])
+    # A corner of the neighbor in the middle of a side, and a hole joined by a bridge
+    split_side = [(0, 0), (1, 0), (2, 0), (2, 2), (0, 2)]
+    holed = [(0, 0), (6, 0), (6, 6), (0, 6), (0, 0), (2, 2), (2, 4), (4, 4), (4, 2), (2, 2)]
+    star = [(0.3 + sin(5i)^2) .* (cospi(i / 11), sinpi(i / 11)) for i in 0:21]
+    for corners in (angle, [(0, 0), (2, 1), (0, 2), (1, 1)], split_side, comb, star, holed),
+            shift in 0:3, turned in (false, true)
+        shifted = circshift(corners, shift)
+        check(turned ? reverse(shifted) : shifted)
+    end
+
+    square = "v 0 0 0\nv 1 0 0\nv 1 1 0\nv 0 1 0\n"
+    @test read_text(read_obj_mesh, "convex.obj", square * "v -1 0.5 0\nf 1 2 3 4 5\n").tri ==
+        [1 1 1; 2 3 4; 3 4 5]
+    @test_throws r"crosses itself at .*:5" read_text(read_obj_mesh, "crossed.obj", square * "f 1 2 4 3\n")
+    # A doubled corner gives a triangle without area for the mesh repair.
+    doubled = read_text(read_obj_mesh, "doubled.obj", square * "f 1 2 2 3 4\n")
+    repaired = repair_mesh_for_simulation(doubled).mesh
+    @test sum(triangle_area(repaired, t) for t in 1:ntriangles(repaired)) ≈ 1
+end
+end

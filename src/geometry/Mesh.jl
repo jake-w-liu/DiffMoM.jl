@@ -1680,10 +1680,99 @@ end
     return index
 end
 
+# Twice the area of a triangle over the square of its longest side, negative if
+# the triangle turns against the normal.
+@inline function _polygon_turn(a::Vec3, b::Vec3, c::Vec3, normal::Vec3)
+    ab, bc, ca = b - a, c - b, a - c
+    longest = max(dot(ab, ab), dot(bc, bc), dot(ca, ca))
+    return iszero(longest) ? 0.0 : dot(cross(ab, bc), normal) / longest
+end
+
+# Find a corner that can be cut off: its triangle turns with the polygon and no
+# other corner lies in it. Corners without area are taken only if none is left.
+function _polygon_ear(points::Vector{Vec3}, normal::Vec3, start::Int)
+    n = length(points)
+    for tolerance in (1e-6, 0.0), step in 0:n-1
+        i = mod1(start + step, n)
+        a, b, c = points[mod1(i - 1, n)], points[i], points[mod1(i + 1, n)]
+        _polygon_turn(a, b, c, normal) > tolerance || continue
+        occupied = any(points) do p
+            p != a && p != b && p != c &&
+                _polygon_turn(a, b, p, normal) >= -tolerance &&
+                _polygon_turn(b, c, p, normal) >= -tolerance &&
+                _polygon_turn(c, a, p, normal) >= -tolerance
+        end
+        occupied || return i
+    end
+    for i in 1:n
+        turn = _polygon_turn(
+            points[mod1(i - 1, n)], points[i], points[mod1(i + 1, n)], normal)
+        abs(turn) <= 1e-6 && return i
+    end
+    return 0
+end
+
+# Write the triangles of one polygon and return the number of triangles so far,
+# or zero if the polygon crosses itself. Triangles that all turn with the polygon
+# cover it exactly once. The fan from the first corner has this property for a
+# convex polygon; otherwise corners are cut off one after the other. `corners`
+# and `points` are work arrays and are shortened.
+function _write_obj_polygon!(
+        tri::Matrix{Int}, written::Int, corners::Vector{Int},
+        points::Vector{Vec3}, xyz::Matrix{Float64})
+    n = length(corners)
+    resize!(points, n)
+    extent = 0.0
+    for i in 1:n
+        points[i] = Vec3(ntuple(
+            axis -> xyz[axis, corners[i]] - xyz[axis, corners[1]], 3))
+        extent = max(extent, maximum(abs, points[i]))
+    end
+    area_vector = zero(Vec3)
+    fan = true
+    if n > 3 && 0.0 < extent < Inf
+        for i in 1:n
+            points[i] /= extent
+        end
+        for i in 2:n-1
+            part = cross(points[i], points[i + 1])
+            area_vector += part
+            fan &= norm(part) <= 1e-12
+        end
+    end
+    normal = fan ? area_vector : area_vector / norm(area_vector)
+    if !fan
+        norm(area_vector) > 1e-12 || return 0
+        fan = all(i -> _polygon_turn(
+            points[1], points[i], points[i + 1], normal) > 1e-6, 2:n-1)
+    end
+
+    ear = 2
+    for remaining in n:-1:3
+        if !fan && remaining > 3
+            ear = _polygon_ear(points, normal, ear)
+            iszero(ear) && return 0
+        else
+            ear = 2
+            !fan && _polygon_turn(points[1], points[2], points[3], normal) < -1e-6 &&
+                return 0
+        end
+        written += 1
+        tri[1, written] = corners[mod1(ear - 1, remaining)]
+        tri[2, written] = corners[ear]
+        tri[3, written] = corners[mod1(ear + 1, remaining)]
+        deleteat!(corners, ear)
+        deleteat!(points, ear)
+    end
+    return written
+end
+
 function _fill_obj_mesh!(io::IO, path::AbstractString,
                          xyz::Matrix{Float64}, tri::Matrix{Int})
     vertices_written = 0
     triangles_written = 0
+    corners = Int[]
+    points = Vec3[]
 
     for (line_number, line) in enumerate(eachline(io))
         record_first, record_last, position =
@@ -1715,38 +1804,24 @@ function _fill_obj_mesh!(io::IO, path::AbstractString,
                 xyz[3, vertices_written] = coord[3]
             end
         elseif _obj_record_is(line, record_first, record_last, 'f')
-            n_face_vertices = 0
-            first_vertex = 0
-            previous_vertex = 0
-
+            empty!(corners)
             while true
                 first, last, next_position = _obj_field_bounds(line, position)
                 iszero(first) && break
                 line[first] == '#' && break
-                vertex = _parse_obj_vertex_index(
-                    line, first, last, vertices_written, path, line_number)
-                n_face_vertices += 1
-
-                if n_face_vertices == 1
-                    first_vertex = vertex
-                elseif n_face_vertices == 2
-                    previous_vertex = vertex
-                else
-                    triangles_written < size(tri, 2) ||
-                        error("OBJ file changed while reading faces: $path")
-                    triangles_written += 1
-                    @inbounds begin
-                        tri[1, triangles_written] = first_vertex
-                        tri[2, triangles_written] = previous_vertex
-                        tri[3, triangles_written] = vertex
-                    end
-                    previous_vertex = vertex
-                end
+                push!(corners, _parse_obj_vertex_index(
+                    line, first, last, vertices_written, path, line_number))
                 position = next_position
             end
 
-            n_face_vertices >= 3 ||
+            length(corners) >= 3 ||
                 error("Invalid OBJ face at $path:$line_number: $line")
+            triangles_written + length(corners) - 2 <= size(tri, 2) ||
+                error("OBJ file changed while reading faces: $path")
+            triangles_written = _write_obj_polygon!(
+                tri, triangles_written, corners, points, xyz)
+            iszero(triangles_written) &&
+                error("OBJ face crosses itself at $path:$line_number: $line")
         end
     end
 
@@ -1764,8 +1839,10 @@ end
 Read a triangle mesh from a Wavefront OBJ file and return a `TriMesh`.
 
 Vertex records `v x y z` and face records `f i j k ...` are used, all other
-records are ignored. Polygons are fan-triangulated. Texture and normal indices
-(`f v/t/n`) are ignored. Positive and negative vertex indices are supported.
+records are ignored. Faces with more than three corners are cut into triangles.
+They may be concave, but a face that crosses itself is an error. Texture and
+normal indices (`f v/t/n`) are ignored. Positive and negative vertex indices are
+supported.
 
 The file is read twice, once to count and once to fill the arrays. The limits on
 vertices, triangles, bytes of the result, bytes of the file and bytes of a line

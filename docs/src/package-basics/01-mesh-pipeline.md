@@ -47,9 +47,10 @@ mesh = read_obj_mesh("geometry.obj")
 ```
 
 `read_obj_mesh` accepts `v` records and faces with at least three vertices.
-Polygon faces are fan-triangulated. Positive and negative OBJ vertex indices
-are supported; texture and normal indices are ignored. The reader enforces
-input-size, line-size, vertex-count, triangle-count, and raw-output limits.
+Polygon faces, also concave ones, are cut into triangles. Positive and negative
+OBJ vertex indices are supported; texture and normal indices are ignored. The
+reader enforces input-size, line-size, vertex-count, triangle-count, and
+raw-output limits.
 
 STL and Gmsh MSH readers, plus format-dispatch helpers, are defined in
 `src/geometry/MeshIO.jl`.

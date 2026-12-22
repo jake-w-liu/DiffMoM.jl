@@ -10,6 +10,7 @@ include("test_focused_optimization.jl")
 include("test_focused_planar.jl")
 include("test_mesh_reader_storage.jl")
 include("test_mesh_coarsening.jl")
+include("test_mesh_files.jl")
 include("test_planar_csv_identity.jl")
 include("test_focused_native_io.jl")
 
