@@ -163,6 +163,13 @@ end
     knots=planar_project_frequencies(planar_project_from_dict(logarithmic))
     @test first(knots)==1e9 && last(knots)==10e9
     @test knots≈1e9 .*10 .^((0:6)./6) rtol=1e-14
+    # A 20 um line exists on the requested grid but not on the declared one.
+    fine=planar_project_dict(project);fine["variables"]["w"]="20 um"
+    fine["variables"]["yc"]="0.97 mm";fine["sweep"]=Dict("frequencies"=>["1 GHz"])
+    fine=planar_project_from_dict(fine)
+    @test_throws ArgumentError planar_project_layout(fine)
+    @test planar_project_sweep(fine;grid=(6,100),mx=8,my=100).s[1]≈
+        solve_planar_project(fine,1e9;grid=(6,100),mx=8,my=100).s rtol=1e-12
     huge=planar_project_dict(project)
     huge["sweep"]=Dict("start"=>1e9,"stop"=>2e9,"points"=>"=10^12")
     @test_throws ArgumentError planar_project_frequencies(planar_project_from_dict(huge);max_bytes=64)

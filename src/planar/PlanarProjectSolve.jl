@@ -379,7 +379,10 @@ function planar_project_sweep(project::PlanarProject;variables::AbstractDict=Dic
         _enforce_payload_limit(early_storage,max_bytes,"project adaptive sweep","max_bytes")
         _planar_abs_frequency_grid(lo,hi,ne)
     end
-    sample=planar_project_layout(project;freq=first(frequencies),variables,max_bytes)
+    # The sample must use the grid and returns of the sweep points: a feature
+    # may exist on the requested grid and vanish on the declared one.
+    placement=(;(k=>kw[k] for k in (:grid,:terminal_ground) if haskey(kw,k))...)
+    sample=planar_project_layout(project;freq=first(frequencies),variables,max_bytes,placement...)
     n=length(sample.external)
     names=sample.port_names[sample.external];refs=sample.z0[sample.external]
     sample=nothing
