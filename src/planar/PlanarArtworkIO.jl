@@ -313,7 +313,9 @@ end
 
 """Evaluate ordered fabrication artwork exactly at solver cell centers.
 Circles, circular strokes/arcs and transformed aperture holes retain
-analytic membership. `offset` is an explicit SI translation. All original
+analytic membership. The sampling points lie slightly above the centers, as in
+all layouts, so that an edge through cell centers takes the same side in every
+shape. `offset` is an explicit SI translation. All original
 layer names remain keys of the returned BitMatrix dictionary. Negative
 images are complemented only over this analysis grid."""
 function artwork_cell_masks(doc::PlanarArtwork,grid::CellGrid;offset=(0.,0.),
@@ -324,8 +326,8 @@ function artwork_cell_masks(doc::PlanarArtwork,grid::CellGrid;offset=(0.,0.),
         _checked_array_payload_bytes(Float64,grid.nx+grid.ny))
     _enforce_payload_limit(payload,max_bytes,"artwork cell masks","max_bytes")
     masks=Dict(layer=>falses(grid.nx,grid.ny) for layer in layers)
-    xs=[(i-.5)*grid.dx-offset[1] for i in 1:grid.nx]
-    ys=[(j-.5)*grid.dy-offset[2] for j in 1:grid.ny]
+    xs=[_planar_sample(grid,1,i)-offset[1] for i in 1:grid.nx]
+    ys=[_planar_sample(grid,2,j)-offset[2] for j in 1:grid.ny]
     for object in doc.objects
         _artwork_zero_size(object.shape) && continue
         _artwork_mask_object!(masks[object.layer],object.shape,xs,ys,object.bounds,object.dark)

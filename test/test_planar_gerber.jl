@@ -220,6 +220,24 @@ end
     @test_throws ArgumentError cells("%ADD10C,-1*%D10*X0Y0D03*")
 end
 
+@testset "Equal Gerber pads cover equal cells" begin
+    # Pads of 0.3 x 0.3 mm in steps of 0.7 mm: all edges lie on the centers of
+    # the cells of 0.1 mm. Flashes, regions and layout polygons agree.
+    grid=CellGrid(15e-3,15e-3,150,150);pads=[(.7i,.7j) for i in 1:20 for j in 1:20]
+    layout=sheet_level(1,150,150);u(x)=round(Int,1e6x)
+    for (x,y) in pads
+        rasterize_poly!(layout,grid,1e-3 .*(x.+[-.15,.15,.15,-.15]),1e-3 .*(y.+[-.15,-.15,.15,.15]))
+    end
+    flash(x,y)="X$(u(x))Y$(u(y))D03*"
+    region(x,y)="G36*X$(u(x-.15))Y$(u(y-.15))D02*X$(u(x+.15))D01*Y$(u(y+.15))D01*X$(u(x-.15))D01*Y$(u(y-.15))D01*G37*"
+    for draw in (flash,region),offset in ((0.,0.),(.1e-3,.3e-3))
+        doc=_test_gerber_text("%ADD10R,.3X.3*%D10*"*join(draw(p...) for p in pads)*"M02*")
+        mask=only(values(artwork_cell_masks(doc,grid;offset)))
+        @test count(mask)==9length(pads)
+        @test mask==circshift(layout.mask,round.(Int,offset./.1e-3))
+    end
+end
+
 @testset "Gerber file attribute for negative polarity" begin
     # A plane layer: the drawn circle is a clearance of 1 mm.
     grid=CellGrid(4e-3,4e-3,40,40);flash="%ADD10C,1*%D10*X2000000Y2000000D03*M02*"
