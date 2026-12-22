@@ -946,28 +946,27 @@ end
 @inline function _nearfield_weighted_green_and_gradient(
         observation::Vec3, source::Vec3, k::_GreenFloatWavenumber,
         area::Float64, quadrature_weight::Float64)
-    dx, dy, dz, distance = _green_float_geometry(observation, source)
+    separation, distance = _green_float_geometry(observation, source)
     phase_argument = ComplexF64(imag(k), -real(k)) * distance
     surface_weight = area * (2 * quadrature_weight)
-    if iszero(distance) ||
-       _green_float_component_requires_fallback(surface_weight) ||
-       _green_float_requires_fallback(
-           observation, source, dx, dy, dz, distance, k, phase_argument)
+    # A wave that has nearly vanished can fall below the normal numbers when the
+    # weight is applied. The separate functions keep its digits.
+    if _green_float_component_requires_fallback(surface_weight) ||
+       _green_float_requires_fallback(distance, k, phase_argument) ||
+       real(phase_argument) < -400
         return _nearfield_weighted_green(
                    observation, source, k, area, quadrature_weight),
                _nearfield_weighted_grad_green(
                    observation, source, k, area, quadrature_weight)
     end
-    exponential = exp(phase_argument)
-    radial_factor = abs(phase_argument) > 0.5 ?
+    exponential = _green_exponential(phase_argument)
+    radial_factor = abs2(phase_argument) > 0.25 ?
         exponential * (phase_argument - one(phase_argument)) :
         _green_radial_exponential_factor(phase_argument)
-    gradient = CVec3(
-        _green_gradient_component(dx, distance, radial_factor),
-        _green_gradient_component(dy, distance, radial_factor),
-        _green_gradient_component(dz, distance, radial_factor))
+    inverse = inv(distance)
+    radial_scale = _INV_FOUR_PI * inverse * inverse * inverse
     return surface_weight * (exponential * (_INV_FOUR_PI / distance)),
-           surface_weight * gradient
+           surface_weight * ((radial_factor * radial_scale) * separation)
 end
 
 @noinline function _nearfield_weighted_smooth_grad_green_exact(

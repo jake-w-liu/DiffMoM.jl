@@ -113,7 +113,7 @@ end
                 @test DiffMoM._in_static_zone.(Ref(r), triangles, size) == (distances .< 4 * size)
             end
         end
-        for k in (2.0, 2.0 - 0.3im, 3f0), distance in (1e-150, 1e-3, 0.1, 0.4, 30.0, 1e200)
+        for k in (2.0, 2.0 - 0.3im, 3f0, 5.0 - 20im), distance in (1e-150, 1e-3, 0.1, 0.4, 30.0, 1e200)
             r, source = distance * normalize(Vec3(randn(rng, 3))), Vec3(0, 0, 0.1distance)
             @test DiffMoM._nearfield_weighted_green_and_gradient(r, source, k, 0.02, 0.3) ===
                 (DiffMoM._nearfield_weighted_green(r, source, k, 0.02, 0.3),
