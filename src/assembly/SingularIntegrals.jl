@@ -601,14 +601,50 @@ function _sum_close_panels(f::F, total, a, b, normal) where {F}
     return _sum_close_polygon(f, total, polygon, count)
 end
 
-# Outer rules of `_close_cell`: nodes and weights with 7, 28 and 112 points.
+# Outer rules of `_close_moments`: nodes and weights with 7, 28 and 112 points.
 const _CLOSE_CELL_RULES = map(tri_quad_rule, (7, 28, 112))
 
-# ∫∫ [conj(f_m)·f_n - conj(∇·f_m) (∇·f_n)/k²] G for two flat triangles that
-# coincide, touch or lie close together. `a` and `b` are their vertices, `test`
-# and `src` quadrature points with the weights `w`, and `fm` and `fn` the values
-# of the basis functions there. `shift` moves the source triangle, for its image
-# in a periodic cell.
+# A basis function is affine on a triangle. The integrals of a kernel G over a pair
+# of triangles with the weights 1, r - r0, r' - s0 and (r - r0)⋅(r' - s0) therefore
+# give the entries of all basis functions on the pair. `r0` is a point of the first
+# triangle and `s0` one of the second.
+@inline _pair_moments(potential, test, source, both) = SVector(
+    potential, test[1], test[2], test[3], source[1], source[2], source[3], both)
+@inline _exchange_triangles(M::SVector{8}) = M[SVector(1, 5, 6, 7, 2, 3, 4, 8)]
+
+# ∫∫ [conj(f)⋅g - conj(∇⋅f) (∇⋅g)/k²] G from these eight integrals `M`, the values of
+# `f` at r0 and of `g` at s0, and the two divergences. The terms are ordered so that
+# an exchange of the triangles and of two real functions does not change any bit.
+@inline function _moment_entry(M::SVector{8}, f, g, div_f, div_g, inv_k2)
+    half_f, half_g = conj(div_f) / 2, div_g / 2
+    affine = half_f * (M[2] * g[1] + M[3] * g[2] + M[4] * g[3]) +
+             half_g * (M[5] * conj(f[1]) + M[6] * conj(f[2]) + M[7] * conj(f[3]))
+    return (dot(f, g) * M[1] + affine) + (half_f * half_g) * (M[8] - 4 * inv_k2 * M[1])
+end
+
+# The eight integrals of the kernel `green` with a product rule. `shift` moves the
+# second triangle, for its image in a periodic cell.
+@inline function _product_moments(green::F, test, src, w, r0, s0, k,
+                                  shift::Vec3=zero(Vec3)) where {F}
+    T = complex(promote_type(Float64, typeof(k)))
+    total = zero(SVector{8,T})
+    @inbounds for i in eachindex(w)
+        r = test[i] - shift
+        potential, moment = zero(T), zero(SVector{3,T})
+        for j in eachindex(w)
+            G = green(r, src[j], k) * w[j]
+            potential += G
+            moment += G * (src[j] - s0)
+        end
+        x = r - r0
+        total += _pair_moments(potential, potential * x, moment, dot(x, moment)) * w[i]
+    end
+    return total
+end
+
+# The eight integrals of the Green function for two flat triangles that coincide,
+# touch or lie close together. `a` and `b` are their vertices, `test` and `src`
+# quadrature points with the weights `w`.
 #
 # The static part is exact in one triangle and numerical in the other. It is the
 # weighted mean of both orders, for two reasons.
@@ -621,54 +657,43 @@ const _CLOSE_CELL_RULES = map(tri_quad_rule, (7, 28, 112))
 # The potential of a small triangle varies rapidly over a large one. The squared
 # areas as weights leave the numerical integral to the smaller triangle if the
 # sizes differ much. The smooth rest of G keeps the product rule.
-function _close_cell(a, b, normal_a, normal_b, test, src, fm, fn, div_m, div_n,
-                     area_m, area_n, w, k, inv_k2, shift::Vec3=zero(Vec3))
-    divprod = conj(div_m) * div_n * inv_k2
-    init = zero(complex(float(divprod)))
-    smooth = init
-    @inbounds for i in eachindex(w)
-        r = test[i] - shift
-        inner = init
-        for j in eachindex(w)
-            inner += (dot(fm[i], fn[j]) - divprod) * w[j] *
-                     _greens_smooth_unchecked(r, src[j], k)
-        end
-        smooth += inner * w[i]
-    end
-
+function _close_moments(a, b, normal_a, normal_b, test, src, r0, s0, area_a, area_b,
+                        w, k, shift::Vec3=zero(Vec3))
+    smooth = _product_moments(_greens_smooth_unchecked, test, src, w, r0, s0, k, shift)
     rule = _CLOSE_CELL_RULES[length(w) <= 7 ? 1 : length(w) <= 28 ? 2 : 3]
-    base = test[1] - shift
-    share = inv(1 + (area_m / area_n)^2)
-    # `dot` conjugates the function on the triangle of the outer rule. In the
-    # exchanged order that is f_n, so both functions enter as their conjugates.
-    static = share * _close_static(
-                 init, a, b, normal_b, rule, base, src[1],
-                 fm[1], fn[1], div_m, div_n, divprod) +
-             (1 - share) * _close_static(
-                 init, b, a, normal_a, rule, src[1], base,
-                 conj(fn[1]), conj(fm[1]), conj(div_n), conj(div_m), divprod)
-    return static / (4π) + smooth * (4 * area_m * area_n)
+    share = inv(1 + (area_a / area_b)^2)
+    static = share * _close_static_moments(a, b, normal_b, rule, r0, s0) +
+             (1 - share) * _exchange_triangles(
+                 _close_static_moments(b, a, normal_a, rule, s0, r0))
+    return static / (4π) + smooth * (4 * area_a * area_b)
 end
 
-# ∫∫ [conj(f)·g - divprod] / R with the outer rule on the triangle `a` and the
-# exact integral over `b`. RWG functions are affine, so the scalar integral and
-# the first moment of 1/R suffice. The outer rule covers `a`, cut along the
-# projected edges of `b`, where the potential bends when the triangles almost
-# coincide. `f` is `fa` at the point `ra` on `a`, and `g` is `gb` at `rb` on `b`.
-@inline function _close_static(init, a, b, normal, (nodes, weights), ra, rb,
-                               fa, gb, div_f, div_g, divprod)
+# The eight integrals of 1/R with the outer rule on the triangle `a` and the exact
+# integral over `b`, which needs the scalar integral and the first moment of 1/R.
+# The outer rule covers `a`, cut along the projected edges of `b`, where the
+# potential bends when the triangles almost coincide.
+@inline function _close_static_moments(a, b, normal, (nodes, weights), r0, s0)
+    init = zero(SVector{8,Float64})
     return _sum_close_panels(init, a, b, normal) do p, q, center, jac
         panel = init
         @inbounds for i in eachindex(weights)
             u, v = nodes[i]
             r = p + u * (q - p) + v * (center - p)
-            f = fa + (div_f / 2) * (r - ra)
             S, moment, height = _analytical_integral_1overR_unchecked(
                 zero(Vec3), b[1] - r, b[2] - r, b[3] - r, Val(true))
-            projected = gb + (div_g / 2) * ((r - rb) - height)
-            source = S * projected + (div_g / 2) * moment
-            panel += (dot(f, source) - divprod * S) * weights[i]
+            source = S * ((r - s0) - height) + moment
+            x = r - r0
+            panel += _pair_moments(S, S * x, source, dot(x, source)) * weights[i]
         end
         return panel * jac
     end
+end
+
+# ∫∫ [conj(f_m)⋅f_n - conj(∇⋅f_m) (∇⋅f_n)/k²] G for one pair of basis functions on
+# two close triangles, from the values `fm` and `fn` at the points `test` and `src`.
+function _close_cell(a, b, normal_a, normal_b, test, src, fm, fn, div_m, div_n,
+                     area_m, area_n, w, k, inv_k2, shift::Vec3=zero(Vec3))
+    moments = _close_moments(a, b, normal_a, normal_b, test, src, test[1] - shift,
+                             src[1], area_m, area_n, w, k, shift)
+    return _moment_entry(moments, fm[1], fn[1], div_m, div_n, inv_k2)
 end

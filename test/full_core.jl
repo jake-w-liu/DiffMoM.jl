@@ -9905,10 +9905,9 @@ P_nf_mf = build_nearfield_preconditioner(A_mf, lambda0)
 @assert 0.0 < P_nf_mf.nnz_ratio <= 1.0
 @assert abs(P_nf_mf.nnz_ratio - P_nf.nnz_ratio) < 1e-12
 
-# A one-matrix Green workspace disables retention while preserving the exact
-# assembled preconditioner; a smaller workspace fails before that matrix is
-# allocated when a regular triangle pair is encountered.
-nearfield_green_bytes = sizeof(ComplexF64) * A_mf.cache.Nq^2
+# Room for the integrals of one triangle pair gives the same preconditioner; a
+# smaller limit is rejected.
+nearfield_green_bytes = 8 * sizeof(ComplexF64)
 P_nf_mf_scratch = build_nearfield_preconditioner(
     A_mf, lambda0;
     max_green_cache_bytes=nearfield_green_bytes,
@@ -9920,7 +9919,7 @@ scratch_probe = NearFieldOperator(P_nf_mf_scratch) * x_nf_cmp
     rtol=1e-12, atol=1e-12)
 @test_throws ArgumentError build_nearfield_preconditioner(
     A_mf, lambda0;
-    max_green_cache_bytes=max(1, nearfield_green_bytes - 1))
+    max_green_cache_bytes=nearfield_green_bytes - 1)
 
 P_nf_mf_bruteforce = build_nearfield_preconditioner(
     A_mf, lambda0; neighbor_search=:bruteforce
@@ -10549,10 +10548,9 @@ aca_diag_preconditioner = build_nearfield_preconditioner(
 @test aca_diag_preconditioner.dinv ≈
       [inv(efie_entry(A_aca_op, i, i)) for i in 1:N] rtol=8eps(Float64)
 
-# One Green-matrix slot disables retention and reuses a bounded scratch matrix
-# without changing the assembled operator. A smaller slot fails before the
-# first regular-pair matrix allocation.
-aca_green_bytes = sizeof(ComplexF64) * cache_aca.Nq^2
+# A block needs the integrals of one triangle pair at a time. A smaller limit is
+# rejected.
+aca_green_bytes = 8 * sizeof(ComplexF64)
 A_aca_scratch = build_aca_operator(
     mesh, rwg, k;
     leaf_size=8, eta=1.5, aca_tol=1e-8,
@@ -10567,7 +10565,7 @@ A_aca_scratch = build_aca_operator(
     mesh, rwg, k;
     leaf_size=8, eta=1.5, aca_tol=1e-8,
     max_rank=50, quad_order=3, mesh_precheck=false,
-    max_green_cache_bytes=max(1, aca_green_bytes - 1))
+    max_green_cache_bytes=aca_green_bytes - 1)
 
 # Block BLAS must not lose a finite cancellation before the result is
 # unpermuted. The matrices below encode exact 2M - 2M cancellations, where

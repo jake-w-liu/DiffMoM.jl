@@ -535,12 +535,9 @@ function _nearfield_csc_spatial(
 end
 
 """
-Two-pass near-field CSC assembly with lazy Green's caching for EFIE.
-
-Iterates the spatial-hash neighbor structure and computes EFIE entries on
-the fly, but caches Green's quadrature matrices G[qm,qn] per unique
-(tr, tc) triangle pair so that shared pairs are evaluated only once.
-Self, adjacent and close disjoint cells bypass the Green matrix cache.
+Near-field CSC assembly of the EFIE. The spatial-hash neighbor structure gives the
+pattern, and `_fill_nearfield_efie!` evaluates each triangle pair once per source
+triangle for all entries that share it.
 """
 function _nearfield_csc_batched(
         cache::EFIEApplyCache, centers::Vector{Vec3}, cutoff::Float64;
@@ -548,100 +545,11 @@ function _nearfield_csc_batched(
             _DEFAULT_MAX_NEARFIELD_GREEN_WORKSPACE_BYTES,
         max_green_cache_entries::Integer=
             _DEFAULT_MAX_NEARFIELD_GREEN_CACHE_ENTRIES)
-    N = length(centers)
-    N == 0 && return SparseMatrixCSC{ComplexF64,Int}(
-        0, 0, ones(Int, 1), Int[], ComplexF64[])
-
-    if cutoff <= 0 || !isfinite(cutoff)
-        return _nearfield_csc_spatial(
-            centers, cutoff, (m, n) -> _efie_entry(cache, m, n))
-    end
-
-    # Spatial hash
-    origin, cell_size = _spatial_hash_parameters(centers, cutoff)
-    buckets = Dict{NTuple{3,Int}, Vector{Int}}()
-    @inbounds for i in 1:N
-        key = _cell_key(centers[i], origin, cell_size)
-        push!(get!(() -> Int[], buckets, key), i)
-    end
-
-    foreach_pair = visit -> _foreach_nearfield_pair_spatial(
-        centers, cutoff, origin, cell_size, buckets, visit)
-    colptr = _nearfield_csc_colptr!(Vector{Int}(undef, N + 1), foreach_pair)
-    rowval = Vector{Int}(undef, colptr[N + 1] - 1)
-    nzval = Vector{ComplexF64}(undef, colptr[N + 1] - 1)
-    cursor = copy(colptr)
-
-    Nq     = cache.Nq
-
-    green_workspace_limit = _validated_resource_limit(
-        "max_green_cache_bytes", max_green_cache_bytes)
-    green_entry_limit = _validated_resource_limit(
-        "max_green_cache_entries", max_green_cache_entries)
-    green_matrix_bytes = _checked_array_payload_bytes(
-        ComplexF64, Nq, Nq; label="near-field Green matrix")
-    matrix_slots = div(green_workspace_limit, green_matrix_bytes)
-
-    # Reserve one matrix slot for a reusable scratch matrix after the cache is
-    # full. This keeps uncached triangle pairs bounded instead of growing the
-    # dictionary without limit.
-    max_cached_greens = min(green_entry_limit, max(0, matrix_slots - 1))
-    green_cache = Dict{Tuple{Int,Int}, Matrix{ComplexF64}}()
-    green_scratch = Ref{Union{Nothing,Matrix{ComplexF64}}}(nothing)
-
-    @inline function _fill_greens!(G_mat::Matrix{ComplexF64},
-                                    tm::Int, tn::Int)
-        @inbounds for qm in 1:Nq, qn in 1:Nq
-            G_mat[qm, qn] = _greens_unchecked(
-                cache.quad_pts[tm][qm], cache.quad_pts[tn][qn], cache.k)
-        end
-        return G_mat
-    end
-
-    @inline function _get_greens(tm::Int, tn::Int)
-        val = get(green_cache, (tm, tn), nothing)
-        val !== nothing && return val
-        matrix_slots >= 1 ||
-            throw(ArgumentError(
-                "one near-field Green matrix requires $green_matrix_bytes " *
-                "raw bytes, exceeding max_green_cache_bytes=" *
-                "$green_workspace_limit"))
-        if length(green_cache) < max_cached_greens
-            G_mat = _fill_greens!(
-                Matrix{ComplexF64}(undef, Nq, Nq), tm, tn)
-            green_cache[(tm, tn)] = G_mat
-            return G_mat
-        end
-        if green_scratch[] === nothing
-            green_scratch[] = Matrix{ComplexF64}(undef, Nq, Nq)
-        end
-        return _fill_greens!(something(green_scratch[]), tm, tn)
-    end
-
-    @inbounds for c in 1:N
-        cc = centers[c]
-        key = _cell_key(cc, origin, cell_size)
-        for dz in -1:1, dy in -1:1, dx in -1:1
-            key_n = (key[1] + dx, key[2] + dy, key[3] + dz)
-            r_list = get(buckets, key_n, nothing)
-            r_list === nothing && continue
-            for r in r_list
-                is_near = (c == r) ||
-                    _within_nearfield_cutoff(cc, centers[r], cutoff)
-                is_near || continue
-
-                position = cursor[c]
-                rowval[position] = r
-                nzval[position] = _efie_entry(cache, r, c, _get_greens)
-                cursor[c] = position + 1
-            end
-        end
-    end
-
-    view(cursor, 1:N) == view(colptr, 2:N + 1) ||
-        error("near-field neighbor enumeration changed between count and fill passes")
-    _sort_nearfield_csc_columns!(colptr, rowval, nzval)
-    return SparseMatrixCSC{ComplexF64,Int}(N, N, colptr, rowval, nzval)
+    max_pairs = _retained_pair_count(
+        max_green_cache_bytes,
+        _validated_resource_limit("max_green_cache_entries", max_green_cache_entries))
+    pattern = _nearfield_csc_spatial(centers, cutoff, (m, n) -> zero(ComplexF64))
+    return _fill_nearfield_efie!(pattern, cache, max_pairs)
 end
 
 function _build_diagonal_preconditioner_data(getvalue, N::Int, cutoff::Float64)
@@ -851,9 +759,10 @@ end
 """
     build_nearfield_preconditioner(A::MatrixFreeEFIEOperator, cutoff)
 
-Build a near-field preconditioner from a matrix-free EFIE operator using
-batched Green's function evaluation.  Triangle-pair Green's matrices are
-precomputed once and reused across RWG pairs that share triangles.
+Build a near-field preconditioner from a matrix-free EFIE operator. The integrals of
+a triangle pair are kept for all RWG pairs that share it, up to
+`max_green_cache_entries=250_000` pairs of 128 bytes each and
+`max_green_cache_bytes=268_435_456` in total.
 """
 function build_nearfield_preconditioner(A::MatrixFreeEFIEOperator, cutoff::Float64;
                                          neighbor_search::Symbol=:spatial,

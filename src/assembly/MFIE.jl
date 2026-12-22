@@ -847,13 +847,17 @@ function assemble_Z_cfie(mesh::TriMesh, rwg::RWGData, k;
         isone(cache.mfie_weight) || rmul!(Z, cache.mfie_weight)
     end
     if !iszero(cache.efie_weight)
-        # Each (m, n) pair is visited by exactly one task: rows m, columns
-        # n >= m, with the symmetric EFIE entry added to (m, n) and (n, m).
+        # Each (m, n) pair is visited by exactly one task: columns n, rows
+        # m <= n, with the symmetric EFIE entry added to (m, n) and (n, m).
         efie = cache.efie
         weight = cache.efie_weight
-        Threads.@threads for m in 1:N
-            @inbounds for n in m:N
-                z = weight * _efie_entry(efie, m, n)
+        Threads.@threads :greedy for columns in
+                collect(Iterators.partition(1:N, _EFIE_BLOCK_COLUMNS))
+            block = Matrix{ComplexF64}(undef, last(columns), length(columns))
+            _fill_efie_block!(block, efie, _triangle_groups(efie, 1:last(columns)),
+                              _triangle_groups(efie, columns))
+            @inbounds for (j, n) in enumerate(columns), m in 1:n
+                z = weight * block[m, j]
                 Z[m, n] += z
                 m == n || (Z[n, m] += z)
             end

@@ -265,7 +265,7 @@ linear in mesh size rather than allocating an `N_t × N_t` pair matrix.
 | Operation | Syntax | Cost | Description |
 |-----------|--------|------|-------------|
 | Single entry | `A[i, j]` or `efie_entry(A, i, j)` | O(Nq^2) | Compute one EFIE entry on the fly. |
-| Matrix-vector product | `A * x`, `mul!(y, A, x)`, or `mul!(y, A, x, alpha, beta)` | O(N^2 * Nq^2) | Full alias-safe matvec with BLAS `alpha*A*x + beta*y` semantics. |
+| Matrix-vector product | `A * x`, `mul!(y, A, x)`, or `mul!(y, A, x, alpha, beta)` | O(N^2 * Nq^2) | Full alias-safe matvec with BLAS `alpha*A*x + beta*y` semantics. It evaluates each pair of triangles once and allocates no memory. |
 | Adjoint | `A'` or `adjoint(A)` | Free | Returns `MatrixFreeEFIEAdjointOperator`. |
 | Adjoint matvec | `A' * x` or either `mul!` form | O(N^2 * Nq^2) | Alias-safe adjoint matvec for sensitivity solves. |
 
@@ -279,7 +279,7 @@ Return the adjoint operator `A'` for Krylov adjoint solves. Equivalent to `adjoi
 
 ### `efie_entry(A, m, n)`
 
-Compute a single EFIE matrix entry `Z[m,n]` from a `MatrixFreeEFIEOperator`. Used by the ACA algorithm and the near-field preconditioner builder to access individual matrix elements without dense storage.
+Compute a single EFIE matrix entry `Z[m,n]` from a `MatrixFreeEFIEOperator` without dense storage. It equals the entry of `assemble_Z_efie`. Blocks of entries are much cheaper in a dense, ACA or near-field matrix, which evaluates each pair of triangles once for all of them.
 
 **Parameters:**
 - `A::MatrixFreeEFIEOperator`: The matrix-free operator.
@@ -580,8 +580,8 @@ Build the preconditioner directly from a matrix-free EFIE operator without alloc
 | `cutoff` | `Float64` | -- | Distance cutoff in meters. |
 | `neighbor_search` | `Symbol` | `:spatial` | Neighbor search method. |
 | `factorization` | `Symbol` | `:lu` | Factorization type. |
-| `max_green_cache_bytes` | `Integer` | `268_435_456` | Maximum raw payload retained by cached and scratch quadrature Green matrices. After the cache fills, one bounded matrix is reused. |
-| `max_green_cache_entries` | `Integer` | `250_000` | Maximum number of cached triangle-pair Green matrices; an independent count limit also bounds dictionary overhead. |
+| `max_green_cache_bytes` | `Integer` | `268_435_456` | Maximum memory for the retained integrals of triangle pairs, 128 bytes each. Pairs beyond the limit are evaluated again for each entry that needs them. |
+| `max_green_cache_entries` | `Integer` | `250_000` | Maximum number of retained triangle pairs. |
 
 ---
 
@@ -591,7 +591,7 @@ Build the preconditioner directly from a matrix-free EFIE operator without alloc
 build_nearfield_preconditioner(mesh, rwg, k, cutoff; quad_order=3, eta0=376.730313668, mesh_precheck=true, allow_boundary=true, require_closed=false, area_tol_rel=1e-12, factorization=:lu, ilu_tau=1e-3, max_cache_bytes=Sys.free_memory(), max_adjacency_pairs=20_000_000, max_green_cache_bytes=268_435_456, max_green_cache_entries=250_000)
 ```
 
-Build the preconditioner directly from mesh, basis, and wavenumber — without requiring a pre-assembled matrix or explicit operator. Internally creates a `MatrixFreeEFIEOperator` and delegates to Overload 3 (spatial neighbor search, batched Green's evaluation).
+Build the preconditioner directly from mesh, basis, and wavenumber — without requiring a pre-assembled matrix or explicit operator. Internally creates a `MatrixFreeEFIEOperator` and delegates to Overload 3 (spatial neighbor search, one evaluation per pair of triangles).
 
 **Parameters:**
 
@@ -611,8 +611,8 @@ Build the preconditioner directly from mesh, basis, and wavenumber — without r
 | `ilu_tau` | `Float64` | `1e-3` | Relative drop tolerance for ILU (only used when `factorization=:ilu`). |
 | `max_cache_bytes` | `Integer` | `Sys.free_memory()` | Estimated EFIE cache/workspace ceiling. |
 | `max_adjacency_pairs` | `Integer` | `20_000_000` | Maximum triangle-adjacency pair records. |
-| `max_green_cache_bytes` | `Integer` | `268_435_456` | Maximum cached/scratch Green-matrix raw payload. |
-| `max_green_cache_entries` | `Integer` | `250_000` | Maximum number of retained triangle-pair Green matrices. |
+| `max_green_cache_bytes` | `Integer` | `268_435_456` | Maximum memory for the retained integrals of triangle pairs. |
+| `max_green_cache_entries` | `Integer` | `250_000` | Maximum number of retained triangle pairs. |
 
 This overload does **not** accept a `neighbor_search` keyword; it uses the batched spatial path of Overload 3 internally.
 

@@ -48,7 +48,7 @@ The main accuracy controls are:
 | `quad_order` | Selects the triangle quadrature used for EFIE entries |
 
 Resource keywords bound the cluster tree, block enumeration, persistent block
-storage, EFIE cache, adjacency records, and per-worker Green-function cache.
+storage, EFIE cache, adjacency records, and per-worker triangle-pair integrals.
 Use the source docstring for their exact names and defaults. A low-rank block
 that becomes non-finite during construction is rebuilt densely; resource caps
 still apply to that replacement.

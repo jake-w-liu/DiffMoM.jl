@@ -442,63 +442,55 @@ end
     return entry
 end
 
-# Dense, matrix-free, ACA and near-field preconditioner entries share the
-# same quadrature. Batched paths supply a Green matrix for regular pairs.
-@inline function _efie_entry(cache::EFIEApplyCache, m::Int, n::Int, lookup::F=nothing) where {F}
+# The eight integrals of a triangle pair, see `_moment_entry`. The reference points are
+# the first quadrature points. Both orders of the triangles give the same bits, so that
+# the matrix is exactly symmetric.
+@inline function _efie_pair_moments(cache::EFIEApplyCache, tm::Int, tn::Int)
+    tm < tn && return _ordered_pair_moments(cache, tm, tn)
+    moments = _exchange_triangles(_ordered_pair_moments(cache, tn, tm))
+    return tm == tn ? (moments + _exchange_triangles(moments)) / 2 : moments
+end
+
+function _ordered_pair_moments(c::EFIEApplyCache, tm::Int, tn::Int)
+    r0, s0 = c.quad_pts[tm][1], c.quad_pts[tn][1]
+    if _near_panels(c, tm, tn)
+        a = ntuple(i -> _mesh_vertex(c.mesh, c.mesh.tri[i, tm]), 3)
+        b = ntuple(i -> _mesh_vertex(c.mesh, c.mesh.tri[i, tn]), 3)
+        return _close_moments(
+            a, b, triangle_normal(c.mesh, tm), triangle_normal(c.mesh, tn),
+            c.quad_pts_hi[tm], c.quad_pts_hi[tn], r0, s0,
+            c.areas[tm], c.areas[tn], c.wq_hi, c.k)
+    end
+    return _product_moments(_greens_unchecked, c.quad_pts[tm], c.quad_pts[tn], c.wq,
+                            r0, s0, c.k) * (4 * c.areas[tm] * c.areas[tn])
+end
+
+# Part of entry (m, n) from the triangles `itm` of m and `itn` of n.
+@inline function _efie_pair_entry(cache::EFIEApplyCache, moments::SVector{8},
+                                  m::Int, itm::Int, n::Int, itn::Int)
+    return @inbounds _moment_entry(
+        moments, _rwg_vals(cache, m, itm)[1], _rwg_vals(cache, n, itn)[1],
+        cache.div_vals[itm, m], cache.div_vals[itn, n], cache.inv_k2)
+end
+
+# All fills add the four parts in this order, so their entries agree to the last bit.
+@inline _sum_triangle_pairs(part::F) where {F} =
+    (part(1, 1) + part(2, 1)) + (part(1, 2) + part(2, 2))
+
+# Matrix-free entries. Dense, ACA and near-field fills evaluate each triangle pair
+# once for all basis functions on it and give the same numbers.
+@inline function _efie_entry(cache::EFIEApplyCache, m::Int, n::Int)
     # For non-Bloch RWG, normalize to canonical order (m ≤ n) so that
     # _efie_entry(c, i, j) == _efie_entry(c, j, i) bitwise.
     # This keeps dense assembly (symmetry exploit) and on-the-fly getindex consistent.
     if !cache.rwg.has_periodic_bloch && m > n
-        return _efie_entry(cache, n, m, lookup)
+        return _efie_entry(cache, n, m)
     end
-    CT = ComplexF64
-    val = zero(CT)
-    inv_k2 = cache.inv_k2
-
-    @inbounds for itm in 1:2
-        tm = cache.tri_ids[itm, m]
-        Am = cache.areas[tm]
-        dvm = cache.div_vals[itm, m]
-        fm_vals = _rwg_vals(cache, m, itm)
-        fm_vals_hi = _rwg_vals_hi(cache, m, itm)
-
-        for itn in 1:2
-            tn = cache.tri_ids[itn, n]
-            An = cache.areas[tn]
-            dvn = cache.div_vals[itn, n]
-            fn_vals = _rwg_vals(cache, n, itn)
-            fn_vals_hi = _rwg_vals_hi(cache, n, itn)
-
-            if _near_panels(cache, tm, tn)
-                val += _close_cell(
-                    cache, tm, tn, fm_vals_hi, fn_vals_hi, dvm, dvn)
-            else
-                # Standard product quadrature
-                greens = isnothing(lookup) ? nothing : lookup(tm, tn)
-                dvmn_inv_k2 = conj(dvm) * dvn * inv_k2
-                for qm in 1:cache.Nq
-                    rm = cache.quad_pts[tm][qm]
-                    fm = fm_vals[qm]
-
-                    for qn in 1:cache.Nq
-                        rn = cache.quad_pts[tn][qn]
-                        fn = fn_vals[qn]
-
-                        G = isnothing(greens) ? _greens_unchecked(rm, rn, cache.k) :
-                            greens[qm, qn]
-
-                        vec_part = dot(fm, fn) * G
-                        scl_part = dvmn_inv_k2 * G
-                        weight = cache.wq[qm] * cache.wq[qn] * (2 * Am) * (2 * An)
-
-                        val += (vec_part - scl_part) * weight
-                    end
-                end
-            end
-        end
+    value = _sum_triangle_pairs() do itm, itn
+        tm, tn = @inbounds cache.tri_ids[itm, m], cache.tri_ids[itn, n]
+        _efie_pair_entry(cache, _efie_pair_moments(cache, tm, tn), m, itm, n, itn)
     end
-
-    return _finalize_efie_entry(cache, val, m, n)
+    return _finalize_efie_entry(cache, value, m, n)
 end
 
 @inline function _rwg_vals(cache::EFIEApplyCache, n::Int, it::Int)
@@ -583,22 +575,174 @@ function assemble_Z_efie(mesh::TriMesh, rwg::RWGData, k;
 
     # Exploit Z symmetry for non-Bloch RWG (real coefficients → Z_mn = Z_nm)
     if !rwg.has_periodic_bloch
-        Threads.@threads for m in 1:N
-            @inbounds for n in m:N
-                z = _efie_entry(cache, m, n)
-                Z[m, n] = z
-                Z[n, m] = z
-            end
-        end
+        _fill_symmetric_efie!(Z, cache)
     else
-        Threads.@threads for m in 1:N
-            @inbounds for n in 1:N
-                Z[m, n] = _efie_entry(cache, m, n)
-            end
+        rows = _triangle_groups(cache, 1:N)
+        Threads.@threads for columns in collect(Iterators.partition(1:N, _EFIE_BLOCK_COLUMNS))
+            _fill_efie_block!(view(Z, :, columns), cache, rows,
+                              _triangle_groups(cache, columns))
         end
     end
 
     return Z
+end
+
+# The basis functions in `functions` by triangle. `members[offsets[t]:offsets[t + 1] - 1]`
+# holds the position in `functions` and the side of each one on `triangles[t]`.
+struct _TriangleGroups
+    functions::Vector{Int}
+    triangles::Vector{Int}
+    offsets::Vector{Int}
+    members::Vector{NTuple{2,Int}}
+end
+
+function _triangle_groups(cache::EFIEApplyCache, functions::AbstractVector{Int})
+    sides = sort!([(cache.tri_ids[side, n], position, side)
+                   for (position, n) in enumerate(functions) for side in 1:2])
+    offsets = [i for i in eachindex(sides) if i == 1 || sides[i][1] != sides[i - 1][1]]
+    triangles = [sides[i][1] for i in offsets]
+    return _TriangleGroups(functions, triangles, push!(offsets, length(sides) + 1),
+                           [(position, side) for (_, position, side) in sides])
+end
+
+@inline _members(groups::_TriangleGroups, t::Int) =
+    @inbounds view(groups.members, groups.offsets[t]:(groups.offsets[t + 1] - 1))
+
+# Dense fill that evaluates each triangle pair once for all entries (m, n), m ≤ n.
+# The task of source triangle `tn` adds the parts of entry (m, n) in Z[m, n] if `tn`
+# is the plus triangle of n, and in Z[n, m] if it is the minus triangle. No other task
+# writes there, and the result does not depend on the number of threads.
+function _fill_symmetric_efie!(Z::Matrix{ComplexF64}, cache::EFIEApplyCache)
+    groups = _triangle_groups(cache, axes(Z, 1))
+    diagonal = zeros(ComplexF64, size(Z, 1))
+    # The work grows with the triangle number.
+    Threads.@threads :greedy for t in eachindex(groups.triangles)
+        tn, sources = groups.triangles[t], _members(groups, t)
+        for (s, tm) in enumerate(groups.triangles)
+            tests = _members(groups, s)
+            tests[begin][1] > sources[end][1] && continue
+            moments = _efie_pair_moments(cache, tm, tn)
+            for (n, itn) in sources
+                for (m, itm) in tests
+                    m > n && break
+                    part = _efie_pair_entry(cache, moments, m, itm, n, itn)
+                    if itn == 1
+                        Z[m, n] += part
+                    elseif m < n
+                        Z[n, m] += part
+                    else
+                        diagonal[n] += part
+                    end
+                end
+            end
+        end
+    end
+    Threads.@threads for n in axes(Z, 2)
+        for m in 1:n
+            value = Z[m, n] + (m == n ? diagonal[n] : Z[n, m])
+            Z[m, n] = Z[n, m] = _finalize_efie_entry(cache, value, m, n)
+        end
+    end
+    return Z
+end
+
+# Number of columns that one task fills together if the whole matrix is a set of blocks
+const _EFIE_BLOCK_COLUMNS = 64
+
+# Fill of the block with these rows and columns that evaluates each triangle pair once
+function _fill_efie_block!(data::AbstractMatrix{ComplexF64}, cache::EFIEApplyCache,
+                           rows::_TriangleGroups, columns::_TriangleGroups)
+    symmetric = !cache.rwg.has_periodic_bloch
+    halves = (fill!(data, zero(ComplexF64)), zeros(ComplexF64, size(data)))
+    for (t, tn) in enumerate(columns.triangles), (s, tm) in enumerate(rows.triangles)
+        moments = _efie_pair_moments(cache, tm, tn)
+        for (j, itn) in _members(columns, t), (i, itm) in _members(rows, s)
+            m, n = rows.functions[i], columns.functions[j]
+            # The order of `_sum_triangle_pairs`
+            half = halves[symmetric && m > n ? itm : itn]
+            half[i, j] += _efie_pair_entry(cache, moments, m, itm, n, itn)
+        end
+    end
+    for (j, n) in enumerate(columns.functions), (i, m) in enumerate(rows.functions)
+        data[i, j] = _finalize_efie_entry(cache, halves[1][i, j] + halves[2][i, j], m, n)
+    end
+    return data
+end
+
+# Sparse fill that evaluates each triangle pair once per source triangle. The rows of
+# `Z` are sorted, and its pattern is symmetric. At most `max_pairs` triangle pairs are
+# kept for the other entries on the source triangle.
+function _fill_nearfield_efie!(Z::SparseMatrixCSC{ComplexF64,Int}, cache::EFIEApplyCache,
+                               max_pairs::Int=typemax(Int))
+    rows, values = rowvals(Z), fill!(nonzeros(Z), zero(ComplexF64))
+    symmetric = !cache.rwg.has_periodic_bloch
+    groups = _triangle_groups(cache, axes(Z, 2))
+    moments, tests, place = SVector{8,ComplexF64}[], Int[], zeros(Int, length(cache.areas))
+    for (t, tn) in enumerate(groups.triangles)
+        for tm in tests
+            place[tm] = 0
+        end
+        empty!(tests)
+        empty!(moments)
+        for (n, itn) in _members(groups, t)
+            for position in nzrange(Z, n)
+                m = rows[position]
+                symmetric && m > n && break
+                parts = ntuple(Val(2)) do itm
+                    tm = cache.tri_ids[itm, m]
+                    known = place[tm]
+                    known > 0 && return _efie_pair_entry(
+                        cache, moments[known], m, itm, n, itn)
+                    pair = _efie_pair_moments(cache, tm, tn)
+                    if length(moments) < max_pairs
+                        push!(moments, pair)
+                        push!(tests, tm)
+                        place[tm] = length(moments)
+                    end
+                    return _efie_pair_entry(cache, pair, m, itm, n, itn)
+                end
+                values[position] += parts[1] + parts[2]
+            end
+        end
+    end
+    # Row n of the lower triangle meets column n of the upper one in the same order.
+    lower = [first(nzrange(Z, n)) + searchsortedlast(view(rows, nzrange(Z, n)), n)
+             for n in axes(Z, 2)]
+    for n in axes(Z, 2), position in nzrange(Z, n)
+        m = rows[position]
+        symmetric && m > n && continue
+        values[position] = _finalize_efie_entry(cache, values[position], m, n)
+        if symmetric && m < n
+            rows[lower[m]] == n || error("the near-field pattern is not symmetric")
+            values[lower[m]] = values[position]
+            lower[m] += 1
+        end
+    end
+    return Z
+end
+
+# Number of triangle pairs whose integrals fit in the limits of a batched fill.
+function _retained_pair_count(max_bytes::Integer, max_entries::Integer)
+    pair_bytes = sizeof(SVector{8,ComplexF64})
+    limit = _validated_resource_limit("max_green_cache_bytes", max_bytes)
+    limit >= pair_bytes || throw(ArgumentError(
+        "the integrals of one triangle pair require $pair_bytes bytes, " *
+        "exceeding max_green_cache_bytes=$limit"))
+    return min(Int(max_entries), limit ÷ pair_bytes)
+end
+
+# Arrays of a matrix-free product, which needs no other memory
+struct _PairProductWorkspace
+    groups::_TriangleGroups
+    sums::Vector{ComplexF64}
+    exact::Vector{Bool}      # rows that need extended precision
+    work_lock::ReentrantLock
+end
+
+function _PairProductWorkspace(cache::EFIEApplyCache)
+    N = cache.rwg.nedges
+    return _PairProductWorkspace(_triangle_groups(cache, 1:N), zeros(ComplexF64, N),
+                                 zeros(Bool, N), ReentrantLock())
 end
 
 """
@@ -607,7 +751,10 @@ without allocating a dense `N×N` matrix.
 """
 struct MatrixFreeEFIEOperator{T, TC<:EFIEApplyCache} <: AbstractMatrix{T}
     cache::TC
+    workspace::_PairProductWorkspace
 end
+MatrixFreeEFIEOperator{T,TC}(cache::TC) where {T,TC<:EFIEApplyCache} =
+    MatrixFreeEFIEOperator{T,TC}(cache, _PairProductWorkspace(cache))
 
 """
 Adjoint matrix-free EFIE operator `Aᴴ` used by GMRES adjoint solves.
@@ -620,7 +767,7 @@ end
 # coefficient of at most 2098 bits. A complex product therefore needs at most
 # 4196 bits, and summing both real products across any Int-indexable row adds
 # fewer than 64 bits. This precision makes the exceptional reduction exact for
-# ComplexF64 inputs while leaving the ordinary zero-allocation path unchanged.
+# ComplexF64 inputs.
 const _EFIE_MATVEC_FALLBACK_PRECISION = 4352
 
 # With every real component exponent in [-128, 128], one ComplexF64 product
@@ -821,30 +968,63 @@ end
     end
 end
 
-@inline function _matrixfree_efie_row(
-        A::MatrixFreeEFIEOperator{T},
-        x::AbstractVector,
-        row::Int) where {T<:Number}
-    acc = zero(T)
-    needs_fallback = false
-    try
-        @inbounds for column in 1:size(A, 2)
-            entry = efie_entry(A, row, column)
-            input = x[column]
-            if !iszero(entry) && !iszero(input) &&
-               (_matrixfree_extreme_factor(entry) ||
-                _extreme_input(input))
-                needs_fallback = true
-                break
-            end
-            acc += entry * input
-        end
-    catch err
-        err isa OverflowError || rethrow()
-        needs_fallback = true
+# sum[row] += factor * input, or a mark if a number leaves the safe Float64 range
+@inline function _add_product_term!(sums, exact, row::Int, factor, input)
+    if !iszero(factor) && !iszero(input) &&
+       (_matrixfree_extreme_factor(factor) || _extreme_input(input))
+        exact[row] = true
+    else
+        sums[row] += factor * input
     end
-    return needs_fallback || !isfinite(acc) ?
-           _matrixfree_efie_row_bigfloat(A, x, row) : acc
+    return nothing
+end
+
+# The sums over the triangle pairs for all rows of A x, or of A' x. Each unordered pair
+# is evaluated once and enters the rows of both its triangles.
+function _sum_pair_products!(work::_PairProductWorkspace, cache::EFIEApplyCache, x,
+                             ::Val{adjoint}) where {adjoint}
+    groups, sums, exact = work.groups, work.sums, work.exact
+    fill!(sums, zero(ComplexF64))
+    fill!(exact, _matrixfree_extreme_factor(cache.omega_mu0))
+    symmetric = !cache.rwg.has_periodic_bloch
+    @inbounds for (t, tn) in enumerate(groups.triangles), s in 1:t
+        moments = _efie_pair_moments(cache, groups.triangles[s], tn)
+        for (n, itn) in _members(groups, t), (m, itm) in _members(groups, s)
+            part = _efie_pair_entry(cache, moments, m, itm, n, itn)
+            exchanged = symmetric ? part : _efie_pair_entry(
+                cache, _exchange_triangles(moments), n, itn, m, itm)
+            _add_product_term!(sums, exact, m, adjoint ? conj(exchanged) : part, x[n])
+            s < t && _add_product_term!(
+                sums, exact, n, adjoint ? conj(part) : exchanged, x[m])
+        end
+    end
+    return nothing
+end
+
+# y = α A x + β y, or the same with A'. `exact_row(x, row)` evaluates one row in
+# extended precision.
+function _matrixfree_product!(y, A::MatrixFreeEFIEOperator, x, alpha_scale, beta_scale,
+                              adjoint::Val, label, exact_row::F) where {F}
+    # A product in another task may be using the arrays of the operator.
+    shared = trylock(A.workspace.work_lock)
+    work = shared ? A.workspace : _PairProductWorkspace(A.cache)
+    try
+        xread = Base.mightalias(y, x) ? copy(x) : x
+        overwrite = iszero(beta_scale)
+        _sum_pair_products!(work, A.cache, xread, adjoint)
+        prefactor = -1im * A.cache.omega_mu0
+        adjoint === Val(true) && (prefactor = conj(prefactor))
+        for row in eachindex(work.sums)
+            product = prefactor * work.sums[row]
+            (work.exact[row] || !isfinite(product)) && (product = exact_row(xread, row))
+            previous = overwrite ? zero(ComplexF64) : y[row]
+            y[row] = _matrixfree_scaled_output(
+                product, previous, alpha_scale, beta_scale, overwrite, row, label)
+        end
+    finally
+        shared && unlock(A.workspace.work_lock)
+    end
+    return y
 end
 
 function LinearAlgebra.mul!(
@@ -869,16 +1049,9 @@ function LinearAlgebra.mul!(
         return y
     end
 
-    xread = Base.mightalias(y, x) ? copy(x) : x
-    overwrite = iszero(beta_scale)
-    @inbounds for row in 1:N
-        previous = overwrite ? zero(ComplexF64) : y[row]
-        product = _matrixfree_efie_row(A, xread, row)
-        y[row] = _matrixfree_scaled_output(
-            product, previous, alpha_scale, beta_scale,
-            overwrite, row, "matrix-free EFIE")
-    end
-    return y
+    return _matrixfree_product!(
+        y, A, x, alpha_scale, beta_scale, Val(false), "matrix-free EFIE",
+        (input, row) -> _matrixfree_efie_row_bigfloat(A, input, row))
 end
 
 LinearAlgebra.mul!(
@@ -891,32 +1064,6 @@ function Base.:*(A::MatrixFreeEFIEOperator{T}, x::AbstractVector) where {T<:Numb
     y = zeros(T, size(A, 1))
     mul!(y, A, x)
     return y
-end
-
-@inline function _matrixfree_efie_adjoint_row(
-        A::MatrixFreeEFIEAdjointOperator{T},
-        x::AbstractVector,
-        row::Int) where {T<:Number}
-    acc = zero(T)
-    needs_fallback = false
-    try
-        @inbounds for column in 1:size(A, 2)
-            entry = conj(efie_entry(A.op, column, row))
-            input = x[column]
-            if !iszero(entry) && !iszero(input) &&
-               (_matrixfree_extreme_factor(entry) ||
-                _extreme_input(input))
-                needs_fallback = true
-                break
-            end
-            acc += entry * input
-        end
-    catch err
-        err isa OverflowError || rethrow()
-        needs_fallback = true
-    end
-    return needs_fallback || !isfinite(acc) ?
-           _matrixfree_efie_adjoint_row_bigfloat(A, x, row) : acc
 end
 
 function LinearAlgebra.mul!(
@@ -941,16 +1088,9 @@ function LinearAlgebra.mul!(
         return y
     end
 
-    xread = Base.mightalias(y, x) ? copy(x) : x
-    overwrite = iszero(beta_scale)
-    @inbounds for row in 1:N
-        previous = overwrite ? zero(ComplexF64) : y[row]
-        product = _matrixfree_efie_adjoint_row(A, xread, row)
-        y[row] = _matrixfree_scaled_output(
-            product, previous, alpha_scale, beta_scale,
-            overwrite, row, "adjoint matrix-free EFIE")
-    end
-    return y
+    return _matrixfree_product!(
+        y, A.op, x, alpha_scale, beta_scale, Val(true), "adjoint matrix-free EFIE",
+        (input, row) -> _matrixfree_efie_adjoint_row_bigfloat(A, input, row))
 end
 
 LinearAlgebra.mul!(

@@ -62,7 +62,7 @@ end
     @test assemble_Z_cfie(m, r, k) ≈ 0.5 .* (E .+ 376.730313668 .* M)
     block = similar(E)
     ids = collect(axes(E, 1))
-    D._fill_dense_block_batched!(block, e, ids, ids; max_green_cache_entries=0)
+    D._fill_dense_block_batched!(block, e, ids, ids)
     @test block == E
     centers = D.rwg_centers(m, r)
     @test Matrix(D._nearfield_csc_batched(e, centers, 20.0)) == E

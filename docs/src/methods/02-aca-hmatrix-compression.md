@@ -291,15 +291,15 @@ The row pivot selection (step 6) exploits the observation that the column with t
 
 Together, these heuristics make ACA converge in $O(k)$ steps for a rank-$k$ block, with each step requiring $O(m + n)$ entry evaluations. The total cost per block is therefore $O(k(m + n))$.
 
-### 4.5 Entry Evaluation via `_efie_entry`
+### 4.5 Evaluation of Rows and Columns
 
-ACA never forms the full block. Instead, it evaluates individual entries on demand using `_efie_entry` from `EFIEApplyCache`. This function computes a single EFIE matrix element $Z_{mn}$ by looping over the triangle pairs of the two RWG basis functions and evaluating the double surface integral with Gaussian quadrature (including singularity extraction for self-cell pairs).
+ACA never forms the full block. Each step needs one row and one column of it. `_fill_pec_block!` computes them from the `EFIEApplyCache` in the same way as a dense block (Section 5.2). Close pairs of triangles use the rule of [Singular Integration](../fundamentals/04-singular-integration.md).
 
 ```julia
 function aca_lowrank(cache::EFIEApplyCache,
                      row_indices, col_indices;
                      tol=1e-6, max_rank=50)
-    # ... partially-pivoted ACA using _efie_entry(cache, i, j) ...
+    # ... partially-pivoted ACA with rows and columns from _fill_pec_block! ...
     return U, V
 end
 ```
@@ -376,18 +376,17 @@ end
 
 ### 5.2 Batched Dense Block Fill
 
-Dense blocks use a specialized routine `_fill_dense_block_batched!` that exploits the structure of the EFIE to reduce redundant Green's function evaluations.
+Dense blocks use the routine `_fill_dense_block_batched!`, which evaluates each pair of triangles once.
 
-The key optimization: multiple RWG basis functions share the same supporting triangles. Instead of computing $G(\mathbf{r}_q, \mathbf{r}_q')$ separately for each basis function pair, the routine:
+Several basis functions of the block share a triangle, and each of them is affine there. All entries that use a pair of triangles therefore follow from the same eight integrals of the Green function, as [Singular Integration](../fundamentals/04-singular-integration.md) explains. The routine:
 
-1. **Collects unique triangle pairs** referenced by the block's row and column RWG indices.
-2. **Precomputes the Green's function** for all $(T_m, T_n)$ triangle pairs at all quadrature point combinations, storing them in a dictionary.
-3. **Fills block entries** by looking up the precomputed values.
+1. **Groups the row and column functions** of the block by triangle.
+2. **Computes the eight integrals** of each pair of triangles.
+3. **Adds the part of the pair** to every entry that uses it.
 
-The number of avoided Green-function evaluations depends on how many row and
-column basis functions share supporting triangles. Measure the cache hit rate or
-entry-evaluation count for the target block partition when this optimization is
-performance-critical.
+Entry-by-entry evaluation visits four pairs of triangles for each entry. A block
+fill visits about 4/3 pairs per entry for a single row or column and 4/9 for a
+large block of neighboring functions. Nothing has to be stored between the pairs.
 
 ### 5.3 Block Data Structures
 
@@ -732,7 +731,7 @@ This section maps the concepts discussed in this chapter to the source files in
 |------|---------|-------------|
 | `src/fast/ClusterTree.jl` | Binary space-partitioning tree | `ClusterNode`, `ClusterTree`, `build_cluster_tree`, `is_admissible` |
 | `src/fast/ACA.jl` | ACA low-rank approximation, H-matrix operator | `ACAOperator`, `ACAAdjointOperator`, `build_aca_operator`, `aca_lowrank` |
-| `src/assembly/EFIE.jl` | Entry evaluation cache used by ACA | `EFIEApplyCache`, `_efie_entry` |
+| `src/assembly/EFIE.jl` | Geometry cache and block fill used by ACA | `EFIEApplyCache`, `_fill_efie_block!` |
 | `src/solver/NearFieldPreconditioner.jl` | Sparse preconditioner (works with ACAOperator) | `build_nearfield_preconditioner`, `NearFieldOperator` |
 | `src/solver/IterativeSolve.jl` | GMRES wrapper (accepts ACAOperator) | `solve_gmres` |
 | `src/Workflow.jl` | High-level API with auto method selection | `solve_scattering` |
@@ -745,8 +744,8 @@ The complete ACA pipeline follows this flow:
 2. **`build_cluster_tree(centers)`** partitions the centers into a binary tree.
 3. **`_enum_block_tasks!(tasks, tree, 1, 1)`** recursively classifies all block pairs as `:dense` or `:lowrank`.
 4. **`Threads.@threads` loop** processes all blocks in parallel:
-   - Dense blocks: `_fill_dense_block_batched!` with triangle-pair caching.
-   - Low-rank blocks: `aca_lowrank` with `_efie_entry` for on-demand entry evaluation.
+   - Dense blocks: `_fill_dense_block_batched!` with one evaluation per pair of triangles.
+   - Low-rank blocks: `aca_lowrank`, which evaluates single rows and columns in the same way.
 5. **`ACAOperator`** wraps the blocks for use as an `AbstractMatrix`.
 6. **`mul!(y, A, x)`** performs the H-matrix matvec during GMRES iterations.
 
@@ -755,6 +754,7 @@ The complete ACA pipeline follows this flow:
 | Function | Location | Role |
 |----------|----------|------|
 | `_efie_entry(cache, m, n)` | `src/assembly/EFIE.jl` | Evaluate single EFIE matrix entry |
+| `_fill_efie_block!(data, cache, rows, columns)` | `src/assembly/EFIE.jl` | Fill a block, row or column by pairs of triangles |
 | `_build_efie_cache(mesh, rwg, k)` | `src/assembly/EFIE.jl` | Precompute quadrature points, areas, RWG values |
 | `_enum_block_tasks!(tasks, tree, i, j)` | `src/fast/ACA.jl` | Recursive block classification |
 | `_fill_dense_block_batched!(data, cache, rows, cols)` | `src/fast/ACA.jl` | Batched dense block assembly |

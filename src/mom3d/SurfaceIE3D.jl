@@ -742,7 +742,7 @@ function _matrixfree_efie_operator_with_prefactors_3d(
         k,
         eta0)
     cache = _efie_cache_with_prefactors(base.cache, k, eta0)
-    return MatrixFreeEFIEOperator{ComplexF64,typeof(cache)}(cache)
+    return MatrixFreeEFIEOperator{ComplexF64,typeof(cache)}(cache, base.workspace)
 end
 
 function _estimated_surface_payload_bytes_3d(

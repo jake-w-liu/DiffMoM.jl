@@ -1201,27 +1201,21 @@ function assemble_mlfma_nearfield(octree::Octree, mesh::TriMesh, rwg::RWGData, k
     cursor = copy(colptr)
 
     if cache isa EFIEApplyCache
+        # The columns of a box have the same rows. The entries follow at the end,
+        # when the whole pattern is known.
         for box in leaf_level.boxes
+            rows = sort!([octree.perm[m_perm] for nbr_id in box.neighbors
+                          for m_perm in leaf_level.boxes[nbr_id].bf_range])
             for n_perm in box.bf_range
                 n = octree.perm[n_perm]
-                position = cursor[n]
-                for nbr_id in box.neighbors
-                    nbr_box = leaf_level.boxes[nbr_id]
-                    # Emit Z[m, n] for m ∈ nbr_box into column n
-                    for m_perm in nbr_box.bf_range
-                        m = octree.perm[m_perm]
-                        rowval[position] = m
-                        nzval[position] = _efie_entry(cache, m, n)
-                        position += 1
-                    end
-                end
-                cursor[n] = position
+                copyto!(rowval, cursor[n], rows)
+                cursor[n] += length(rows)
             end
         end
     else
         # MFIE/CFIE: fill each (neighbor box, box) block at once so every
-        # triangle-pair block is evaluated once per box pair. Columns receive
-        # the same neighbor-box order as the EFIE path.
+        # triangle-pair block is evaluated once per box pair. The rows are sorted
+        # at the end.
         for box in leaf_level.boxes
             columns = [octree.perm[n_perm] for n_perm in box.bf_range]
             for nbr_id in box.neighbors
@@ -1245,7 +1239,8 @@ function assemble_mlfma_nearfield(octree::Octree, mesh::TriMesh, rwg::RWGData, k
         error("MLFMA near-field fill did not match the computed column counts")
     _sort_nearfield_csc_columns!(colptr, rowval, nzval)
 
-    return SparseMatrixCSC{ComplexF64,Int}(N, N, colptr, rowval, nzval)
+    Z_near = SparseMatrixCSC{ComplexF64,Int}(N, N, colptr, rowval, nzval)
+    return cache isa EFIEApplyCache ? _fill_nearfield_efie!(Z_near, cache) : Z_near
 end
 
 """

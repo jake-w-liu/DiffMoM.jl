@@ -309,6 +309,7 @@ const FULL_REFERENCE_AFTER_CORE = [
     "test_focused_native_io.jl",
     "test_pec_mfie_cfie.jl",
     "test_close_disjoint.jl",
+    "test_efie_fill.jl",
     "test_planar_voltage_residual_range.jl",
     "test_planar_csv_identity.jl",
     "test_planar_dxf_units.jl",

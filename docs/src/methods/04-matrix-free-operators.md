@@ -95,7 +95,7 @@ For a given pair $(m, n)$, `_efie_entry(cache, m, n)` computes $Z_{mn}$ by:
 
 1. Looping over the 2 support triangles of basis $m$ times 2 of basis $n$ (4 triangle pairs).
 2. **Close pairs** (the same triangle, touching triangles, and triangles with overlapping bounding spheres): the static source integral in closed form, as described in [Singular Integration](../fundamentals/04-singular-integration.md).
-3. **Other pairs**: double loop over $N_q \times N_q$ quadrature points, accumulating:
+3. **Other pairs**: double loop over $N_q \times N_q$ quadrature points for the integral of $\text{vec} - \text{scl}$ with
 
 ```math
 \text{vec} = \bigl(\mathbf{f}_m(\mathbf{r}) \cdot \mathbf{f}_n(\mathbf{r}')\bigr) G(\mathbf{r}, \mathbf{r}'), \quad
@@ -113,6 +113,11 @@ An entry without close pairs costs $4 \times N_q^2$ Green's function evaluations
 | 4           | 4      | 64                        |
 | 7           | 7      | 196                       |
 
+Matrices and products are cheaper than this. They evaluate each pair of triangles
+once and use the result for all basis functions on it. A symmetric matrix then needs
+$2N_q^2/9$ evaluations per entry on a closed surface, 18 times fewer than single
+entries.
+
 ---
 
 ## 4. MatrixFreeEFIEOperator
@@ -122,6 +127,7 @@ The user-facing type wraps an `EFIEApplyCache` and presents the Julia `AbstractM
 ```julia
 struct MatrixFreeEFIEOperator{T, TC<:EFIEApplyCache} <: AbstractMatrix{T}
     cache::TC
+    workspace::_PairProductWorkspace   # arrays of the matvec
 end
 ```
 
@@ -129,11 +135,11 @@ It implements:
 
 - **`size(A)`** -- returns $(N, N)$.
 - **`A[i, j]`** -- delegates to `_efie_entry(cache, i, j)`.
-- **`mul!(y, A, x)`** -- in-place matvec, row-by-row: $y_m = \sum_n Z_{mn} x_n$.
+- **`mul!(y, A, x)`** -- in-place matvec $y_m = \sum_n Z_{mn} x_n$. Each unordered pair of triangles is evaluated once and enters the rows of both.
 - **`A * x`** -- allocating matvec.
 - **`adjoint(A)`** -- returns `MatrixFreeEFIEAdjointOperator` (zero cost).
 
-The matvec recomputes all $N^2$ entries per call at a total cost of $O(N^2 \cdot N_q^2)$. Physically, the operator maps a current coefficient vector to tested tangential electric fields, computed directly from the Green's function without materializing the full interaction matrix.
+The matvec evaluates all pairs of triangles in each call at a total cost of $O(N^2 \cdot N_q^2)$ and allocates no memory. Several tasks may use one operator at the same time; each of them after the first then allocates its own work arrays. The matvec adds its terms in a different order than a dense product, so the two agree to rounding error, while `A[i, j]` repeats the dense entry to the last bit. Physically, the operator maps a current coefficient vector to tested tangential electric fields, computed directly from the Green's function without materializing the full interaction matrix.
 
 ---
 
@@ -196,9 +202,9 @@ P_nf = build_nearfield_preconditioner(A, 1.0 * lambda0)
 I, stats = solve_gmres(A, v; preconditioner=P_nf)
 ```
 
-**ACA block assembly** -- `build_aca_operator` internally creates an `EFIEApplyCache` and uses `_efie_entry` for both pivot selection and dense near-block fill.
+**ACA block assembly** -- `build_aca_operator` internally creates an `EFIEApplyCache` and fills dense blocks and the pivot rows and columns of low-rank blocks from it.
 
-**Near-field preconditioner** -- `build_nearfield_preconditioner(A, cutoff)` reads entries via `A[i, j]` to build a sparse approximation whose LU factorization serves as the preconditioner.
+**Near-field preconditioner** -- `build_nearfield_preconditioner(A, cutoff)` evaluates the entries within the cutoff to build a sparse approximation whose LU factorization serves as the preconditioner.
 
 **Individual entry queries** -- for debugging or custom algorithms:
 
@@ -274,12 +280,13 @@ println("Adjoint GMRES: $(adj_stats.niter) iterations")
 | Source file | Key types / functions | Role |
 |-------------|----------------------|------|
 | `src/assembly/EFIE.jl` | `EFIEApplyCache`, `_efie_entry`, `_build_efie_cache` | Internal cache and entry evaluator |
+| `src/assembly/EFIE.jl` | `_efie_pair_moments`, `_sum_pair_products!` | Integrals of a pair of triangles and their sums in the matvec |
 | `src/assembly/EFIE.jl` | `MatrixFreeEFIEOperator`, `MatrixFreeEFIEAdjointOperator` | User-facing operator types |
 | `src/assembly/EFIE.jl` | `matrixfree_efie_operator`, `efie_entry` | Public constructors and entry API |
 | `src/assembly/EFIE.jl` | `assemble_Z_efie` | Dense assembly (uses same cache internally) |
 | `src/solver/NearFieldPreconditioner.jl` | `build_nearfield_preconditioner` | Sparse preconditioner from operator entries |
 | `src/solver/IterativeSolve.jl` | `solve_gmres`, `solve_gmres_adjoint` | GMRES wrappers accepting any `AbstractMatrix` |
-| `src/fast/ACA.jl` | `build_aca_operator` | ACA H-matrix using `_efie_entry` |
+| `src/fast/ACA.jl` | `build_aca_operator` | ACA H-matrix from the same cache |
 | `src/Workflow.jl` | `solve_scattering` | Auto method selection |
 
 ---

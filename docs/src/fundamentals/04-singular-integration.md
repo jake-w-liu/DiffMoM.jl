@@ -175,7 +175,7 @@ triangle, and its charge terms have to cancel. They do so only if each pair of
 triangles has one value for all basis functions. Any remainder is divided by
 `k²` and dominates at low frequency.
 
-`_close_cell` therefore returns the mean of both orders, weighted in favor of the
+`_close_moments` therefore returns the mean of both orders, weighted in favor of the
 numerical integral over the smaller triangle. A pair and its copy across a thin
 gap then also have the same error, even if the two sheets have opposite normals.
 It cancels in the field of the gap. This requires equal meshes on both sheets,
@@ -189,16 +189,39 @@ opposite currents.
 `self_cell_contribution(...)` and `adjacent_cell_contribution(...)` apply this
 rule to one pair of basis functions on one pair of triangles. They return
 `(vec_part - scl_part)` before the multiplication by `-iωμ0`. The assembly uses
-the same routine with precomputed values.
+the same rule for all basis functions on a pair at once.
 
 ---
 
 ## 6. How EFIE Assembly Uses It
 
-`_efie_entry` loops over the two triangles of each basis function.
+A basis function is affine on a triangle, so its value at one point `r0` and its
+divergence describe it completely:
 
-1. Close pairs, selected by `_near_panels`, use `_close_cell`.
+```math
+\mathbf{f}(\mathbf{r}) = \mathbf{f}(\mathbf{r}_0)
++ \tfrac{1}{2}(\nabla\cdot\mathbf{f})\,(\mathbf{r}-\mathbf{r}_0).
+```
+
+On a mesh without junctions, up to nine entries share a pair of triangles. They all
+follow from eight numbers, the integrals of the Green function over the pair with the
+weights
+
+```math
+1,\qquad \mathbf{r}-\mathbf{r}_0,\qquad \mathbf{r}'-\mathbf{s}_0,\qquad
+(\mathbf{r}-\mathbf{r}_0)\cdot(\mathbf{r}'-\mathbf{s}_0),
+```
+
+where `r0` lies on the test triangle and `s0` on the source triangle.
+`_efie_pair_moments` computes them with one of two rules:
+
+1. Close pairs, selected by `_near_panels`, use `_close_moments`.
 2. Remaining pairs use product quadrature with the full Green function.
+
+`_moment_entry` turns the eight numbers into the part of one entry. Dense, ACA,
+MLFMA near-field and preconditioner matrices evaluate each pair for all their entries
+at once. They add the parts of an entry in the same order, so their entries agree to
+the last bit.
 
 Final scaling is applied after accumulation:
 
@@ -263,9 +286,10 @@ julia --project=. -e 'using Pkg; Pkg.test()'
 | Full free-space kernel | `src/basis/Greens.jl` | `greens` |
 | Smooth split kernel | `src/basis/Greens.jl` | `greens_smooth` |
 | Analytical `∫ 1/R` over triangle | `src/assembly/SingularIntegrals.jl` | `analytical_integral_1overR` |
-| Integral over a close pair | `src/assembly/SingularIntegrals.jl` | `_close_cell` |
+| Integrals over a close pair | `src/assembly/SingularIntegrals.jl` | `_close_moments` |
+| Entry of two basis functions from these integrals | `src/assembly/SingularIntegrals.jl` | `_moment_entry` |
 | The same for one pair of basis functions | `src/assembly/SingularIntegrals.jl` | `self_cell_contribution`, `adjacent_cell_contribution` |
-| Selection of close pairs | `src/assembly/EFIE.jl` | `_near_panels`, `_efie_entry` |
+| Selection of close pairs | `src/assembly/EFIE.jl` | `_near_panels`, `_efie_pair_moments` |
 | Top-level dense EFIE assembly | `src/assembly/EFIE.jl` | `assemble_Z_efie` |
 
 ---
@@ -285,7 +309,8 @@ julia --project=. -e 'using Pkg; Pkg.test()'
 - [ ] Map `analytical_integral_1overR` inputs to triangle geometry.
 - [ ] Derive the first moment of `1/R` from the divergence theorem.
 - [ ] Explain why the outer rule cuts the test triangle along the source edges.
-- [ ] Locate the rules in `_efie_entry` and the sphere test in `_near_panels`.
+- [ ] Locate the rules in `_efie_pair_moments` and the sphere test in `_near_panels`.
+- [ ] Derive the nine entries of a pair of triangles from its eight integrals.
 - [ ] Explain why each pair of triangles needs one value for all basis functions.
 
 ---

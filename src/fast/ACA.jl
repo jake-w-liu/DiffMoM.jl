@@ -485,6 +485,8 @@ function _aca_lowrank(cache::_PECKernelCache,
     sizehint!(V_norms, max_rank)
     sizehint!(term_norms, max_rank)
 
+    rows = _block_functions(cache, row_indices)
+    columns = _block_functions(cache, col_indices)
     used_rows = falses(m)
     used_cols = falses(n)
     frob_scale = _ACAScaledMagnitude(0.0, 0)
@@ -502,10 +504,9 @@ function _aca_lowrank(cache::_PECKernelCache,
         # Search unused rows only after a zero residual pivot; unsuccessful
         # rows do not consume the caller's rank budget.
         while true
-            ri = row_indices[pivot_row]
-            @inbounds for jj in 1:n
-                row_vec[jj] = _pec_kernel_entry(cache, ri, col_indices[jj])
-            end
+            _fill_pec_block!(reshape(row_vec, 1, n), cache,
+                             _block_functions(cache, row_indices[pivot_row:pivot_row]),
+                             columns)
             for prev in eachindex(U_cols)
                 u_val = U_cols[prev][pivot_row]
                 @inbounds for jj in 1:n
@@ -548,11 +549,9 @@ function _aca_lowrank(cache::_PECKernelCache,
         pivot_val = row_vec[pivot_col]
 
         # Compute residual column at pivot_col
-        cj = col_indices[pivot_col]
         col_vec = Vector{ComplexF64}(undef, m)
-        @inbounds for ii in 1:m
-            col_vec[ii] = _pec_kernel_entry(cache, row_indices[ii], cj)
-        end
+        _fill_pec_block!(reshape(col_vec, m, 1), cache, rows,
+                         _block_functions(cache, col_indices[pivot_col:pivot_col]))
 
         for prev in eachindex(U_cols)
             v_val = V_cols[prev][pivot_col]
@@ -654,125 +653,32 @@ function _aca_lowrank(cache::_PECKernelCache,
     return U, V, remainder
 end
 
-# ─── Batched dense block fill ────────────────────────────────────
+# ─── Batched block fill ──────────────────────────────────────────
 #
-# Precomputes Green's function for unique triangle pairs in a block,
-# avoiding redundant evaluations when multiple RWG functions share triangles.
+# Blocks, rows and columns evaluate each triangle pair once for all basis functions
+# on it.
 
-function _fill_dense_block_batched!(
-        data::Matrix{ComplexF64}, cache::EFIEApplyCache,
-        row_indices::Vector{Int}, col_indices::Vector{Int};
-        max_green_cache_bytes::Integer=
-            _DEFAULT_MAX_ACA_GREEN_WORKSPACE_BYTES,
-        max_green_cache_entries::Int=
-            _DEFAULT_MAX_ACA_GREEN_CACHE_ENTRIES)
-    mr, nc = length(row_indices), length(col_indices)
-    Nq = cache.Nq
+# The rows or columns of a block in the form that `_fill_pec_block!` needs
+_block_functions(cache::EFIEApplyCache, indices) = _triangle_groups(cache, indices)
+_block_functions(cache::CFIEApplyCache, indices) = _triangle_groups(cache.efie, indices)
+_block_functions(::MFIEApplyCache, indices) = indices
 
-    # 1. Collect unique triangles referenced by row/col RWG indices
-    row_tris = Set{Int}()
-    col_tris = Set{Int}()
-    @inbounds for m_idx in row_indices
-        push!(row_tris, cache.tri_ids[1, m_idx])
-        push!(row_tris, cache.tri_ids[2, m_idx])
-    end
-    @inbounds for n_idx in col_indices
-        push!(col_tris, cache.tri_ids[1, n_idx])
-        push!(col_tris, cache.tri_ids[2, n_idx])
-    end
+_fill_pec_block!(data, cache::EFIEApplyCache, rows, columns) =
+    _fill_efie_block!(data, cache, rows, columns)
+_fill_pec_block!(data, cache::MFIEApplyCache, rows, columns) =
+    _fill_mfie_block!(data, cache, rows, columns)
 
-    max_green_cache_entries >= 0 ||
-        throw(ArgumentError(
-            "max_green_cache_entries must be nonnegative, got " *
-            "$max_green_cache_entries"))
-    green_limit = _validated_resource_limit(
-        "max_green_cache_bytes", max_green_cache_bytes)
-    green_matrix_bytes = _checked_array_payload_bytes(
-        ComplexF64, Nq, Nq; label="ACA Green matrix")
-    matrix_slots = div(green_limit, green_matrix_bytes)
-    max_cached_greens = min(
-        max_green_cache_entries, max(0, matrix_slots - 1))
-
-    # 2. Cache as many regular triangle-pair Green matrices as the workspace
-    # budget permits. Once full, one matrix is reused as scratch.
-    green_cache = Dict{Tuple{Int,Int}, Matrix{ComplexF64}}()
-    green_scratch = Ref{Union{Nothing,Matrix{ComplexF64}}}(nothing)
-
-    @inline function _fill_greens!(G_mat::Matrix{ComplexF64},
-                                    tm::Int, tn::Int)
-        @inbounds for qm in 1:Nq, qn in 1:Nq
-            G_mat[qm, qn] = _greens_unchecked(
-                cache.quad_pts[tm][qm], cache.quad_pts[tn][qn], cache.k)
-        end
-        return G_mat
-    end
-
-    @inline function _get_greens(tm::Int, tn::Int)
-        cached = get(green_cache, (tm, tn), nothing)
-        cached !== nothing && return cached
-        matrix_slots >= 1 ||
-            throw(ArgumentError(
-                "one ACA Green matrix requires $green_matrix_bytes raw " *
-                "bytes, exceeding max_green_cache_bytes=$green_limit"))
-        if length(green_cache) < max_cached_greens
-            G_mat = _fill_greens!(
-                Matrix{ComplexF64}(undef, Nq, Nq), tm, tn)
-            green_cache[(tm, tn)] = G_mat
-            return G_mat
-        end
-        if green_scratch[] === nothing
-            green_scratch[] = Matrix{ComplexF64}(undef, Nq, Nq)
-        end
-        return _fill_greens!(something(green_scratch[]), tm, tn)
-    end
-
-    for tm in row_tris, tn in col_tris
-        _near_panels(cache, tm, tn) && continue
-        length(green_cache) >= max_cached_greens && break
-        _get_greens(tm, tn)
-    end
-
-    # 3. Fill block entries using cached Green's values
-    @inbounds for jj in 1:nc
-        for ii in 1:mr
-            data[ii, jj] = _efie_entry(
-                cache, row_indices[ii], col_indices[jj], _get_greens)
-        end
-    end
-end
-
-# Dense near-field blocks of the MFIE: every triangle-pair block is evaluated
-# once per ACA block. The Green-cache controls apply to the EFIE fill only.
-function _fill_dense_block_batched!(
-        data::Matrix{ComplexF64}, cache::MFIEApplyCache,
-        row_indices::Vector{Int}, col_indices::Vector{Int};
-        max_green_cache_bytes::Integer=
-            _DEFAULT_MAX_ACA_GREEN_WORKSPACE_BYTES,
-        max_green_cache_entries::Int=
-            _DEFAULT_MAX_ACA_GREEN_CACHE_ENTRIES)
-    return _fill_mfie_block!(data, cache, row_indices, col_indices)
-end
-
-# Dense near-field blocks of the CFIE: α (EFIE block) + (1-α) η (MFIE block).
-function _fill_dense_block_batched!(
-        data::Matrix{ComplexF64}, cache::CFIEApplyCache,
-        row_indices::Vector{Int}, col_indices::Vector{Int};
-        max_green_cache_bytes::Integer=
-            _DEFAULT_MAX_ACA_GREEN_WORKSPACE_BYTES,
-        max_green_cache_entries::Int=
-            _DEFAULT_MAX_ACA_GREEN_CACHE_ENTRIES)
+# CFIE blocks: α (EFIE block) + (1-α) η (MFIE block).
+function _fill_pec_block!(data, cache::CFIEApplyCache, rows, columns)
     if iszero(cache.efie_weight)
         fill!(data, zero(ComplexF64))
     else
-        _fill_dense_block_batched!(
-            data, cache.efie, row_indices, col_indices;
-            max_green_cache_bytes=max_green_cache_bytes,
-            max_green_cache_entries=max_green_cache_entries)
+        _fill_efie_block!(data, cache.efie, rows, columns)
         isone(cache.efie_weight) || rmul!(data, cache.efie_weight)
     end
     if !iszero(cache.mfie_weight)
         mfie_block = similar(data)
-        _fill_mfie_block!(mfie_block, cache.mfie, row_indices, col_indices)
+        _fill_mfie_block!(mfie_block, cache.mfie, rows.functions, columns.functions)
         data .+= cache.mfie_weight .* mfie_block
     end
     all(isfinite, data) ||
@@ -780,6 +686,11 @@ function _fill_dense_block_batched!(
             "CFIE near-field block is outside the representable ComplexF64 range"))
     return data
 end
+
+_fill_dense_block_batched!(data::Matrix{ComplexF64}, cache::_PECKernelCache,
+                           row_indices::Vector{Int}, col_indices::Vector{Int}) =
+    _fill_pec_block!(data, cache, _block_functions(cache, row_indices),
+                     _block_functions(cache, col_indices))
 
 # ─── Two-phase parallel block assembly ───────────────────────────
 #
@@ -877,8 +788,9 @@ Adaptive Cross Approximation.
 Near-field blocks (inadmissible) are stored dense; far-field blocks
 (admissible) are compressed to low-rank form via partially-pivoted ACA.
 
-Dense blocks use triangle-pair batched Green's function evaluation for
-~8× fewer Green's calls. Block construction is parallelized with @threads.
+Dense blocks and the rows and columns of low-rank blocks evaluate each triangle
+pair once for all basis functions on it. Block construction is parallelized with
+@threads.
 
 # Arguments
 - `mesh::TriMesh`: triangle mesh
@@ -904,9 +816,9 @@ Dense blocks use triangle-pair batched Green's function evaluation for
   including any dense replacement of a failed low-rank block
 - `max_cache_bytes=Sys.free_memory()`: EFIE quadrature/cache workspace limit
 - `max_adjacency_pairs=20_000_000`: triangle-adjacency pair-record limit
-- `max_green_cache_bytes=268_435_456`: per-worker cached/scratch Green-matrix
-  raw-payload limit
-- `max_green_cache_entries=250_000`: per-worker retained triangle-pair count
+- `max_green_cache_bytes=268_435_456`, `max_green_cache_entries=250_000`: per-worker
+  limits of the retained triangle-pair integrals. A block needs one pair of 128
+  bytes at a time, so the defaults never bind
 """
 function build_aca_operator(mesh::TriMesh, rwg::RWGData, k;
                             leaf_size::Int=64,
@@ -949,24 +861,11 @@ function build_aca_operator(mesh::TriMesh, rwg::RWGData, k;
     max_storage_bytes >= 1 ||
         throw(ArgumentError(
             "max_storage_bytes must be positive, got $max_storage_bytes"))
-    green_cache_limit = _validated_resource_limit(
-        "max_green_cache_bytes", max_green_cache_bytes)
     max_green_cache_entries >= 0 ||
         throw(ArgumentError(
             "max_green_cache_entries must be nonnegative, got " *
             "$max_green_cache_entries"))
-
-    # Validate the smallest possible Green workspace before mesh auditing,
-    # EFIE-cache construction, or threaded block allocation.  Worker-local
-    # checks remain in _fill_dense_block_batched! as defense in depth.
-    _, aca_quad_weights = tri_quad_rule(quad_order)
-    green_matrix_bytes = _checked_array_payload_bytes(
-        ComplexF64, length(aca_quad_weights), length(aca_quad_weights);
-        label="ACA Green matrix")
-    green_matrix_bytes <= green_cache_limit ||
-        throw(ArgumentError(
-            "one ACA Green matrix requires $green_matrix_bytes raw bytes, " *
-            "exceeding max_green_cache_bytes=$green_cache_limit"))
+    _retained_pair_count(max_green_cache_bytes, max_green_cache_entries)
     if mesh_precheck
         closed = formulation !== :efie
         assert_mesh_quality(mesh;
@@ -1028,10 +927,7 @@ function build_aca_operator(mesh::TriMesh, rwg::RWGData, k;
 
         if task.kind == :dense
             data = Matrix{ComplexF64}(undef, length(row_indices), length(col_indices))
-            _fill_dense_block_batched!(
-                data, cache, row_indices, col_indices;
-                max_green_cache_bytes=max_green_cache_bytes,
-                max_green_cache_entries=max_green_cache_entries)
+            _fill_dense_block_batched!(data, cache, row_indices, col_indices)
             results[i] = DenseBlock(rn.indices, cn.indices, data)
         else
             try
@@ -1087,10 +983,7 @@ function build_aca_operator(mesh::TriMesh, rwg::RWGData, k;
                     end
                     data = Matrix{ComplexF64}(
                         undef, length(row_indices), length(col_indices))
-                    _fill_dense_block_batched!(
-                        data, cache, row_indices, col_indices;
-                        max_green_cache_bytes=max_green_cache_bytes,
-                        max_green_cache_entries=max_green_cache_entries)
+                    _fill_dense_block_batched!(data, cache, row_indices, col_indices)
                     results[i] = DenseBlock(rn.indices, cn.indices, data)
                 else
                     rethrow()

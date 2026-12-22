@@ -683,13 +683,14 @@ These types wrap the EFIE kernel evaluation as `AbstractMatrix` subtypes, enabli
 ```julia
 struct MatrixFreeEFIEOperator{T, TC<:EFIEApplyCache} <: AbstractMatrix{T}
     cache::TC
+    workspace::_PairProductWorkspace   # arrays of the matrix-vector product
 end
 ```
 
 Behaves as an N x N `AbstractMatrix{ComplexF64}`. Supports:
 - `size(A)` returns `(N, N)`
 - `A[i, j]` computes EFIE entry Z[i,j] on the fly via `efie_entry(A, i, j)`
-- `A * x` and `mul!(y, A, x)` compute the EFIE matrix-vector product row by row (O(N^2) per matvec)
+- `A * x` and `mul!(y, A, x)` compute the EFIE matrix-vector product from all pairs of triangles (O(N^2) per matvec) without allocating memory
 - `adjoint(A)` returns a `MatrixFreeEFIEAdjointOperator`
 
 **Constructor:**
@@ -713,7 +714,7 @@ The Hermitian adjoint of `MatrixFreeEFIEOperator`: `A_adj[i, j] = conj(A[j, i])`
 
 ### `efie_entry(A, m, n)`
 
-Compute a single EFIE matrix entry Z[m,n] from a `MatrixFreeEFIEOperator`. This is the entry point used by the ACA algorithm and the near-field preconditioner builder to access individual matrix elements without dense storage.
+Compute a single EFIE matrix entry Z[m,n] from a `MatrixFreeEFIEOperator` without dense storage.
 
 **When to use matrix-free operators:**
 
