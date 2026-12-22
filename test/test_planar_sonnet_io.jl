@@ -1143,8 +1143,8 @@ end
     end
     project=read_sonnet_project(joinpath(fixture,"cup.son"))
     template=replace(read(joinpath(fixture,"cup.son"),String),"\r\n"=>"\n")
-    # The standards of the wall port need 184 MB. The default limit is the free
-    # memory of the PC, which can be less while other programs run.
+    # The default limit is the free memory of the PC, which can be small while
+    # other programs run.
     solve(p,f;kw...)=solve_sonnet_project(p,f;max_bytes=2^30,kw...)
     # Only this unchanged baseline is reused; edited projects below are
     # solved independently. Keep small responses, with fresh arrays for

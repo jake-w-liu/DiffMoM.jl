@@ -3412,13 +3412,17 @@ end
 
 # Cells of a feed's shorter standard: as long as the declared plane or
 # calibration length `len`, as in the native program. Without one, enough
-# cells for ~0.3 rad of electrical length at the highest stackup epsilon.
+# cells for ~0.3 rad of electrical length at the highest stackup epsilon, but
+# not more than for three cross-sections of the box: the fields of the two
+# ends have decayed there.
 function _sonnet_feed_cells(prob,port,freq,len=0.)
-    spacing=port.wall in (:west,:east) ? prob.grid.dx : prob.grid.dy
+    stack=prob.stack;xaxis=port.wall in (:west,:east)
+    spacing=xaxis ? prob.grid.dx : prob.grid.dy
     len>0 && return clamp(round(Int,len/spacing),2,512)
-    ee=maximum(real(l.epsr*l.mur) for l in prob.stack.layers)
+    ee=maximum(real(l.epsr*l.mur) for l in stack.layers)
     k0=2π*freq/299792458.0
-    return clamp(ceil(Int,0.35/(k0*sqrt(ee)*spacing)),8,512)
+    section=max(xaxis ? stack.b : stack.a,sum(real(l.thickness) for l in stack.layers))
+    return clamp(ceil(Int,min(0.35/(k0*sqrt(ee)),3section)/spacing),8,512)
 end
 
 # The calibrated line `cal.line` continued to the length `len`.

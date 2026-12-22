@@ -339,3 +339,16 @@ end
             response([(y,x) for (x,y) in line],"DRP1 TOP FIX 3\n") atol=1e-9
     end
 end
+
+@testset "Feed standards without a declared length are not longer than needed" begin
+    mktempdir() do directory
+        line=[(0,4),(0,5),(10,5),(10,4)];ports=[strip_port(1,5,0),strip_port(2,5,2)]
+        response(planes;kw...)=solve_sonnet_project(strip_project(directory,
+            [strip_polygon(5,line)],ports;planes),1e7;kw...).s
+        # Standards of 0.35 rad would be 25 and 50 times as long as the box here
+        # and need 150 MB. Lines that are declared ten box widths long give the
+        # same result.
+        @test response("";max_bytes=2^24)≈
+            response("DRP1 LEFT NONE 100\nDRP1 RIGHT NONE 100\n") atol=1e-8
+    end
+end
