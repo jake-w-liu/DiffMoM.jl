@@ -985,6 +985,9 @@ end
         @test uppercase(moved.components[1][2].tokens[1])!="ID"
         @test solve_sonnet_project(moved,1e9;raw=true).s==solve_sonnet_project(plain,1e9;raw=true).s
         @test occursin("exactly one ID",failure(()->project(replace(source,r"\nID \d+\n"=>"\n"))))
+        # The point sets of a dimension name components in rows with SMD, too.
+        combline=read_sonnet_project(joinpath(@__DIR__,"fixtures","native_sonnet_geometry_variables","compatibility","param_combline.son"))
+        @test length(combline.components)==5 && length(combline.ports)==2
         # The project opens, but a solve without its edge vias must not succeed.
         text=replace(source,"\nNUM "=>"\nEVIA1\nPOLY 1 1\n1\nTOLEVEL GND\nNUM ";count=1)
         message=failure(()->solve_sonnet_project(project(text),1e9;raw=true))

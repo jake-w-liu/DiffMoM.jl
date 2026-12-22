@@ -354,7 +354,7 @@ function _sonnet_read_records(source::String,records::Vector{SonnetRecord})
         r=geo[i]
         if uppercase(r.tokens[1])=="POR1"
             j=i+1
-            while j<ni && !(uppercase(geo[j].tokens[1]) in ("POR1","CUPGRP","SMD") ||
+            while j<ni && !(uppercase(geo[j].tokens[1]) in ("POR1","CUPGRP","SMD","GEOVAR") ||
                     uppercase(geo[j].tokens[1]) in _SONNET_DRP_KEYS)
                 j+=1
             end
@@ -383,6 +383,10 @@ function _sonnet_read_records(source::String,records::Vector{SonnetRecord})
             _sonnet_cup_group_check(source,r,pr,kind)
             push!(ports,SonnetPortSpec(kind,polygon,edge,number,copy(values),pr))
             i=j
+        elseif uppercase(r.tokens[1]) in ("PS1","PS2")
+            # The point sets of a dimension name polygons and components, too.
+            i+=1
+            while i<ni && uppercase(geo[i].tokens[1])!="END";i+=1;end
         elseif uppercase(r.tokens[1])=="CUPGRP"
             _sonnet_error(source,r.line,"CUPGRP calibration group requires its co-calibrated port adapter")
         elseif uppercase(r.tokens[1])=="SMD"
