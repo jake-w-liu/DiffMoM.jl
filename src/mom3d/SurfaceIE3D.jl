@@ -2,10 +2,12 @@
 #
 # This file implements closed-surface PMCHWT and Muller block systems using RWG
 # electric and magnetic equivalent surface currents. The electric-current EFIE
-# blocks reuse the package's singularity-treated EFIE assembly. The magnetic
-# field K operator reuses the triangle-pair blocks of the MFIE with a different
-# test vector (MFIE.jl). Touching and close pairs take the part of the source
-# integral that is not smooth in closed form and a graded outer rule.
+# blocks of PMCHWT reuse the package's singularity-treated EFIE assembly. The
+# magnetic field K operator reuses the triangle-pair blocks of the MFIE with a
+# different test vector (MFIE.jl). Touching and close pairs take the part of the
+# source integral that is not smooth in closed form and a graded outer rule. The
+# Muller equations are tested with f x n, and their T operators act on the
+# difference of the two regions, which is integrated at the end of this file.
 
 export DielectricMedium3D, DielectricSIEResult3D
 export dielectric_medium_3d, assemble_magnetic_field_operator_3d
@@ -94,6 +96,8 @@ const _SURFACE_EMPTY_VECTOR_BYTES_3D = Base.summarysize(Vec3[])
 # per region for each pair of points.
 struct _DielectricSIEProduct3D
     near::SparseMatrixCSC{SMatrix{2,2,ComplexF64,4},Int}
+    # The test functions are f × n instead of f, and ∇G acts on div J and div M.
+    second_kind::Bool
     # For each region the factors of G in E from J, E from div J, H from M and
     # H from div M, then the factors of ∇G × M in E and of ∇G × J in H.
     weights::NTuple{2,SVector{6,ComplexF64}}
@@ -130,9 +134,9 @@ mutable struct MatrixFreeDielectricSIE3D{
     c_ze_int::ComplexF64
     c_zh_ext::ComplexF64
     c_zh_int::ComplexF64
-    # Second-kind identity (nhat x Gram) residue omitted by the PV K operator.
-    # c_g_e/c_g_h are the off-diagonal Gram coefficients for the E-/H-rows.
-    # For PMCHWT they are zero (equal row weights); the matvec then skips Gram.
+    # Overlap <f_m x n, n x f_n> of the Muller equations, from the half jump that the
+    # PV K operator omits. c_g_e/c_g_h are its coefficients in the E-/H-rows. For
+    # PMCHWT they are zero, because the half jumps of the two regions cancel.
     Gram::TG
     c_g_e::ComplexF64
     c_g_h::ComplexF64
@@ -142,7 +146,6 @@ mutable struct MatrixFreeDielectricSIE3D{
     tmp2::Vector{ComplexF64}
     tmp3::Vector{ComplexF64}
     tmp4::Vector{ComplexF64}
-    tmp5::Vector{ComplexF64}
     row_sizes::Vector{Float64}   # workspace of the K products
     # `nothing` if the numbers are so large or small that the product needs the
     # region operators, which guard each entry
@@ -173,7 +176,6 @@ function MatrixFreeDielectricSIE3D(
         tmp2::Vector{ComplexF64},
         tmp3::Vector{ComplexF64},
         tmp4::Vector{ComplexF64},
-        tmp5::Vector{ComplexF64},
     ) where {
         TZe<:MatrixFreeEFIEOperator,
         TZh<:MatrixFreeEFIEOperator,
@@ -185,7 +187,7 @@ function MatrixFreeDielectricSIE3D(
         Ze_ext, Ze_int, Zh_ext, Zh_int, K_ext, K_int,
         c_ze_ext, c_ze_int, c_zh_ext, c_zh_int,
         Gram, c_g_e, c_g_h,
-        work_J, work_M, tmp1, tmp2, tmp3, tmp4, tmp5,
+        work_J, work_M, tmp1, tmp2, tmp3, tmp4,
         Vector{Float64}(undef, length(work_J)),
         nothing,
         ReentrantLock(),
@@ -515,15 +517,12 @@ end
 """
     _ncross_gram_3d(mesh, rwg; quad_order=3, normals=nothing)
 
-Assemble the second-kind identity overlap matrix
+Assemble the overlap matrix
 `G[m,n] = <f_m, nhat x f_n>` integrated over the surface. Because two RWG
 functions overlap only on triangles they both support, the integral is taken
 over the common triangle(s). `normals` holds the unit normal `nhat` of every
-triangle. Without it, the winding of the triangles decides. This is
-the principal-value residue ("nhat x Gram") term that the magnetic-field K
-operator omits; in the Muller system it appears off-diagonal with coefficient
-`(c_ext - c_int)*(1/2)`. (It cancels identically in PMCHWT, where the two
-off-diagonal coefficients are equal, so PMCHWT is unaffected.)
+triangle. Without it, the winding of the triangles decides. The power that enters
+a body follows from this matrix and the two surface currents.
 """
 function _ncross_gram_3d(mesh::TriMesh, rwg::RWGData;
                          quad_order::Int=3,
@@ -614,6 +613,27 @@ function _ncross_gram_3d(mesh::TriMesh, rwg::RWGData;
     return LocalMassMatrix(N, rows, cols, vals)
 end
 
+# Overlap <f_m × n̂, n̂ × f_n> = -<f_m, f_n> of the basis functions, which the half jump
+# of the magnetic-field operator adds to the second-kind equations.
+function _rotated_overlap_matrix_3d(cache::MFIEApplyCache;
+                                    max_storage_bytes::Integer=
+                                        _default_max_dense_payload_bytes())
+    N, Nt = size(cache.tri_ids, 2), length(cache.areas)
+    _enforce_payload_limit(
+        _checked_array_payload_bytes(Int, 2, 9, Nt; label="Gram row/column triplets") +
+        _checked_array_payload_bytes(ComplexF64, 9, Nt; label="Gram value triplets"),
+        max_storage_bytes, "Gram triplets", "max_storage_bytes")
+    rows, cols = zeros(Int, 3, 3, Nt), zeros(Int, 3, 3, Nt)
+    values = zeros(ComplexF64, 3, 3, Nt)
+    for t in 1:Nt
+        bases = cache.tri_bases[:, t]
+        rows[:, :, t] .= bases
+        cols[:, :, t] .= transpose(bases)
+        values[:, :, t] .= .-_mfie_gram_block(cache, t)
+    end
+    return LocalMassMatrix(N, vec(rows), vec(cols), vec(values))
+end
+
 # K is symmetric: exchanging the two triangles changes the sign of ∇G and the
 # order of the cross product. Every pair is therefore integrated in one order,
 # with the outer rule on the triangle of the smaller number. This keeps the
@@ -642,7 +662,8 @@ end
 
 Assemble the dense magnetic-field principal-value operator
 `K[m,n] = <f_m, PV ∫ grad(G) x f_n dS'>`. This is the off-diagonal surface
-current coupling used in PMCHWT/Muller systems.
+current coupling used in the PMCHWT system. The Muller system tests the same
+integral with `f_m x n̂`.
 
 Triangles that touch or lie closer than their own size take the part of the
 source integral that is not smooth in closed form, and a rule graded towards the
@@ -900,6 +921,26 @@ function _assemble_plane_wave_h_rhs_3d(mesh::TriMesh, rwg::RWGData,
     return rhs
 end
 
+# -<f × n̂, E_inc> and -<f × n̂, H_inc>
+function _assemble_rotated_plane_wave_rhs_3d(mesh::TriMesh, rwg::RWGData,
+                                             pw::PlaneWaveExcitation, eta::ComplexF64;
+                                             quad_order::Int=3)
+    khat = _validate_plane_wave_excitation_geometry(pw).direction
+    wq, quad_pts, areas = _excitation_quadrature_cache(mesh, quad_order)
+    normals = _dielectric_outward_normals_3d(mesh, rwg)
+    N = rwg.nedges
+    rhs = zeros(ComplexF64, 2N)
+    for n in 1:N, t in (rwg.tplus[n], rwg.tminus[n]), q in eachindex(wq)
+        r = quad_pts[t][q]
+        test = cross(eval_rwg(rwg, n, r, t), normals[t])
+        E = _plane_wave_field_unchecked(r, pw.k_vec, pw.E0, pw.pol)
+        rhs[n] += _excitation_surface_term(test, E, areas[t], wq[q])
+        rhs[N + n] += _excitation_surface_term(
+            test, cross(khat, E) / eta, areas[t], wq[q])
+    end
+    return rhs
+end
+
 @inline function _validated_surface_sie_formulation_3d(
         formulation::Symbol)
     formulation in (:pmchwt, :muller) ||
@@ -936,10 +977,10 @@ Assemble the PMCHWT/Muller right-hand side `[v_E; v_H]` for a plane-wave
 incident field in the exterior medium.
 
 The incident field lives only in the exterior region, so the tested forcing is
-`[v_E; v_H]` for PMCHWT. For Muller the exterior equations are scaled by the
-exterior row weights, so the RHS becomes `[c_ze_ext*v_E; c_zh_ext*v_H]`
-consistently with the weighted block matrix. Pass the `interior` medium to
-enable the Muller scaling.
+`v_E[n] = -<f_n, E_inc>` and `v_H[n] = -<f_n, H_inc>` for PMCHWT. For Muller the
+test functions are `f_n x n̂`, and the exterior row weights give
+`[c_ze_ext*v_E; c_zh_ext*v_H]`, consistently with the block matrix. Pass the
+`interior` medium to enable the Muller scaling.
 """
 function assemble_dielectric_sie_rhs_3d(mesh::TriMesh, rwg::RWGData,
                                         excitation::PlaneWaveExcitation,
@@ -960,15 +1001,16 @@ function assemble_dielectric_sie_rhs_3d(mesh::TriMesh, rwg::RWGData,
     _validate_plane_wave_wavenumber(
         excitation, exterior_real_k, "dielectric SIE")
 
-    vE = assemble_excitation(mesh, rwg, excitation; quad_order=quad_order)
-    vH = _assemble_plane_wave_h_rhs_3d(mesh, rwg, excitation, exterior.eta;
-                                       quad_order=quad_order)
     rhs = if formulation == :muller
         c_ze_ext, _, c_zh_ext, _ =
             _surface_sie_coefficients_3d(:muller, exterior, interior)
-        vcat(c_ze_ext .* vE, c_zh_ext .* vH)
+        repeat([c_ze_ext, c_zh_ext]; inner=rwg.nedges) .*
+            _assemble_rotated_plane_wave_rhs_3d(
+                mesh, rwg, excitation, exterior.eta; quad_order=quad_order)
     else
-        vcat(vE, vH)
+        vcat(assemble_excitation(mesh, rwg, excitation; quad_order=quad_order),
+             _assemble_plane_wave_h_rhs_3d(mesh, rwg, excitation, exterior.eta;
+                                           quad_order=quad_order))
     end
     all(isfinite, rhs) ||
         throw(OverflowError(
@@ -1016,6 +1058,16 @@ function _surface_sie_blocks_3d(mesh::TriMesh, rwg::RWGData, k0::Real,
                                   mesh_precheck=mesh_precheck,
                                   area_tol_rel=area_tol_rel)
 
+    if formulation == :muller
+        operator = matrixfree_dielectric_sie_operator_3d(
+            mesh, rwg, k0, epsr_in;
+            mur_in, epsr_ext, mur_ext, formulation, quad_order,
+            singular_quad_order, eta0, mesh_precheck=false,
+            max_gram_storage_bytes=work_limit, max_cache_bytes,
+            max_adjacency_pairs, max_near_pairs)
+        return _second_kind_matrix_3d(operator), operator.exterior, operator.interior
+    end
+
     exterior = dielectric_medium_3d(k0, epsr_ext, mur_ext; eta0=eta0)
     interior = dielectric_medium_3d(k0, epsr_in, mur_in; eta0=eta0)
 
@@ -1044,78 +1096,21 @@ function _surface_sie_blocks_3d(mesh::TriMesh, rwg::RWGData, k0::Real,
             max_near_pairs=max_near_pairs)
     end
 
-    # Row weights (PMCHWT => all 1; Muller => mu/eps weights). The SAME weights
-    # multiply the diagonal T blocks and the off-diagonal K blocks of each region.
-    c_ze_ext, c_ze_int, c_zh_ext, c_zh_int =
-        _surface_sie_coefficients_3d(formulation, exterior, interior)
-
-    coefficients = (c_ze_ext, c_ze_int, c_zh_ext, c_zh_int)
-    gram_coefficients = _surface_sie_gram_coefficients_3d(coefficients)
-    Gram = if any(!iszero, gram_coefficients)
-        _ncross_gram_3d(
-            mesh, rwg;
-            quad_order=quad_order,
-            normals=_dielectric_outward_normals_3d(mesh, rwg),
-            max_storage_bytes=work_limit)
-    else
-        nothing
+    # The T matrix of the magnetic rows is the electric one divided by eta^2.
+    @inbounds for column in J, row in J
+        Ze_ext, Ze_int = A[row, column], A[N + row, N + column]
+        K = A[row, N + column] + A[N + row, column]
+        A[row, column] = Ze_ext + Ze_int
+        A[N + row, column] = K
+        A[row, N + column] = -K
+        A[N + row, N + column] = (Ze_ext / exterior.eta) / exterior.eta +
+                                 (Ze_int / interior.eta) / interior.eta
     end
-    _surface_sie_combine_dense_blocks!(
-        A, exterior.eta, interior.eta, coefficients, Gram, gram_coefficients)
     all(isfinite, A) ||
         throw(OverflowError(
             "dielectric SIE matrix contains entries outside the " *
             "representable ComplexF64 range"))
     return A, exterior, interior
-end
-
-# On input the diagonal blocks of `A` hold the electric T matrices of the exterior
-# and the interior, and the blocks above and below them the K matrices. The T matrix
-# of the magnetic rows is the electric one divided by eta^2.
-function _surface_sie_combine_dense_blocks!(
-        A::Matrix{ComplexF64}, eta_ext::ComplexF64, eta_int::ComplexF64,
-        coefficients::NTuple{4,ComplexF64},
-        gram::Union{Nothing,LocalMassMatrix{ComplexF64}},
-        gram_coefficients::NTuple{2,ComplexF64})
-    c_ze_ext, c_ze_int, c_zh_ext, c_zh_int = coefficients
-    c_g_e, c_g_h = gram_coefficients
-    N = div(size(A, 1), 2)
-    position = 1
-    entries = gram === nothing ? 0 : length(gram.vals)
-    # Stream the local Gram entries in column order. Regional and identity
-    # terms are contracted together before narrowing, without an N² Gram
-    # materialization or a triplet-list scan for every dense entry.
-    @inbounds for column in 1:N, row in 1:N
-        gram_value = zero(ComplexF64)
-        if gram !== nothing && position <= entries
-            entry = gram.col_order[position]
-            if gram.rows[entry] == row && gram.cols[entry] == column
-                gram_value = gram.vals[entry]
-                position += 1
-            end
-        end
-        Ze_ext, Ze_int = A[row, column], A[N + row, N + column]
-        K_ext, K_int = A[row, N + column], A[N + row, column]
-        A[row, column] = _surface_sie_pair_sum_3d((
-            (c_ze_ext, Ze_ext), (c_ze_int, Ze_int)), row, column)
-        A[N + row, N + column] = _surface_sie_pair_sum_3d((
-            (c_zh_ext, (Ze_ext / eta_ext) / eta_ext),
-            (c_zh_int, (Ze_int / eta_int) / eta_int)), N + row, N + column)
-        if gram === nothing
-            A[row, N + column] = _surface_sie_pair_sum_3d((
-                (-c_ze_ext, K_ext), (-c_ze_int, K_int)), row, N + column)
-            A[N + row, column] = _surface_sie_pair_sum_3d((
-                (c_zh_ext, K_ext), (c_zh_int, K_int)), N + row, column)
-        else
-            A[row, N + column] = _surface_sie_pair_sum_3d((
-                (-c_ze_ext, K_ext), (-c_ze_int, K_int),
-                (c_g_e, gram_value)), row, N + column)
-            A[N + row, column] = _surface_sie_pair_sum_3d((
-                (c_zh_ext, K_ext), (c_zh_int, K_int),
-                (c_g_h, gram_value)), N + row, column)
-        end
-    end
-    return A
 end
 
 @inline function _surface_sie_pair_weights_3d(exterior::ComplexF64,
@@ -1141,28 +1136,18 @@ function _surface_sie_coefficients_3d(formulation::Symbol,
     if formulation == :pmchwt
         return (1.0 + 0im, 1.0 + 0im, 1.0 + 0im, 1.0 + 0im)
     elseif formulation == :muller
-        c_mu_int, c_mu_ext = _surface_sie_pair_weights_3d(
-            exterior.mu_r, interior.mu_r,
-            "Muller formulation is singular for mu_ext + mu_in = 0.")
+        # These weights cancel the static part of the hypersingular terms.
         c_eps_int, c_eps_ext = _surface_sie_pair_weights_3d(
             exterior.eps_r, interior.eps_r,
             "Muller formulation is singular for eps_ext + eps_in = 0.")
-        return c_mu_int, c_mu_ext, c_eps_int, c_eps_ext
+        c_mu_int, c_mu_ext = _surface_sie_pair_weights_3d(
+            exterior.mu_r, interior.mu_r,
+            "Muller formulation is singular for mu_ext + mu_in = 0.")
+        return c_eps_ext, -c_eps_int, c_mu_ext, -c_mu_int
     else
         _validated_surface_sie_formulation_3d(formulation)
         error("unreachable dielectric SIE formulation branch")
     end
-end
-
-function _surface_sie_gram_coefficients_3d(coefficients::NTuple{4,ComplexF64})
-    ze_ext, ze_int, zh_ext, zh_int = coefficients
-    electric = ze_ext == ze_int ? zero(ComplexF64) :
-        _surface_sie_pair_sum_3d(((ComplexF64(-0.5), ze_ext),
-                                 (ComplexF64(0.5), ze_int)), 0, 0)
-    magnetic = zh_ext == zh_int ? zero(ComplexF64) :
-        _surface_sie_pair_sum_3d(((ComplexF64(0.5), zh_ext),
-                                 (ComplexF64(-0.5), zh_int)), 0, 0)
-    return electric, magnetic
 end
 
 """
@@ -1204,10 +1189,10 @@ function matrixfree_dielectric_sie_operator_3d(mesh::TriMesh, rwg::RWGData,
     N = rwg.nedges
     cache_limit = _validated_resource_limit(
         "max_cache_bytes", max_cache_bytes)
-    # Seven complex vectors and the real vector `row_sizes`, which is rounded up
+    # Six complex vectors and the real vector `row_sizes`, which is rounded up
     # to one complex vector here.
     workspace_payload = _checked_array_payload_bytes(
-        ComplexF64, 8, N;
+        ComplexF64, 7, N;
         label="matrix-free dielectric SIE work vectors")
     workspace_bytes = _estimated_surface_payload_bytes_3d(
         workspace_payload, "matrix-free dielectric SIE work vectors")
@@ -1289,17 +1274,14 @@ function matrixfree_dielectric_sie_operator_3d(mesh::TriMesh, rwg::RWGData,
     K_int = _matrixfree_magnetic_field_operator_with_wavenumber_3d(
         K_ext, interior.k)
 
-    # Off-diagonal second-kind identity (nhat x Gram) residue coefficients.
-    # E-row K block enters with sign -, H-row with sign +.
-    c_g_e, c_g_h = _surface_sie_gram_coefficients_3d(
-        (c_ze_ext, c_ze_int, c_zh_ext, c_zh_int))
-    Gram = (c_g_e != 0 || c_g_h != 0) ?
-        _ncross_gram_3d(
-            mesh, rwg;
-            quad_order=quad_order,
-            normals=_dielectric_outward_normals_3d(mesh, rwg),
-            max_storage_bytes=max_gram_storage_bytes) :
-        zeros(ComplexF64, 0, 0)
+    # The half jumps of the PV K operator. In the Muller equations those of the two
+    # regions add up to 1/2, in PMCHWT they cancel.
+    Gram, c_g_e, c_g_h = if formulation == :muller
+        _rotated_overlap_matrix_3d(
+            K_ext.cache; max_storage_bytes=max_gram_storage_bytes), -0.5, 0.5
+    else
+        zeros(ComplexF64, 0, 0), 0.0, 0.0
+    end
     A = MatrixFreeDielectricSIE3D(
         formulation, exterior, interior,
         Ze_ext, Ze_int, Zh_ext, Zh_int, K_ext, K_int,
@@ -1309,9 +1291,12 @@ function matrixfree_dielectric_sie_operator_3d(mesh::TriMesh, rwg::RWGData,
         zeros(ComplexF64, N), zeros(ComplexF64, N),
         zeros(ComplexF64, N), zeros(ComplexF64, N),
         zeros(ComplexF64, N), zeros(ComplexF64, N),
-        zeros(ComplexF64, N),
     )
     A.product = _build_dielectric_sie_product_3d(A, cache_limit - total_cache_bytes)
+    formulation == :muller && A.product === nothing &&
+        throw(ArgumentError(
+            "the Muller formulation needs lengths, wavenumbers and material " *
+            "constants of moderate size; use formulation=:pmchwt"))
     return A
 end
 
@@ -1418,38 +1403,27 @@ function Base.getindex(A::MatrixFreeDielectricSIE3D, row::Int, col::Int)
     N = A.Ze_ext.cache.rwg.nedges
     1 <= row <= 2N || throw(BoundsError(A, (row, col)))
     1 <= col <= 2N || throw(BoundsError(A, (row, col)))
-    if row <= N && col <= N
+    if A.formulation == :muller
+        block = _second_kind_entry_3d(A, mod1(row, N), mod1(col, N))
+        return block[row > N ? 2 : 1, col > N ? 2 : 1]
+    elseif row <= N && col <= N
         return _surface_sie_pair_sum_3d((
             (A.c_ze_ext, A.Ze_ext[row, col]),
             (A.c_ze_int, A.Ze_int[row, col]),
         ), row, col)
     elseif row <= N
-        # E-row off-diagonal: -(c_ze_ext K_ext + c_ze_int K_int) + c_g_e * Gram
+        # E-row off-diagonal: -(c_ze_ext K_ext + c_ze_int K_int)
         c = col - N
-        if iszero(A.c_g_e)
-            return _surface_sie_pair_sum_3d((
-                (-A.c_ze_ext, A.K_ext[row, c]),
-                (-A.c_ze_int, A.K_int[row, c]),
-            ), row, col)
-        end
         return _surface_sie_pair_sum_3d((
             (-A.c_ze_ext, A.K_ext[row, c]),
             (-A.c_ze_int, A.K_int[row, c]),
-            (A.c_g_e, A.Gram[row, c]),
         ), row, col)
     elseif col <= N
-        # H-row off-diagonal: (c_zh_ext K_ext + c_zh_int K_int) + c_g_h * Gram
+        # H-row off-diagonal: c_zh_ext K_ext + c_zh_int K_int
         r = row - N
-        if iszero(A.c_g_h)
-            return _surface_sie_pair_sum_3d((
-                (A.c_zh_ext, A.K_ext[r, col]),
-                (A.c_zh_int, A.K_int[r, col]),
-            ), row, col)
-        end
         return _surface_sie_pair_sum_3d((
             (A.c_zh_ext, A.K_ext[r, col]),
             (A.c_zh_int, A.K_int[r, col]),
-            (A.c_g_h, A.Gram[r, col]),
         ), row, col)
     else
         r = row - N
@@ -1461,21 +1435,25 @@ function Base.getindex(A::MatrixFreeDielectricSIE3D, row::Int, col::Int)
     end
 end
 
-function _dielectric_sie_weights_3d(Ze, Zh, c_e::ComplexF64, c_h::ComplexF64)
+function _dielectric_sie_weights_3d(Ze, Zh, c_e::ComplexF64, c_h::ComplexF64,
+                                    second_kind::Bool)
     electric = -1im * c_e * Ze.cache.omega_mu0
     magnetic = -1im * c_h * Zh.cache.omega_mu0
-    return SVector(electric, -electric * Ze.cache.inv_k2,
-                   magnetic, -magnetic * Zh.cache.inv_k2, -c_e, c_h)
+    # The gradient acts on G, or after an integration by parts on the test function.
+    gradient = second_kind ? Ze.cache.inv_k2 : -Ze.cache.inv_k2
+    return SVector(electric, electric * gradient,
+                   magnetic, magnetic * gradient, -c_e, c_h)
 end
 
 # Factors of the fields of one region for two points at the distance `R`, where
 # ∇G = D (r - r').
-@inline function _dielectric_sie_kernel_3d(weights::SVector{6,ComplexF64},
-                                           k::ComplexF64, R::Float64)
-    phase = -1im * k * R
+@inline function _dielectric_sie_kernel_3d(P::_DielectricSIEProduct3D,
+                                           region::Int, R::Float64)
+    phase = -1im * P.wavenumbers[region] * R
     G = exp(phase) / (4π * R)
     D = (phase - 1) / R^2 * G
-    return weights .* SVector(G, G, G, G, D, D)
+    S = ifelse(P.second_kind, D, G)
+    return P.weights[region] .* SVector(G, S, G, S, D, D)
 end
 
 # Memory for `pairs` close pairs of triangles that give `entries` blocks: the lists
@@ -1497,8 +1475,11 @@ end
 function _build_dielectric_sie_product_3d(A::MatrixFreeDielectricSIE3D, max_bytes::Int)
     e, c = A.Ze_ext.cache, A.K_ext.cache
     N, Nt = size(c.tri_ids, 2), length(c.areas)
-    weights = (_dielectric_sie_weights_3d(A.Ze_ext, A.Zh_ext, A.c_ze_ext, A.c_zh_ext),
-               _dielectric_sie_weights_3d(A.Ze_int, A.Zh_int, A.c_ze_int, A.c_zh_int))
+    second_kind = A.formulation == :muller
+    weights = (_dielectric_sie_weights_3d(
+                   A.Ze_ext, A.Zh_ext, A.c_ze_ext, A.c_zh_ext, second_kind),
+               _dielectric_sie_weights_3d(
+                   A.Ze_int, A.Zh_int, A.c_ze_int, A.c_zh_int, second_kind))
     if any(w -> any(_matrixfree_extreme_factor, w), weights) ||
        _outside_safe_scale(minimum(c.radii), _SAFE_LENGTH_EXPONENT) ||
        _outside_safe_scale(maximum(abs, c.mesh.xyz), _SAFE_LENGTH_EXPONENT)
@@ -1516,7 +1497,7 @@ function _build_dielectric_sie_product_3d(A::MatrixFreeDielectricSIE3D, max_byte
     P = _DielectricSIEProduct3D(
         SparseMatrixCSC(N, N, cumsum([1; length.(rows)]), reduce(vcat, rows),
                         zeros(SMatrix{2,2,ComplexF64,4}, sum(length, rows))),
-        weights, (A.K_ext.k, A.K_int.k),
+        second_kind, weights, (A.K_ext.k, A.K_int.k),
         zeros(SVector{2,ComplexF64}, N), zeros(SVector{2,ComplexF64}, N),
         zeros(SVector{8,ComplexF64}, Nt * length(c.wq)),
         zeros(SMatrix{2,3,ComplexF64,6}, Nt))
@@ -1526,7 +1507,8 @@ function _build_dielectric_sie_product_3d(A::MatrixFreeDielectricSIE3D, max_byte
     for class in _mfie_triangle_color_classes(c)
         Threads.@threads for tn in class
             for tm in near[tn]
-                block = _dielectric_sie_near_block_3d(A, weights, tm, tn)
+                block = second_kind ? _second_kind_near_block_3d(A, weights, tm, tn) :
+                        _dielectric_sie_near_block_3d(A, weights, tm, tn)
                 for ln in 1:3, lm in 1:3
                     _add_near_block_3d!(P.near, c.tri_bases[lm, tm],
                                         c.tri_bases[ln, tn], block[lm, ln])
@@ -1534,7 +1516,7 @@ function _build_dielectric_sie_product_3d(A::MatrixFreeDielectricSIE3D, max_byte
             end
         end
     end
-    if A.c_g_e != 0 || A.c_g_h != 0
+    if second_kind
         for (m, n, value) in zip(A.Gram.rows, A.Gram.cols, A.Gram.vals)
             _add_near_block_3d!(P.near, m, n, SMatrix{2,2,ComplexF64,4}(
                 0, A.c_g_h * value, A.c_g_e * value, 0))
@@ -1579,8 +1561,6 @@ end
                                                tm::Int, r::Vec3)
     E = H = zero(CVec3)
     phi_E = phi_H = zero(ComplexF64)
-    first_region, second_region = P.weights
-    k_first, k_second = P.wavenumbers
     Nq = length(c.wq)
     @inbounds for tn in eachindex(c.areas)
         _near_panels(e, tm, tn) && continue
@@ -1590,12 +1570,16 @@ end
             J, M = SVector(s[1], s[2], s[3]), SVector(s[5], s[6], s[7])
             d = r - points[q]
             R = sqrt(dot(d, d))
-            g = _dielectric_sie_kernel_3d(first_region, k_first, R) +
-                _dielectric_sie_kernel_3d(second_region, k_second, R)
+            g = _dielectric_sie_kernel_3d(P, 1, R) + _dielectric_sie_kernel_3d(P, 2, R)
             E += g[1] * J + g[5] * cross(d, M)
-            phi_E += g[2] * s[4]
             H += g[3] * M + g[6] * cross(d, J)
-            phi_H += g[4] * s[8]
+            if P.second_kind
+                E += (g[2] * s[4]) * d
+                H += (g[4] * s[8]) * d
+            else
+                phi_E += g[2] * s[4]
+                phi_H += g[4] * s[8]
+            end
         end
     end
     return E, phi_E, H, phi_H
@@ -1611,6 +1595,7 @@ function _dielectric_sie_tested_fields_3d(P::_DielectricSIEProduct3D,
             m, side = c.tri_bases[l, tm], c.tri_sides[l, tm]
             scale = 2 * c.areas[tm] * c.wq[p] * c.half_scale[side, m]
             f = r - c.half_vertex[side, m]
+            P.second_kind && (f = cross(f, c.normals[tm]))
             tested[1, l] += scale * (dot(f, E) + 2 * phi_E)
             tested[2, l] += scale * (dot(f, H) + 2 * phi_H)
         end
@@ -1681,6 +1666,167 @@ function _scaled_dielectric_sie_product_3d!(A::MatrixFreeDielectricSIE3D,
     end
 end
 
+# ∫ G dS', ∫ (r' - r) G dS' and ∇∫ G dS' over a flat triangle for G = e^{-ikR}/(4πR).
+# In polar coordinates about the projection of `r` the radial integrals are
+# elementary. The smooth integrals along the edges remain, however fast the wave
+# decays. `normal` follows the order of the vertices.
+function _triangle_wave_integrals_3d(r::Vec3, vertices::NTuple{3,Vec3}, normal::Vec3,
+                                     k::ComplexF64)
+    h = dot(r - vertices[1], normal)
+    height = abs(h)
+    shift = exp(-1im * k * height)
+    potential = slope = zero(ComplexF64)
+    moment = gradient = zero(CVec3)
+    for j in 1:3
+        edge = vertices[mod1(j + 1, 3)] - vertices[j]
+        len = norm(edge)
+        along = edge / len
+        outward = cross(along, normal)
+        offset = vertices[j] - r
+        d, s = dot(offset, outward), dot(offset, along)
+        # The point s = R0 sinh(u) of the edge has the distance R0 cosh(u) from `r`.
+        R0 = hypot(d, h, eps(len))
+        u0, u1 = asinh(s / R0), asinh((s + len) / R0)
+        panels = max(1, ceil(Int, (u1 - u0) / 2))
+        half = (u1 - u0) / (2panels)
+        for panel in 1:panels, (node, weight) in _WAVE_EDGE_RULE_3D
+            R = R0 * cosh(u0 + (2panel - 1 + node) * half)
+            w = half * weight
+            decay, mean = _wave_decay_3d(1im * k * (R - height))
+            wave = shift * decay
+            _, mean_edge = _wave_decay_3d(1im * k * R)
+            potential += w * d * R / (R + height) * mean
+            slope -= w * d / (R + height) * (1 + 1im * k * height * mean)
+            moment += w * R^2 * mean_edge * outward
+            gradient -= w * wave * outward
+        end
+    end
+    potential *= shift / 4π
+    return potential, moment / 4π - h * potential * normal,
+           (gradient + sign(h) * shift * slope * normal) / 4π
+end
+
+const _WAVE_EDGE_RULE_3D = Tuple(zip(gauss_legendre(6)...))
+
+# e^{-x} and its mean (1 - e^{-x})/x between 0 and x
+@inline function _wave_decay_3d(x::ComplexF64)
+    decay = exp(-x)
+    abs2(x) > 0.01 && return decay, (1 - decay) / x
+    return decay, evalpoly(-x, (1.0, 1 / 2, 1 / 6, 1 / 24, 1 / 120, 1 / 720,
+                                1 / 5040, 1 / 40320))
+end
+
+# Entries of the second-kind system for the basis functions on the close triangles
+# `tm` (rows) and `tn` (columns), without the Gram matrix. The gradients of both
+# regions grow without bound at an edge of the source triangle. Their weighted sum
+# does not, so few points per panel of the test triangle are enough.
+function _second_kind_near_block_3d(A::MatrixFreeDielectricSIE3D, weights,
+                                    tm::Int, tn::Int)
+    c = A.K_ext.cache
+    a, b = c.vertices[tm], c.vertices[tn]
+    normal = triangle_normal(c.mesh, tn)
+    nodes, rule = _CLOSE_CELL_RULES[1]
+    none = zero(SMatrix{3,3,SMatrix{2,2,ComplexF64,4},9})
+    block = _sum_close_panels(none, a, b, normal) do p, q, center, jac
+        panel = zero(MMatrix{3,3,SMatrix{2,2,ComplexF64,4},9})
+        @inbounds for i in eachindex(rule)
+            r = p + nodes[i][1] * (q - p) + nodes[i][2] * (center - p)
+            exterior = _triangle_wave_integrals_3d(r, b, normal, A.K_ext.k)
+            interior = _triangle_wave_integrals_3d(r, b, normal, A.K_int.k)
+            for ln in 1:3
+                n, side_n = c.tri_bases[ln, tn], c.tri_sides[ln, tn]
+                scale = rule[i] * jac * c.half_scale[side_n, n]
+                E = H = zero(CVec3)
+                for (w, (potential, moment, gradient)) in
+                        ((weights[1], exterior), (weights[2], interior))
+                    f = moment + potential * (r - c.half_vertex[side_n, n])
+                    E += w[1] * f + 2 * w[2] * gradient
+                    H += w[3] * f + 2 * w[4] * gradient
+                end
+                for lm in 1:3
+                    m, side_m = c.tri_bases[lm, tm], c.tri_sides[lm, tm]
+                    test = scale * c.half_scale[side_m, m] *
+                           cross(r - c.half_vertex[side_m, m], c.normals[tm])
+                    panel[lm, ln] += SMatrix{2,2,ComplexF64,4}(
+                        dot(test, E), 0, 0, dot(test, H))
+                end
+            end
+        end
+        return SMatrix(panel)
+    end
+    tm == tn && return block
+    for (w, k) in ((weights[1], A.K_ext.cache), (weights[2], A.K_int.cache))
+        block += map(value -> SMatrix{2,2,ComplexF64,4}(0, w[6] * value, w[5] * value, 0),
+                     _mfie_pair_block(k, tm, tn, _RotatedTest()))
+    end
+    return block
+end
+
+# The same entries for two triangles that are not close
+function _second_kind_far_block_3d(P::_DielectricSIEProduct3D, c::MFIEApplyCache,
+                                   tm::Int, tn::Int)
+    block = zero(MMatrix{3,3,SMatrix{2,2,ComplexF64,4},9})
+    @inbounds for p in eachindex(c.wq), q in eachindex(c.wq)
+        r, source = c.pts[tm][p], c.pts[tn][q]
+        d = r - source
+        R = sqrt(dot(d, d))
+        g = _dielectric_sie_kernel_3d(P, 1, R) + _dielectric_sie_kernel_3d(P, 2, R)
+        weight = 4 * c.areas[tm] * c.areas[tn] * c.wq[p] * c.wq[q]
+        for ln in 1:3, lm in 1:3
+            m, side_m = c.tri_bases[lm, tm], c.tri_sides[lm, tm]
+            n, side_n = c.tri_bases[ln, tn], c.tri_sides[ln, tn]
+            test = weight * c.half_scale[side_m, m] * c.half_scale[side_n, n] *
+                   cross(r - c.half_vertex[side_m, m], c.normals[tm])
+            f = source - c.half_vertex[side_n, n]
+            along, radial, turned = dot(test, f), 2 * dot(test, d), dot(test, cross(d, f))
+            block[lm, ln] += SMatrix{2,2,ComplexF64,4}(
+                g[1] * along + g[2] * radial, g[6] * turned,
+                g[5] * turned, g[3] * along + g[4] * radial)
+        end
+    end
+    return SMatrix(block)
+end
+
+# E and H of row m from J and M of column n
+function _second_kind_entry_3d(A::MatrixFreeDielectricSIE3D, m::Int, n::Int)
+    P, e, c = A.product::_DielectricSIEProduct3D, A.Ze_ext.cache, A.K_ext.cache
+    block = P.near[m, n]
+    for tn in c.tri_ids[:, n], tm in c.tri_ids[:, m]
+        _near_panels(e, tm, tn) && continue
+        lm = findfirst(==(m), c.tri_bases[:, tm])::Int
+        ln = findfirst(==(n), c.tri_bases[:, tn])::Int
+        block += _second_kind_far_block_3d(P, c, tm, tn)[lm, ln]
+    end
+    return block
+end
+
+function _second_kind_matrix_3d(A::MatrixFreeDielectricSIE3D)
+    P, e, c = A.product::_DielectricSIEProduct3D, A.Ze_ext.cache, A.K_ext.cache
+    N = length(A.work_J)
+    Z = zeros(ComplexF64, 2N, 2N)
+    function add!(m, n, block)
+        @inbounds for j in 0:1, i in 0:1
+            Z[m + i * N, n + j * N] += block[i + 1, j + 1]
+        end
+    end
+    @inbounds for n in 1:N, position in nzrange(P.near, n)
+        add!(rowvals(P.near)[position], n, nonzeros(P.near)[position])
+    end
+    # Triangles of one class share no basis function, hence no column.
+    for class in _mfie_triangle_color_classes(c)
+        Threads.@threads for tn in class
+            for tm in eachindex(c.areas)
+                _near_panels(e, tm, tn) && continue
+                block = _second_kind_far_block_3d(P, c, tm, tn)
+                for ln in 1:3, lm in 1:3
+                    add!(c.tri_bases[lm, tm], c.tri_bases[ln, tn], block[lm, ln])
+                end
+            end
+        end
+    end
+    return Z
+end
+
 @inline function _copy_block_inputs_3d!(J::Vector{ComplexF64}, M::Vector{ComplexF64},
                                        x::AbstractVector)
     N = length(J)
@@ -1701,7 +1847,6 @@ end
             (A.c_ze_int, A.tmp2[row]),
             (-A.c_ze_ext, A.tmp3[row]),
             (-A.c_ze_int, A.tmp4[row]),
-            (A.c_g_e, A.tmp5[row]),
         )
     else
         (
@@ -1709,7 +1854,6 @@ end
             (A.c_zh_int, A.tmp2[row]),
             (A.c_zh_ext, A.tmp3[row]),
             (A.c_zh_int, A.tmp4[row]),
-            (A.c_g_h, A.tmp5[row]),
         )
     end
 end
@@ -1818,10 +1962,24 @@ function _dielectric_sie_product_3d!(y::AbstractVector{ComplexF64},
         return _surface_sie_scale_output_only_3d!(y, beta_scale)
     end
 
+    # The region operators below belong to PMCHWT. The Muller equations take
+    # currents of extreme size in another unit instead.
+    if A.formulation == :muller
+        largest = _largest_component(x)
+        isfinite(largest) ||
+            throw(OverflowError("matrix-free dielectric SIE input is not finite"))
+        if _outside_safe_scale(largest, _SAFE_CURRENT_EXPONENT)
+            unit = ldexp(1.0, exponent(largest))
+            return _dielectric_sie_product_3d!(
+                y, A, x ./ unit, alpha_scale * unit, beta_scale, impedance)
+        end
+    end
+
     overwrite = iszero(beta_scale)
     lock(A.work_lock)
     try
-        if _scaled_dielectric_sie_product_3d!(A, x, impedance)
+        if _scaled_dielectric_sie_product_3d!(A, x, impedance) ||
+           A.formulation == :muller
             fields = (A.product::_DielectricSIEProduct3D).output
             @inbounds for j in 1:N
                 E, H = fields[j]
@@ -1838,29 +1996,23 @@ function _dielectric_sie_product_3d!(y::AbstractVector{ComplexF64},
         isone(impedance) || (A.work_M .*= impedance)
 
         # E-row: c_ze_ext Ze_ext J + c_ze_int Ze_int J
-        #        - (c_ze_ext K_ext + c_ze_int K_int) M + c_g_e Gram M
+        #        - (c_ze_ext K_ext + c_ze_int K_int) M
         mul!(A.tmp1, A.Ze_ext, A.work_J)
         mul!(A.tmp2, A.Ze_int, A.work_J)
         _magnetic_product_3d!(A.tmp3, A.K_ext, A.work_M, A.row_sizes)
         _magnetic_product_3d!(A.tmp4, A.K_int, A.work_M, A.row_sizes)
-        if A.c_g_e != 0
-            mul!(A.tmp5, A.Gram, A.work_M)
-        end
         @inbounds for j in 1:N
             v = _surface_sie_block_sum_3d(A, j, true)
             y[j] = _surface_sie_scaled_output_3d(
                 v, y[j], alpha_scale, beta_scale, overwrite, j)
         end
 
-        # H-row: (c_zh_ext K_ext + c_zh_int K_int) J + c_g_h Gram J
+        # H-row: (c_zh_ext K_ext + c_zh_int K_int) J
         #        + c_zh_ext Zh_ext M + c_zh_int Zh_int M
         _magnetic_product_3d!(A.tmp1, A.K_ext, A.work_J, A.row_sizes)
         _magnetic_product_3d!(A.tmp2, A.K_int, A.work_J, A.row_sizes)
         mul!(A.tmp3, A.Zh_ext, A.work_M)
         mul!(A.tmp4, A.Zh_int, A.work_M)
-        if A.c_g_h != 0
-            mul!(A.tmp5, A.Gram, A.work_J)
-        end
         @inbounds for j in 1:N
             v = _surface_sie_block_sum_3d(A, j, false)
             idx = N + j
@@ -1896,10 +2048,24 @@ _BalancedDielectricSIE3D(A::MatrixFreeDielectricSIE3D) = _BalancedDielectricSIE3
 
 Base.size(A::_BalancedDielectricSIE3D) = size(A.operator)
 
-LinearAlgebra.mul!(y::AbstractVector{ComplexF64},
-                   A::_BalancedDielectricSIE3D,
-                   x::AbstractVector{ComplexF64}) =
+function LinearAlgebra.mul!(y::AbstractVector{ComplexF64},
+                            A::_BalancedDielectricSIE3D,
+                            x::AbstractVector{ComplexF64})
     _dielectric_sie_product_3d!(y, A.operator, x, true, false, A.impedance)
+    return _order_balanced_rows_3d!(y, A)
+end
+
+# The identity of the Muller equations couples E with M and H with J. With the rows
+# -H and E it lies on the diagonal, and GMRES needs a third of the iterations.
+function _order_balanced_rows_3d!(y::AbstractVector{ComplexF64},
+                                  A::_BalancedDielectricSIE3D)
+    A.operator.formulation == :muller || return y
+    N = div(length(y), 2)
+    @inbounds for n in 1:N
+        y[n], y[N + n] = -y[N + n], y[n]
+    end
+    return y
+end
 
 """
     assemble_dielectric_sie_3d(mesh, rwg, k0, epsr_in;
@@ -1908,6 +2074,8 @@ LinearAlgebra.mul!(y::AbstractVector{ComplexF64},
 
 Assemble a dense closed-surface dielectric SIE matrix for isotropic homogeneous
 interior/exterior media. Unknowns are stacked RWG coefficients `[J; M]`.
+`formulation=:pmchwt` adds the equations of both media, and `:muller` takes their
+weighted difference, a system of the second kind.
 """
 function assemble_dielectric_sie_3d(mesh::TriMesh, rwg::RWGData, k0::Real,
                                     epsr_in=1.0 + 0im;
@@ -1951,13 +2119,13 @@ end
 assemble_pmchwt_3d(mesh::TriMesh, rwg::RWGData, k0::Real, epsr_in=1.0 + 0im; kwargs...) =
     assemble_dielectric_sie_3d(mesh, rwg, k0, epsr_in; formulation=:pmchwt, kwargs...)
 
-# Second-kind Müller system: μ/ε-weighted diagonal T and off-diagonal K
-# blocks, weighted RHS, and the n̂× Gram identity residue omitted by the
-# principal-value K operator.
 """
     assemble_muller_3d(mesh, rwg, k0, epsr_in; kwargs...)
 
-[`assemble_dielectric_sie_3d`](@ref) with `formulation=:muller`.
+[`assemble_dielectric_sie_3d`](@ref) with `formulation=:muller`. The equations of
+both media are subtracted with the weights `ε/(ε_ext + ε_int)` and
+`μ/(μ_ext + μ_int)` and tested with `f_m x n̂`, which gives a system of the second
+kind.
 """
 assemble_muller_3d(mesh::TriMesh, rwg::RWGData, k0::Real, epsr_in=1.0 + 0im; kwargs...) =
     assemble_dielectric_sie_3d(mesh, rwg, k0, epsr_in; formulation=:muller, kwargs...)
@@ -1974,7 +2142,8 @@ Solve a dense PMCHWT/Muller dielectric SIE system. `rhs` may be either a
 length-`2N` vector or a `PlaneWaveExcitation`. Set `solver=:gmres` to use the
 matrix-free operator instead of forming the dense matrix. GMRES measures `M` and
 the magnetic rows in units of the wave impedance, so `tol` holds for both
-currents.
+currents. `formulation=:muller` needs far fewer iterations than `:pmchwt` on fine
+meshes, but it is less accurate on the same mesh.
 """
 function solve_dielectric_sie_3d(mesh::TriMesh, rwg::RWGData, k0::Real,
                                  epsr_in, rhs::AbstractVector{<:Number};
@@ -2056,6 +2225,7 @@ function solve_dielectric_sie_3d(mesh::TriMesh, rwg::RWGData, k0::Real,
         magnetic = (rwg.nedges + 1):(2 * rwg.nedges)
         balanced_rhs = copy(rhsv)
         balanced_rhs[magnetic] .*= balanced.impedance
+        _order_balanced_rows_3d!(balanced_rhs, balanced)
         x, stats = solve_gmres(
             balanced, balanced_rhs;
             memory=memory,

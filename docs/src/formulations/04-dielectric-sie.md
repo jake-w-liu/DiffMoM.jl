@@ -6,12 +6,13 @@ A perfect electric conductor scatters with a single equivalent electric current 
 
 Two formulations of the same boundary-value problem are implemented.
 **PMCHWT** (Poggio-Miller-Chang-Harrington-Wu-Tsai) is a first-kind system
-whose blocks are weakly singular integral operators. **Müller** is a
-second-kind system that adds an identity (Gram) term. Their discrete matrices
-differ; compare current agreement under mesh refinement and measure
-conditioning for the target problem. This chapter derives both, explains the
-principal-value magnetic-field operator and its identity residue, and walks
-through a solve on a closed mesh.
+whose blocks add the operators of the two regions. **Müller** is a second-kind
+system. It takes weighted differences of the two regions, in which the strongest
+singularities cancel, and an identity (Gram) term remains. PMCHWT is more accurate
+on the same mesh. Müller needs far fewer GMRES iterations, and their number hardly
+grows on a finer mesh. This chapter derives both, explains the principal-value
+magnetic-field operator and its identity residue, and walks through a solve on a
+closed mesh.
 
 ---
 
@@ -22,8 +23,8 @@ After this chapter, you should be able to:
 1. State the surface-equivalence model that turns a penetrable dielectric into two equivalent currents `[J; M]` on the boundary.
 2. Write the $2N \times 2N$ block system $A = \begin{bmatrix} A_{11} & A_{12} \\ A_{21} & A_{22} \end{bmatrix}$ and identify each block as a row-weighted EFIE $T$ operator or a magnetic-field $K$ operator.
 3. Derive the medium wave constants $k = k_0\sqrt{\varepsilon_r \mu_r}$ and $\eta = \eta_0\sqrt{\mu_r/\varepsilon_r}$ and explain the $1/\eta$ scaling on the magnetic row.
-4. Explain the principal-value magnetic-field operator $K$ and the second-kind $\hat{\mathbf{n}}\times$ Gram identity residue it omits.
-5. Distinguish PMCHWT (unit row weights, Gram term cancels) from Müller ($\mu/\varepsilon$-weighted rows, active Gram term).
+4. Explain the principal-value magnetic-field operator $K$ and the $\hat{\mathbf{n}}\times$ Gram identity residue it omits.
+5. Distinguish PMCHWT (unit row weights, Gram term cancels) from Müller ($\varepsilon$- and $\mu$-weighted differences, rotated test functions, active Gram term), and choose between them.
 6. Use `solve_dielectric_sie_3d`, `assemble_pmchwt_3d`, and `assemble_muller_3d`, and choose the dense direct or matrix-free GMRES path.
 7. Recognize the closed-surface, non-periodic mesh requirements and the singular cases that the code rejects.
 
@@ -103,7 +104,7 @@ A_{11} = c^{E}_{\text{ext}}\, T^{\text{ext}}_{E} + c^{E}_{\text{int}}\, T^{\text
 A_{22} = c^{H}_{\text{ext}}\, T^{\text{ext}}_{H} + c^{H}_{\text{int}}\, T^{\text{int}}_{H}.
 ```
 
-The row weights $c$ are what distinguish PMCHWT from Müller (Section 6).
+The row weights $c$ and the test functions distinguish PMCHWT from Müller (Section 6). The formulas of Sections 3 and 4 use the test functions $\mathbf{f}_m$ of PMCHWT.
 
 ### 3.2 Why the Magnetic Row Uses $1/\eta$
 
@@ -175,14 +176,14 @@ The mesh has to resolve the currents on the surface, but not the skin depth. For
 
 ### 5.1 The Principal Value Omits a Residue
 
-When the field point $\mathbf{r}$ approaches the surface, the magnetic-field integral splits into a principal-value part plus a *residue* arising from the singular self-term. The operator $K$ above keeps only the principal value, so the discretization is missing this residue. The missing piece is a pure identity-like overlap term — the **$\hat{\mathbf{n}}\times$ Gram matrix**:
+When the field point $\mathbf{r}$ approaches the surface, the magnetic-field integral splits into a principal-value part plus a *residue* arising from the singular self-term. The operator $K$ above keeps only the principal value, so the discretization is missing this residue. The missing piece is a pure overlap term — the **$\hat{\mathbf{n}}\times$ Gram matrix**. With the test functions $\mathbf{t}_m$ it is
 
 ```math
-G_{\hat{\mathbf{n}}}[m,n] = \big\langle \mathbf{f}_m,\; \hat{\mathbf{n}} \times \mathbf{f}_n \big\rangle
-= \int_{\Gamma} \mathbf{f}_m \cdot (\hat{\mathbf{n}} \times \mathbf{f}_n)\, dS,
+G_{\hat{\mathbf{n}}}[m,n] = \big\langle \mathbf{t}_m,\; \hat{\mathbf{n}} \times \mathbf{f}_n \big\rangle
+= \int_{\Gamma} \mathbf{t}_m \cdot (\hat{\mathbf{n}} \times \mathbf{f}_n)\, dS,
 ```
 
-integrated only over the triangle(s) the two RWG functions *both* support. The normal $\hat{\mathbf{n}}$ points from the interior into the exterior medium. The solver finds this direction from the enclosed volume, so the winding of the triangles does not matter. A closed surface inside another one is taken as a cavity that the exterior medium fills. It is assembled by `_ncross_gram_3d`. This is a sparse, identity-like overlap matrix — the hallmark of a second-kind operator.
+integrated only over the triangle(s) the two RWG functions *both* support. For the test functions $\mathbf{t}_m = \mathbf{f}_m \times \hat{\mathbf{n}}$ of the Müller equations it equals $-\langle \mathbf{f}_m, \mathbf{f}_n \rangle$. The normal $\hat{\mathbf{n}}$ points from the interior into the exterior medium. The solver finds this direction from the enclosed volume, so the winding of the triangles does not matter. A closed surface inside another one is taken as a cavity that the exterior medium fills. It is assembled by `_rotated_overlap_matrix_3d`. This is a sparse, well-conditioned overlap matrix — the hallmark of a second-kind operator.
 
 ### 5.2 Where It Enters
 
@@ -198,56 +199,73 @@ The coefficient is a *difference* of the exterior and interior row weights. This
 
 ---
 
-## 6. PMCHWT vs Müller: The Row Weights
+## 6. PMCHWT vs Müller: Row Weights and Test Functions
 
-The four row weights $c^{E}_{\text{ext}}, c^{E}_{\text{int}}, c^{H}_{\text{ext}}, c^{H}_{\text{int}}$ select the formulation. They multiply *both* the diagonal $T$ block and the off-diagonal $K$ block of each region, and they control the Gram coefficient through their differences.
+The four row weights $c^{E}_{\text{ext}}, c^{E}_{\text{int}}, c^{H}_{\text{ext}}, c^{H}_{\text{int}}$ and the test functions select the formulation. They multiply *both* the diagonal $T$ block and the off-diagonal $K$ block of each region, and they control the Gram coefficient through their differences.
 
 ### 6.1 PMCHWT — First Kind
 
-PMCHWT uses **unit row weights**:
+PMCHWT uses **unit row weights** and tests with the basis functions $\mathbf{f}_m$:
 
 ```math
 c^{E}_{\text{ext}} = c^{E}_{\text{int}} = c^{H}_{\text{ext}} = c^{H}_{\text{int}} = 1.
 ```
 
-The diagonal $T$ blocks add the exterior and interior EFIE blocks with equal weight, and — because the exterior and interior coefficients are *equal* in each row — the Gram coefficient $(c_{\text{ext}} - c_{\text{int}})\cdot\tfrac{1}{2}$ is **identically zero**. The implementation takes the equal-coefficient branch and skips the Gram matrix entirely. The off-diagonal blocks are then just $A_{12} = -K_E$, $A_{21} = +K_H$. Every block of PMCHWT is a weakly singular integral operator with no identity term — this is what makes PMCHWT a *first-kind* system.
+The diagonal $T$ blocks add the exterior and interior EFIE blocks with equal weight, and — because the exterior and interior coefficients are *equal* in each row — the Gram coefficient $(c_{\text{ext}} - c_{\text{int}})\cdot\tfrac{1}{2}$ is **identically zero**. The implementation takes the equal-coefficient branch and skips the Gram matrix entirely. The off-diagonal blocks are then just $A_{12} = -K_E$, $A_{21} = +K_H$. No block of PMCHWT has an identity term — this is what makes PMCHWT a *first-kind* system.
 
 ### 6.2 Müller — Second Kind
 
-Müller uses **$\mu/\varepsilon$-weighted row coefficients**:
+Müller takes the **difference of the two regions, weighted with $\varepsilon$ in the E-row and with $\mu$ in the H-row**:
 
 ```math
-c^{E}_{\text{ext}} = \frac{\mu^{\text{int}}_r}{\mu^{\text{ext}}_r + \mu^{\text{int}}_r}, \quad
-c^{E}_{\text{int}} = \frac{\mu^{\text{ext}}_r}{\mu^{\text{ext}}_r + \mu^{\text{int}}_r},
+c^{E}_{\text{ext}} = \frac{\varepsilon^{\text{ext}}_r}{\varepsilon^{\text{ext}}_r + \varepsilon^{\text{int}}_r}, \quad
+c^{E}_{\text{int}} = \frac{-\varepsilon^{\text{int}}_r}{\varepsilon^{\text{ext}}_r + \varepsilon^{\text{int}}_r},
 ```
 ```math
-c^{H}_{\text{ext}} = \frac{\varepsilon^{\text{int}}_r}{\varepsilon^{\text{ext}}_r + \varepsilon^{\text{int}}_r}, \quad
-c^{H}_{\text{int}} = \frac{\varepsilon^{\text{ext}}_r}{\varepsilon^{\text{ext}}_r + \varepsilon^{\text{int}}_r}.
+c^{H}_{\text{ext}} = \frac{\mu^{\text{ext}}_r}{\mu^{\text{ext}}_r + \mu^{\text{int}}_r}, \quad
+c^{H}_{\text{int}} = \frac{-\mu^{\text{int}}_r}{\mu^{\text{ext}}_r + \mu^{\text{int}}_r}.
 ```
 
-Now the exterior and interior weights *differ* in each row, so the Gram coefficient is nonzero and the $\hat{\mathbf{n}}\times$ Gram identity term is added on the off-diagonal blocks. This identity term dominates the diagonal of the system, converting it into a *second-kind* (identity + compact) operator. The right-hand side must be scaled consistently by the exterior row weights, $[\,c^{E}_{\text{ext}}\,\mathbf{v}_E;\; c^{H}_{\text{ext}}\,\mathbf{v}_H\,]$, which is why the Müller RHS assembly requires the interior medium (to compute the weights). The denominators $\mu^{\text{ext}}_r + \mu^{\text{int}}_r$ and $\varepsilon^{\text{ext}}_r + \varepsilon^{\text{int}}_r$ must be nonzero — the code raises an error if either vanishes (the Müller weights are singular there).
+In the E-row the gradient of the scalar potential carries the factor $1/\varepsilon$ in each region, so the weights turn it into a multiple of $\nabla (G^{\text{ext}} - G^{\text{int}})$. The strong singularity of the two regions is the same and cancels. In the H-row $\mu$ takes the part of $\varepsilon$.
 
-### 6.3 Same Boundary-Value Problem, Different Matrices
+The equations are tested with the rotated functions $\mathbf{t}_m = \mathbf{f}_m \times \hat{\mathbf{n}}$. The weights of each row differ by $c_{\text{ext}} - c_{\text{int}} = 1$, so the Gram term $\mp\tfrac{1}{2} G_{\hat{\mathbf{n}}} = \pm\tfrac{1}{2}\langle \mathbf{f}_m, \mathbf{f}_n \rangle$ of Section 5 stays in the off-diagonal blocks. The system is a *second-kind* (identity + compact) operator. Tests with $\mathbf{f}_m$ itself would give $\langle \mathbf{f}_m, \hat{\mathbf{n}} \times \mathbf{f}_n \rangle$ instead, which is no substitute for an identity: it vanishes for $m = n$.
 
-PMCHWT and Müller produce distinct discrete matrices for the same
-boundary-value problem. Their current solutions should approach one another
-under mesh and quadrature refinement. The Müller definition includes the
-$\hat{\mathbf{n}}\times$ Gram identity term together with its weighted blocks
-and right-hand side; omitting any of those terms changes the formulation.
-Compare condition estimates, solve residuals, and refined observables instead
-of assuming one formulation will converge faster for every geometry.
+The integrals of $G$ and $\nabla G$ over touching and close triangles are taken for the whole wave, by the edge integrals of Section 4.4. The right-hand side is tested with $\mathbf{t}_m$ and scaled by the exterior row weights, which is why the Müller RHS assembly requires the interior medium. The denominators $\mu^{\text{ext}}_r + \mu^{\text{int}}_r$ and $\varepsilon^{\text{ext}}_r + \varepsilon^{\text{int}}_r$ must be nonzero — the code raises an error if either vanishes (the Müller weights are singular there).
+
+### 6.3 Which Formulation to Use
+
+Both formulations discretize the same boundary-value problem, and their solutions approach one another on finer meshes. They differ in accuracy and in the effort of an iterative solution. The table shows a sphere with $k_0 a = 1$ and $\varepsilon_r = 4$: the error of the far field against the Mie series, the iterations of the default GMRES call, and the condition number of the balanced matrix (Section 8).
+
+| Edges | PMCHWT error | Iterations | Condition | Müller error | Iterations | Condition |
+|---:|---:|---:|---:|---:|---:|---:|
+| 30 | 1.1 % | 24 | 9 | 8.3 % | 14 | 7 |
+| 120 | 0.15 % | 56 | 35 | 1.9 % | 16 | 7 |
+| 480 | 0.03 % | 103 | 155 | 0.5 % | 17 | 7 |
+
+- **PMCHWT** is the default. On the same mesh it is roughly ten times more accurate, and the factor grows with the contrast. With $\varepsilon_r = 12$ and 120 edges the errors are 0.2 % and 6 %.
+- **Müller** suits iterative solutions on fine meshes, and bodies much smaller than the wavelength. For $k_0 a = 0.01$ and 120 edges its condition number is 2, that of PMCHWT is $4\cdot 10^5$. Plan a finer mesh than for PMCHWT, and compare two meshes.
+
+Near a body much smaller than the wavelength, only the far field and one of the two near fields keep their accuracy. The table shows the error of the scattered magnetic field of the sphere with $\varepsilon_r = 4$ and 120 edges, at a distance of $1.6a$ to $2a$ from its centre. For a magnetic body the same holds for the electric field.
+
+| $k_0 a$ | PMCHWT: part of the scattered field | part of the incident field | Müller: part of the incident field |
+|---:|---:|---:|---:|
+| 0.1 | 0.2 % | 0.003 % | 0.2 % |
+| 0.01 | 1 % | 0.002 % | 2 % |
+| 0.001 | 24 % | 0.004 % | 19 % |
+
+This scattered field is a small remainder of large currents. PMCHWT leaves an error that hardly depends on the frequency in this range. In the Müller equations the divergence of $\mathbf{M}$ is not small enough at low frequency, and the magnetic charges that belong to it disturb the near field.
 
 ---
 
 ## 7. The Right-Hand Side
 
-The incident plane wave exists only in the exterior region, so the forcing tests the incident exterior fields. The E-row tests the incident electric field directly via `assemble_excitation`, giving $\mathbf{v}_E$. The H-row tests the incident magnetic field
+The incident plane wave exists only in the exterior region, so the forcing tests the incident exterior fields. In PMCHWT the E-row tests the incident electric field directly via `assemble_excitation`, giving $\mathbf{v}_E$. The H-row tests the incident magnetic field
 
 ```math
 \mathbf{H}^{\text{inc}} = \frac{\hat{\mathbf{k}} \times \mathbf{E}^{\text{inc}}}{\eta_{\text{ext}}},
 ```
 
-with a leading minus sign in the tested forcing, $\mathbf{v}_H[n] \mathrel{+}= -w_q\,\langle \mathbf{f}_n, \mathbf{H}^{\text{inc}}\rangle\, 2A$. For PMCHWT the RHS is $[\mathbf{v}_E;\, \mathbf{v}_H]$; for Müller it is scaled by the exterior row weights to stay consistent with the weighted block matrix (Section 6.2). The plane-wave solve overload supplies the interior medium automatically so the Müller scaling can be computed.
+with a leading minus sign in the tested forcing, $\mathbf{v}_H[n] \mathrel{+}= -w_q\,\langle \mathbf{f}_n, \mathbf{H}^{\text{inc}}\rangle\, 2A$. For PMCHWT the RHS is $[\mathbf{v}_E;\, \mathbf{v}_H]$. For Müller the same fields are tested with $\mathbf{f}_n \times \hat{\mathbf{n}}$ and scaled by the exterior row weights, $[\,c^{E}_{\text{ext}}\,\mathbf{v}_E;\; c^{H}_{\text{ext}}\,\mathbf{v}_H\,]$ (Section 6.2). The plane-wave solve overload supplies the interior medium automatically so the Müller scaling can be computed. A right-hand side of your own has to follow the same rules.
 
 ---
 
@@ -264,17 +282,20 @@ c_{g,E} = -\,(c^{E}_{\text{ext}} - c^{E}_{\text{int}})\cdot\tfrac{1}{2}, \qquad
 c_{g,H} = +\,(c^{H}_{\text{ext}} - c^{H}_{\text{int}})\cdot\tfrac{1}{2},
 ```
 
-matching the dense block signs of Section 5.2. The sparse
-$\hat{\mathbf{n}}\times$ Gram matrix is precomputed only when nonzero—i.e. for
-Müller; PMCHWT stores a $0\times0$ placeholder and the matvec skips the Gram
-contribution. The `Dielectric 3D SIE assembly/solve` testset owns the current
+matching the dense block signs of Section 5.2. They are $\mp\tfrac{1}{2}$ for
+Müller and zero for PMCHWT, which stores a $0\times0$ placeholder instead of the
+Gram matrix. The product keeps the Gram term together with the integrals over close
+triangles. The `Dielectric 3D SIE assembly/solve` testset owns the current
 dense/matrix-free comparison tolerance.
 
 Because $\mathbf{M}$ is larger than $\mathbf{J}$ by about the wave impedance, a
 residual in the original units says little about the magnetic current.
 `solve_dielectric_sie_3d(...; solver=:gmres)` therefore iterates on
 $D A D$ with $D = \operatorname{diag}(1, \sqrt{|\eta_{\text{ext}}\eta_{\text{int}}|})$ and
-returns the currents and the operator in their original units.
+returns the currents and the operator in their original units. The identity of the
+Müller system couples the E-row with $\mathbf{M}$ and the H-row with $\mathbf{J}$.
+The solver exchanges the two rows, so that it lies on the diagonal. This halves the
+number of iterations at least.
 
 ---
 
@@ -283,9 +304,9 @@ returns the currents and the operator in their original units.
 The script below solves a lossy dielectric body in vacuum with both PMCHWT and
 Müller on a small closed tetrahedron (4 triangles, $N=6$, system size $2N=12$).
 It demonstrates the full workflow: building a closed-surface RWG basis,
-deriving the medium constants, solving both formulations, confirming that the
-matrices are distinct yet yield the same currents, and matching the matrix-free
-GMRES path to the dense direct solve.
+deriving the medium constants, solving both formulations, comparing their
+matrices and currents, and matching the matrix-free GMRES path to the dense
+direct solve.
 
 No exported closed-mesh generator exists, so the helper `oriented_tetrahedron_mesh` is inlined verbatim; it orients every face outward so the surface is genuinely closed. For a quantitative accuracy study you would use a refined closed surface such as an icosphere — see Section 10.
 
@@ -390,11 +411,11 @@ mesh: 4 triangles, RWG edges N = 6  (system size 2N = 12)
 exterior k = 0.7 + 0.0im, eta = 376.73 + 0.0im
 interior k = 1.1838 - 0.0172im, eta = 289.6 - 0.25im
 PMCHWT: formulation=pmchwt, |J|=0.00371, |M|=1.09051
-Muller: formulation=muller, |J|=0.00371, |M|=1.09187
-matrix difference ||A_pm - A_mu|| / ||A_pm|| = 0.4845 (distinct formulations)
-PMCHWT relative residual = 2.97e-16
-Muller relative residual = 2.03e-16
-PMCHWT vs Muller current agreement: relJ = 0.0017, relM = 0.004
+Muller: formulation=muller, |J|=0.00399, |M|=1.29915
+matrix difference ||A_pm - A_mu|| / ||A_pm|| = 1.0137 (distinct formulations)
+PMCHWT relative residual = 3.02e-16
+Muller relative residual = 1.71e-16
+PMCHWT vs Muller current agreement: relJ = 0.151, relM = 0.2639
 Check current agreement over a mesh-refinement sequence.
 GMRES vs direct (PMCHWT) relative difference = 7.65e-13  (A_LU===nothing: true)
 DONE
@@ -407,9 +428,9 @@ Key observations:
   represents attenuation.
 - The two formulations produce different matrices, and each printed solution
   has a small residual for this input.
-- The two currents agree within 0.4 %. This shows that both systems are
-  integrated accurately, not that four triangles resolve the body. Repeat the
-  comparison on refined meshes.
+- The two currents differ by 15 % and 26 %, because four triangles do not resolve
+  the body. On a sphere with $k_0 a = 1$ and $\varepsilon_r = 2.5$, the difference
+  falls to 2.4 % with 120 edges and to 0.8 % with 480.
 - `A_LU === nothing` confirms that the matrix-free GMRES result did not retain
   a dense factorization.
 
@@ -436,9 +457,11 @@ residual, and compares the dense and matrix-free Müller operators.
 `test/test_dielectric_kernel.jl` compares blocks of touching triangles with
 adaptive integration, checks the symmetry of $K$ and its accuracy on a cube and
 on a thin plate, and shows that neither the winding of the triangles nor a
-cavity changes the meaning of the result. `test/test_surface_fields.jl` compares
-the far field, the near fields and the absorbed power of a sphere with the Mie
-series.
+cavity changes the meaning of the result. `test/test_dielectric_solver.jl` checks
+the GMRES solutions, bodies with a small skin depth, and that the condition number
+of the Müller equations stays small on finer meshes and at low frequency.
+`test/test_surface_fields.jl` compares the far field, the near fields and the
+absorbed power of a sphere with the Mie series.
 
 The worked example in Section 9 is the coarse-mesh counterpart. Its 4-triangle
 tetrahedron reproduces the checked properties (distinct matrices, small
@@ -450,16 +473,15 @@ also checked on a refined mesh in the test suite.
 ## 11. When to Use / Limitations
 
 **Use the dielectric SIE solver when** you scatter from a homogeneous,
-isotropic, penetrable body bounded by a closed surface. Compare PMCHWT and
-Müller with the same mesh, quadrature, residual target, and observable checks;
-their conditioning and runtime depend on the assembled problem.
+isotropic, penetrable body bounded by a closed surface. Section 6.3 tells when
+PMCHWT or Müller is the better choice.
 
 **Hard requirements (the code enforces these):**
 
 - **Closed surface, mandatory.** The mesh quality precheck runs with `allow_boundary=false, require_closed=true`; an open mesh (e.g. a plate) raises an error. Build the RWG basis the same way: `build_rwg(mesh; allow_boundary=false, require_closed=true)`.
 - **Non-periodic, same-mesh RWG.** A periodic/Bloch basis (`rwg.has_periodic_bloch`) is rejected, and the RWG data must be built from the *same* `mesh` object passed to the solver (`mesh === rwg.mesh`).
 - **Valid formulation symbol.** Only `:pmchwt` and `:muller` are accepted; anything else (e.g. `:cfie`) raises "Unsupported dielectric SIE formulation".
-- **Müller-specific.** The Müller weights are singular when $\mu_{\text{ext}} + \mu_{\text{int}} = 0$ or $\varepsilon_{\text{ext}} + \varepsilon_{\text{int}} = 0$, and the code errors in those cases. Müller RHS assembly also requires the interior medium (the plane-wave overload supplies it automatically).
+- **Müller-specific.** The Müller weights are singular when $\mu_{\text{ext}} + \mu_{\text{int}} = 0$ or $\varepsilon_{\text{ext}} + \varepsilon_{\text{int}} = 0$, and the code errors in those cases. Müller RHS assembly also requires the interior medium (the plane-wave overload supplies it automatically). Lengths, wavenumbers and material constants so large or small that the operator leaves the usual number range are accepted by PMCHWT only.
 - **Finite, nonzero media.** `dielectric_medium_3d` requires `k0 > 0`, `eta0 > 0`, and both $\varepsilon_r, \mu_r$ finite and nonzero.
 
 **Accuracy notes.** The table compares far fields at the default orders with
@@ -467,16 +489,18 @@ PMCHWT on the same mesh with 7 points for all separated triangles, for
 $\varepsilon_r = 4$. The bodies have a side or diameter $a$ with $k_0 a = 1.5$
 (cube and plates) or $k_0 a = 2$ (sphere).
 
-| Body | Edges | PMCHWT | Müller |
-|------|------:|-------:|-------:|
-| Sphere | 480 | 0.01 % | 0.01 % |
-| Cube | 288 | 0.01 % | 0.30 % |
-| Plate, thickness $0.1a$ | 288 | 0.10 % | 0.49 % |
-| Plate, thickness $0.03a$ | 288 | 0.24 % | 0.69 % |
+| Body | Edges | PMCHWT | Iterations | Müller | Iterations |
+|------|------:|-------:|-------:|-------:|-------:|
+| Sphere | 480 | 0.01 % | 103 | 0.5 % | 17 |
+| Cube | 288 | 0.01 % | 142 | 2.8 % | 23 |
+| Plate, thickness $0.1a$ | 288 | 0.03 % | 178 | 3.3 % | 24 |
+| Plate, thickness $0.03a$ | 288 | 0.03 % | 375 | 7.0 % | 43 |
 
-The PMCHWT column is the error of the integration. The Müller column also
-contains the difference between the two formulations. Neither shows the error of
-the mesh, which needs a refinement study. Quadrature orders are restricted to the
+The PMCHWT column is the error of the integration. The Müller column contains the
+difference between the two formulations, which comes from the mesh. Its own error of
+the integration stays below 0.1 %. Neither column shows the error of PMCHWT that
+comes from the mesh, which needs a refinement study. The iterations are those of
+GMRES without a restart for a tolerance of $10^{-8}$. Quadrature orders are restricted to the
 package's available rules; read the function docstrings for the accepted values
 and current defaults.
 
@@ -495,7 +519,7 @@ and current defaults.
 | Müller system (second kind) | `assemble_muller_3d` | `src/mom3d/SurfaceIE3D.jl` |
 | Matrix-free $2N\times2N$ operator | `matrixfree_dielectric_sie_operator_3d`, `MatrixFreeDielectricSIE3D` | `src/mom3d/SurfaceIE3D.jl` |
 | Solve (direct or GMRES) | `solve_dielectric_sie_3d`, `DielectricSIEResult3D` | `src/mom3d/SurfaceIE3D.jl` |
-| $\hat{\mathbf{n}}\times$ Gram residue (internal) | `_ncross_gram_3d` | `src/mom3d/SurfaceIE3D.jl` |
+| $\hat{\mathbf{n}}\times$ Gram residue (internal) | `_rotated_overlap_matrix_3d` | `src/mom3d/SurfaceIE3D.jl` |
 | Row weights (internal) | `_surface_sie_coefficients_3d` | `src/mom3d/SurfaceIE3D.jl` |
 | EFIE $T$ blocks (reused) | `assemble_Z_efie` | `src/assembly/` (see [Assembly and Solve](../api/assembly-solve.md)) |
 | Scalar Green function / gradient | `greens`, `grad_greens` | `src/basis/Greens.jl` |
@@ -515,7 +539,7 @@ See the full API reference at [API: Dielectric Surface Integral Equation (3D)](.
 
 3. **Why the Gram term cancels for PMCHWT.** The off-diagonal Gram coefficient is $(c_{\text{ext}} - c_{\text{int}})/2$. Show that PMCHWT's unit weights make this zero, and derive the nonzero Müller coefficients and their block signs.
 
-4. **First vs second kind.** Compare condition estimates for PMCHWT and Müller over a refinement sequence, then relate the observed spectra to the identity-like $\hat{\mathbf{n}}\times$ Gram term.
+4. **First vs second kind.** Compare condition estimates for PMCHWT and Müller over a refinement sequence, then relate the observed spectra to the $\hat{\mathbf{n}}\times$ Gram term.
 
 ### 13.2 Numerical Experiments
 

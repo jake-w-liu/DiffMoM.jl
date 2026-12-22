@@ -112,6 +112,53 @@ end
         @test potential ≈ singular_integral(wave, xi, corners, normal) rtol=1e-5
         expected = [singular_integral(r -> (r - xi)[i] * wave(r), xi, corners, normal) for i in 1:3]
         @test norm(moment - expected) < 1e-5 * abs(potential)
+
+        # The same integrals with the factor 1/4π, the second one about P itself
+        integrals(r) = DiffMoM._triangle_wave_integrals_3d(r, Tuple(corners), normal, k)
+        potential_P, moment_P, gradient = integrals(P)
+        @test 4pi * potential_P ≈ potential rtol=1e-4
+        @test norm(4pi * moment_P + h * potential * normal - expected) < 1e-4 * abs(potential)
+        for direction in (corners[2] - corners[1], corners[3] - corners[1], h * normal)
+            step = 1e-3 * direction
+            difference = integrals(P + step)[1] - integrals(P - step)[1]
+            @test abs(dot(2step, gradient) - difference) < 1e-5 * abs(potential_P)
+        end
+    end
+end
+
+# The matrix of such an equation is the identity plus the matrix of a smoothing
+# operator. Its condition number stays small on a finer mesh and at low frequency.
+# That of the PMCHWT equations grows by a factor of three to seven between the two
+# meshes, and GMRES needs 90 to 150 iterations on the finer one.
+@testset "The Müller equations are of the second kind" begin
+    grid = make_sph_grid(6, 8)
+    meshes = sphere.((2, 4))
+    # Permittivity, permeability, size, and the error limit on the finer mesh
+    for (eps_r, mu_r, k, limit) in ((4.0 + 0im, 1.0 + 0im, 1.0, 0.01),
+                                    (4.0 + 0im, 1.0 + 0im, 0.01, 0.01),
+                                    (2.5 - 0.5im, 2.0 + 0im, 1.0, 0.01),
+                                    (1.0 - 1e3im, 1.0 + 0im, 1.0, 0.05))
+        wave = make_plane_wave(Vec3(0, 0, k), 1.0, Vec3(1, 0, 0))
+        exact = [mie_bistatic_rcs_dielectric(
+                     k, 1.0, Vec3(0, 0, 1), Vec3(1, 0, 0), Vec3(grid.rhat[:, q]), eps_r; mu_r)
+                 for q in eachindex(grid.w)]
+        conditions, iterations, errors = map(1:3) do quantity
+            map(meshes) do mesh
+                rwg = closed_rwg(mesh)
+                result = solve_dielectric_sie_3d(
+                    mesh, rwg, k, eps_r, wave; mur_in=mu_r, formulation=:muller,
+                    solver=quantity == 2 ? :gmres : :direct)
+                quantity == 2 && return result.stats.niter
+                unit = Diagonal([ones(rwg.nedges); fill(376.73, rwg.nedges)])
+                quantity == 1 && return cond(unit * result.A * unit)
+                far = farfield_dielectric_sie_3d(mesh, rwg, result, grid)
+                maximum(abs, 4pi .* vec(sum(abs2, far; dims=1)) .- exact) / maximum(exact)
+            end
+        end
+        @test conditions[2] < 2 * conditions[1]
+        @test iterations[2] < 30
+        @test errors[2] < limit
+        @test errors[2] < errors[1] / 1.8
     end
 end
 

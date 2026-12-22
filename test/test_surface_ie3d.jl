@@ -288,14 +288,14 @@ end
         k0, 1e-308 + 0im, 1e308 + 0im; eta0=1e-300)
     extreme_muller_coefficients = DiffMoM._surface_sie_coefficients_3d(
         :muller, extreme_muller_medium, extreme_muller_medium)
-    @test collect(extreme_muller_coefficients) ≈ fill(0.5 + 0im, 4)
+    @test collect(extreme_muller_coefficients) ≈ [0.5, -0.5, 0.5, -0.5]
 
     complex_extreme = ComplexF64(1e308, 1e308)
     complex_extreme_medium = DielectricMedium3D(
         complex_extreme, complex_extreme, 1.0 + 0im, 1.0 + 0im)
     complex_extreme_coefficients = DiffMoM._surface_sie_coefficients_3d(
         :muller, complex_extreme_medium, complex_extreme_medium)
-    @test collect(complex_extreme_coefficients) ≈ fill(0.5 + 0im, 4)
+    @test collect(complex_extreme_coefficients) ≈ [0.5, -0.5, 0.5, -0.5]
 
     unit_medium = DielectricMedium3D(
         1.0 + 0im, 1.0 + 0im, 1.0 + 0im, 1.0 + 0im)
@@ -513,7 +513,7 @@ end
           A_pm_mf.K_int.near_pairs.offsets
 
     workspace_payload = DiffMoM._checked_array_payload_bytes(
-        ComplexF64, 8, N; label="test matrix-free SIE workspace")
+        ComplexF64, 7, N; label="test matrix-free SIE workspace")
     workspace_bound = DiffMoM._estimated_surface_payload_bytes_3d(
         workspace_payload, "test matrix-free SIE workspace")
     edge_incidence = Dict{Tuple{Int,Int},Int}()
@@ -587,9 +587,9 @@ end
         quad_order=1,
         singular_quad_order=3,
         max_near_pairs=near_pair_records - 1)
-    # :muller assembles a different (second-kind) system than PMCHWT (it carries the
-    # nhat x Gram identity term); the PMCHWT-vs-Muller currents agreement is checked in
-    # its own testset below.
+    # :muller assembles a different (second-kind) system than PMCHWT. It carries the
+    # overlap matrix of the basis functions. The PMCHWT-vs-Muller currents agreement is
+    # checked in its own testset below.
     A_mu = assemble_muller_3d(mesh, rwg, k0, eps_in;
                               mur_in=mu_in,
                               quad_order=1,
@@ -628,7 +628,6 @@ end
     # Combining material blocks can lose a finite residual without overflow.
     original_c_ze_ext = A_pm_mf.c_ze_ext
     original_c_ze_int = A_pm_mf.c_ze_int
-    original_c_g_e = A_pm_mf.c_g_e
     primitive_ext = A_pm_mf.Ze_ext[1, 1]
     primitive_int = A_pm_mf.Ze_int[1, 1]
     A_pm_mf.c_ze_ext = 1e16 / primitive_ext
@@ -644,12 +643,10 @@ end
 
     A_pm_mf.c_ze_ext = 1.0 + 0im
     A_pm_mf.c_ze_int = 1.0 + 0im
-    A_pm_mf.c_g_e = 1.0 + 0im
     fill!(A_pm_mf.tmp1, 0.0 + 0im)
     fill!(A_pm_mf.tmp2, 0.0 + 0im)
     fill!(A_pm_mf.tmp3, 0.0 + 0im)
     fill!(A_pm_mf.tmp4, 0.0 + 0im)
-    fill!(A_pm_mf.tmp5, 0.0 + 0im)
     A_pm_mf.tmp1[1] = 1e16
     A_pm_mf.tmp2[1] = 3.0
     A_pm_mf.tmp3[1] = 1e16
@@ -657,7 +654,6 @@ end
           3.0 + 0im
     A_pm_mf.c_ze_ext = original_c_ze_ext
     A_pm_mf.c_ze_int = original_c_ze_int
-    A_pm_mf.c_g_e = original_c_g_e
 
     # Every individual EFIE product is representable, but the ordinary row
     # order can overflow before later cancellation. Exercise both forward and
@@ -1008,9 +1004,11 @@ end
 @testset "PMCHWT vs Muller currents agree (dielectric sphere)" begin
     # PMCHWT and Muller discretize the same boundary-value problem. Check their
     # currents on a closed sphere together with the weighted-system residual
-    # and the dense/matrix-free Muller operator correspondence.
-    mesh = _icosphere_mesh(1.0, 1)
-    rwg = build_rwg(mesh; allow_boundary=false, require_closed=true)
+    # and the dense/matrix-free Muller operator correspondence. The Muller currents
+    # need the finer mesh to come within 1 % of the others.
+    coarse, mesh = _icosphere_mesh(1.0, 1), _icosphere_mesh(1.0, 2)
+    coarse_rwg, rwg = (build_rwg(m; allow_boundary=false, require_closed=true)
+                       for m in (coarse, mesh))
     k0 = 1.0
     pw = make_plane_wave(Vec3(0.0, 0.0, k0), 1.0, Vec3(1.0, 0.0, 0.0))
 
@@ -1032,10 +1030,10 @@ end
               max(norm(res_mu.rhs), eps()) < 1e-10
 
         # Dense and matrix-free Muller operators must be identical.
-        N = rwg.nedges
-        A_mu = assemble_muller_3d(mesh, rwg, k0, eps_in; mur_in=mu_in,
+        N = coarse_rwg.nedges
+        A_mu = assemble_muller_3d(coarse, coarse_rwg, k0, eps_in; mur_in=mu_in,
                                   quad_order=3, singular_quad_order=7)
-        A_mu_mf = matrixfree_dielectric_sie_operator_3d(mesh, rwg, k0, eps_in;
+        A_mu_mf = matrixfree_dielectric_sie_operator_3d(coarse, coarse_rwg, k0, eps_in;
                       mur_in=mu_in, formulation=:muller,
                       quad_order=3, singular_quad_order=7)
         @test norm(Matrix(A_mu_mf) - A_mu) / norm(A_mu) < 1e-13

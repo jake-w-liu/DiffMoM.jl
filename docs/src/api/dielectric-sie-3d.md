@@ -4,9 +4,9 @@ Byte-budget defaults on this page query the process's OS-reported available memo
 
 ## Purpose
 
-Reference for the closed-surface dielectric surface integral equation (SIE) solver for homogeneous isotropic bodies. Two formulations are supported: the first-kind **PMCHWT** (Poggio-Miller-Chang-Harrington-Wu-Tsai) system and the second-kind **Müller** system. Both equivalent-current formulations solve for the tangential electric and magnetic surface currents `[J; M]` on the closed boundary between an exterior and an interior medium, using RWG basis functions on a closed triangle mesh.
+Reference for the closed-surface dielectric surface integral equation (SIE) solver for homogeneous isotropic bodies. Two formulations are supported: the first-kind **PMCHWT** (Poggio-Miller-Chang-Harrington-Wu-Tsai) system and the second-kind **Müller** system. PMCHWT is more accurate on the same mesh. Müller needs far fewer GMRES iterations, and their number hardly grows on a finer mesh ([comparison](../formulations/04-dielectric-sie.md)). Both equivalent-current formulations solve for the tangential electric and magnetic surface currents `[J; M]` on the closed boundary between an exterior and an interior medium, using RWG basis functions on a closed triangle mesh.
 
-The electric-current blocks reuse the package's singularity-treated EFIE
+The electric-current blocks of PMCHWT reuse the package's singularity-treated EFIE
 assembly (see [assembly-solve.md](assembly-solve.md)). The magnetic-field `K`
 operator takes the singular part of touching and close panel pairs in closed
 form, as the MFIE does. The PMCHWT/Müller sphere comparison
@@ -85,7 +85,7 @@ Assemble the dense magnetic-field principal-value operator
 K[m,n] = <f_m, PV integral{ grad(G(r,r')) x f_n(r') dS' }>
 ```
 
-where `G` is the homogeneous-medium Green function at wavenumber `k`. This is the off-diagonal surface-current coupling block used in the PMCHWT/Müller systems. Triangles that touch or lie closer than their own size take the part of the source integral that is not smooth in closed form, and a rule graded towards the common edge or vertex integrates it over the test triangle. `singular_quad_order` integrates the smooth rest over both triangles. All other pairs use the product rule `quad_order`. The matrix is exactly symmetric.
+where `G` is the homogeneous-medium Green function at wavenumber `k`. This is the off-diagonal surface-current coupling block used in the PMCHWT system. The Müller system tests the same integrals with `f_m x nhat`. Triangles that touch or lie closer than their own size take the part of the source integral that is not smooth in closed form, and a rule graded towards the common edge or vertex integrates it over the test triangle. `singular_quad_order` integrates the smooth rest over both triangles. All other pairs use the product rule `quad_order`. The matrix is exactly symmetric.
 
 **Parameters:**
 
@@ -179,7 +179,7 @@ a positive real part and an imaginary part no larger than `1e-10` of that real
 part. Use a field model that supports spatial attenuation for a genuinely
 lossy exterior medium.
 
-For `formulation=:pmchwt` the RHS is `[v_E; v_H]`. For `formulation=:muller` the exterior equations are scaled by the exterior row weights, giving `[c_ze_ext * v_E; c_zh_ext * v_H]`; this requires the `interior` medium so the Müller weights can be computed.
+For `formulation=:pmchwt` the RHS is `[v_E; v_H]` with `v_E[n] = -<f_n, E_inc>` and `v_H[n] = -<f_n, H_inc>`. For `formulation=:muller` the test functions are `f_n x nhat`, and the exterior row weights give `[c_ze_ext * v_E; c_zh_ext * v_H]`; this requires the `interior` medium so the Müller weights can be computed.
 
 **Parameters:**
 
@@ -219,7 +219,7 @@ A = [ A11  A12 ;
       A21  A22 ]
 ```
 
-where `A11`/`A22` are the (row-weighted) EFIE `T` blocks for the electric/magnetic rows and `A12`/`A21` carry the magnetic-field `K` operator (with sign `-` on the E-row, `+` on the H-row). For `:muller`, the diagonal `T` and off-diagonal `K` blocks are mu/eps-weighted and the off-diagonal additionally includes the second-kind `nhat x` Gram identity residue that the principal-value `K` operator omits; this term cancels identically in PMCHWT.
+where `A11`/`A22` are the (row-weighted) EFIE `T` blocks for the electric/magnetic rows and `A12`/`A21` carry the magnetic-field `K` operator (with sign `-` on the E-row, `+` on the H-row). For `:muller`, all blocks are differences of the two regions weighted with `eps` (E-row) and `mu` (H-row) and tested with `f_m x nhat`. Their off-diagonal blocks include the `nhat x` Gram identity residue that the principal-value `K` operator omits; this term cancels identically in PMCHWT.
 
 **Parameters:**
 
@@ -274,14 +274,16 @@ A = assemble_pmchwt_3d(mesh_closed, rwg_closed, k, 2.5 + 0im)
 
 Assemble the dense second-kind **Müller** system. Equivalent to `assemble_dielectric_sie_3d(mesh, rwg, k0, epsr_in; formulation=:muller, kwargs...)`. All keyword arguments of `assemble_dielectric_sie_3d` (except `formulation`) are forwarded.
 
-The Müller formulation applies mu/eps-weighted row coefficients to both the
-diagonal `T` blocks and the off-diagonal `K` blocks, and includes the `nhat x`
-Gram identity residue omitted by the principal-value `K` operator. The normal
-of this term points from the interior into the exterior medium, whatever the
-winding of the triangles. A closed surface inside another one is taken as a
-cavity that the exterior medium fills. The Müller matrix
-is distinct from PMCHWT even though both discretize the same boundary-value
-problem; assess current and observable agreement under refinement.
+The Müller formulation subtracts the equations of the two regions with the
+weights `eps/(eps_ext + eps_in)` and `mu/(mu_ext + mu_in)`, so that their
+strongest singularities cancel. It tests them with `f_m x nhat`, and the Gram
+matrix `<f_m, f_n>` remains as the identity of a second-kind system. The normal
+points from the interior into the exterior medium, whatever the winding of the
+triangles. A closed surface inside another one is taken as a cavity that the
+exterior medium fills. The condition number of the matrix stays small on fine
+meshes and at low frequency. The solution needs a finer mesh than that of PMCHWT
+for the same accuracy; assess both under refinement. Lengths, wavenumbers and
+material constants of extreme size throw an `ArgumentError`; PMCHWT accepts them.
 
 **Returns:** `Matrix{ComplexF64}` `A` of size `(2N, 2N)`.
 
@@ -297,7 +299,7 @@ A_mu = assemble_muller_3d(mesh, rwg, k0, 2.5 + 0im; mur_in=1.6 + 0im)
 
 ### `matrixfree_dielectric_sie_operator_3d(mesh, rwg, k0, epsr_in=1.0 + 0im; mur_in=1.0 + 0im, epsr_ext=1.0 + 0im, mur_ext=1.0 + 0im, formulation=:pmchwt, quad_order=3, singular_quad_order=7, eta0=376.730313668, mesh_precheck=true, area_tol_rel=1e-12, max_gram_storage_bytes=Sys.free_memory(), max_cache_bytes=Sys.free_memory(), max_adjacency_pairs=20_000_000, max_near_pairs=20_000_000)`
 
-Build a matrix-free `2N x 2N` dielectric SIE operator without forming any dense block. The returned `MatrixFreeDielectricSIE3D` wraps matrix-free EFIE operators (`Ze`/`Zh` for exterior/interior) and matrix-free magnetic-field operators (`K`), applies the formulation-specific row weights, and (for Müller) precomputes a compact local `nhat x` Gram matrix. The four EFIE blocks share one geometry cache, and the two magnetic-field blocks share another. The integrals over close triangle pairs are evaluated once and kept, about 2 kB per edge on a smooth surface. `max_cache_bytes` is an aggregate estimated ceiling for the two geometry caches, these integrals and the reusable work arrays. `max_gram_storage_bytes` independently bounds the optional Müller Gram triplets. Other parameters match `assemble_dielectric_sie_3d`.
+Build a matrix-free `2N x 2N` dielectric SIE operator without forming any dense block. The returned `MatrixFreeDielectricSIE3D` wraps matrix-free EFIE operators (`Ze`/`Zh` for exterior/interior) and matrix-free magnetic-field operators (`K`), applies the formulation-specific row weights and test functions, and (for Müller) precomputes a compact local Gram matrix. The four EFIE blocks share one geometry cache, and the two magnetic-field blocks share another. The integrals over close triangle pairs are evaluated once and kept, about 2 kB per edge on a smooth surface. `max_cache_bytes` is an aggregate estimated ceiling for the two geometry caches, these integrals and the reusable work arrays. `max_gram_storage_bytes` independently bounds the optional Müller Gram triplets. Other parameters match `assemble_dielectric_sie_3d`.
 
 **Returns:** `MatrixFreeDielectricSIE3D`.
 
@@ -339,7 +341,6 @@ mutable struct MatrixFreeDielectricSIE3D{TZe,TZh,TK,TG} <: AbstractMatrix{Comple
     tmp2::Vector{ComplexF64}
     tmp3::Vector{ComplexF64}
     tmp4::Vector{ComplexF64}
-    tmp5::Vector{ComplexF64}
     row_sizes::Vector{Float64}
     product::Union{Nothing,_DielectricSIEProduct3D}
     work_lock::ReentrantLock
@@ -353,21 +354,21 @@ end
 | `formulation` | `Symbol` | `:pmchwt` or `:muller`. |
 | `exterior` | `DielectricMedium3D` | Exterior medium. |
 | `interior` | `DielectricMedium3D` | Interior medium. |
-| `Ze_ext`, `Ze_int` | `MatrixFreeEFIEOperator` | Electric-row EFIE `T` operators (exterior/interior). |
-| `Zh_ext`, `Zh_int` | `MatrixFreeEFIEOperator` | Magnetic-row EFIE `T` operators (exterior/interior). |
-| `K_ext`, `K_int` | `MatrixFreeMagneticFieldOperator3D` | Magnetic-field `K` operators (exterior/interior). |
+| `Ze_ext`, `Ze_int` | `MatrixFreeEFIEOperator` | Electric-row EFIE `T` operators (exterior/interior), tested with `f_m`. Müller takes only their constants and quadrature. |
+| `Zh_ext`, `Zh_int` | `MatrixFreeEFIEOperator` | The same for the magnetic row. |
+| `K_ext`, `K_int` | `MatrixFreeMagneticFieldOperator3D` | Magnetic-field `K` operators (exterior/interior), tested with `f_m`. |
 | `c_ze_ext`, `c_ze_int` | `ComplexF64` | Electric-row exterior/interior block weights. |
 | `c_zh_ext`, `c_zh_int` | `ComplexF64` | Magnetic-row exterior/interior block weights. |
-| `Gram` | `AbstractMatrix{ComplexF64}` | Compact `LocalMassMatrix` `nhat x` Gram identity matrix for Müller; empty `0 x 0` dense matrix for PMCHWT. |
-| `c_g_e` | `ComplexF64` | E-row off-diagonal Gram coefficient `-(c_ze_ext - c_ze_int) * 0.5`. |
-| `c_g_h` | `ComplexF64` | H-row off-diagonal Gram coefficient `(c_zh_ext - c_zh_int) * 0.5`. |
+| `Gram` | `AbstractMatrix{ComplexF64}` | Compact `LocalMassMatrix` with the entries `<f_m x nhat, nhat x f_n> = -<f_m, f_n>` for Müller; empty `0 x 0` dense matrix for PMCHWT. |
+| `c_g_e` | `ComplexF64` | E-row off-diagonal Gram coefficient `-(c_ze_ext - c_ze_int) * 0.5`: `-0.5` for Müller, `0` for PMCHWT. |
+| `c_g_h` | `ComplexF64` | H-row off-diagonal Gram coefficient `(c_zh_ext - c_zh_int) * 0.5`: `0.5` for Müller, `0` for PMCHWT. |
 | `work_J`, `work_M` | `Vector{ComplexF64}` | Length-`N` input buffers for the `J`/`M` sub-blocks. |
-| `tmp1`-`tmp5` | `Vector{ComplexF64}` | Length-`N` scratch buffers for the matvec. |
+| `tmp1`-`tmp4` | `Vector{ComplexF64}` | Length-`N` scratch buffers for the matvec. |
 | `row_sizes` | `Vector{Float64}` | Length-`N` workspace of the `K` products. |
-| `product` | `Union{Nothing,_DielectricSIEProduct3D}` | Integrals over close triangle pairs and workspaces of the matvec. `nothing` for material constants or lengths of extreme size, where each matvec evaluates and guards all entries and is far slower. |
+| `product` | `Union{Nothing,_DielectricSIEProduct3D}` | Integrals over close triangle pairs and workspaces of the matvec. `nothing` for material constants or lengths of extreme size, where each matvec of PMCHWT evaluates and guards all entries and is far slower. Müller always has it. |
 | `work_lock` | `ReentrantLock` | Serializes access to the reusable work buffers for thread-safe shared use. |
 
-Construct with `matrixfree_dielectric_sie_operator_3d`. For PMCHWT the weights are all `1` and the Gram term is skipped; for Müller they are the mu/eps weights and the Gram term is active.
+Construct with `matrixfree_dielectric_sie_operator_3d`. For PMCHWT the weights are all `1` and the Gram term is skipped; for Müller they are those of `assemble_muller_3d` and the Gram term is active.
 
 ---
 
@@ -379,7 +380,9 @@ Solve a closed-surface PMCHWT/Müller dielectric SIE system and return the split
 
 With `solver=:direct` the dense `2N x 2N` matrix is assembled and LU-factorized. With `solver=:gmres` the matrix-free operator is used and the system is solved with `Krylov.gmres` (no dense matrix is formed).
 
-The two currents and the two halves of the system differ by the wave impedance. GMRES therefore works with `M` and the magnetic rows in units of the geometric mean of the two wave impedances. `tol` and the residuals in `stats` belong to this balanced system, so `tol` limits the error of both currents. The number of iterations grows when the mesh is refined. For a sphere with `k0*a = 1` and a relative permittivity of 4, the default call needs 56 iterations with 120 edges and 103 with 480 edges.
+The two currents and the two halves of the system differ by the wave impedance. GMRES therefore works with `M` and the magnetic rows in units of the geometric mean of the two wave impedances. `tol` and the residuals in `stats` belong to this balanced system, so `tol` limits the error of both currents. With PMCHWT the number of iterations grows when the mesh is refined. For a sphere with `k0*a = 1` and a relative permittivity of 4, the default call needs 56 iterations with 120 edges and 103 with 480 edges. With `formulation=:muller` it needs 16 and 17, but the far field errs by 1.9 % and 0.5 % instead of 0.15 % and 0.03 %.
+
+A `rhs` vector belongs to one formulation, because the two use different test functions and weights. `assemble_dielectric_sie_rhs_3d` shows the rules of both.
 
 **Parameters:**
 
@@ -493,6 +496,14 @@ P_abs = absorbed_power_dielectric_sie_3d(mesh_closed, rwg_closed, res)
 E_in, H_in = interior_fields_dielectric_sie_3d(
     mesh_closed, rwg_closed, res, Vec3(0.0, 0.0, 0.0))
 ```
+
+Near a body much smaller than the wavelength, the scattered magnetic field of a
+dielectric body is a small remainder of large currents. For a sphere with 120 edges
+and a relative permittivity of 4, PMCHWT gives it with an error of 1 % at
+`k0*a = 0.01` and of 24 % at `0.001`. Far fields and scattered electric fields keep
+their accuracy. For a magnetic body the two fields exchange their roles. With
+`formulation=:muller` this error is much larger
+([table](../formulations/04-dielectric-sie.md)).
 
 Two checks need no reference solution. Extinction from the forward far field
 equals `P_sca + P_abs`, and the scattered fields evaluated inside the body
