@@ -579,7 +579,9 @@ hold the tight allocation budget asserted by the tests.
 For gradient-based design of a real per-voxel permittivity, the DDA path
 provides an adjoint sensitivity that mirrors the surface-EFIE adjoint workflow.
 Given an objective $J = \Re(\mathbf{E}^{\dagger}\,\mathbf{Q}\,\mathbf{E})$ of
-the exciting field:
+the exciting field with a Hermitian matrix $\mathbf{Q}$ (replace any other
+$\mathbf{Q}$ by its Hermitian part $(\mathbf{Q}+\mathbf{Q}^{\dagger})/2$, which
+gives the same $J$):
 
 1. Solve the forward system for $\mathbf{E}$.
 2. Solve the adjoint system $A^{\dagger}\boldsymbol{\lambda} = \mathbf{Q}\mathbf{E}$ with `solve_dda_adjoint_3d` (the `:direct` mode reuses the stored verified dense factorization from the forward solve).

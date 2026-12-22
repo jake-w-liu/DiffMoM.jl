@@ -237,13 +237,15 @@ Solve the 3D DDA adjoint system
 
     A' * lambda = grad_E_flat
 
-for an existing `DDAResult3D`. For `J = real(E' * Q * E)`, pass
-`grad_E_flat = Q * E`; `gradient_epsr_dda_3d` applies the corresponding factor
-of two for real design parameters.
+for an existing `DDAResult3D`. For `J = real(E' * Q * E)` with a Hermitian
+matrix `Q`, pass `grad_E_flat = Q * E`. Only the Hermitian part of any other `Q`
+contributes to `J`, so pass `(Q + Q') / 2 * E`. `gradient_epsr_dda_3d` applies
+the corresponding factor of two for real design parameters.
 
 `E` is the exciting field `res.E_exc` by default. For an objective of the field
 inside the material, `E = reduce(vcat, total_field_dda_3d(res))`, use
-`field=:total` here and pass `grad_E_total=Q * E` to `gradient_epsr_dda_3d`.
+`field=:total` here and pass the same derivative as `grad_E_total` to
+`gradient_epsr_dda_3d`.
 """
 function solve_dda_adjoint_3d(res::DDAResult3D, grad_E_flat;
                               field::Symbol=:exciting,

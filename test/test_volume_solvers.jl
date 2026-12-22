@@ -45,4 +45,24 @@ end
           em_dda_polarizabilities(grid, k, materials...; radiative_correction=true) rtol=1e-12
 end
 
+@testset "Gradient of a quadratic objective" begin
+    k = 1.3
+    grid = VoxelGrid3D((0, 0.4), (0, 0.4), (0, 0.2), 2, 2, 1)
+    incident = planewave_dda_3d(grid, Vec3(0, 0, k), 1.0, Vec3(1, 0, 0))
+    count = 3grid.nvoxels
+    # Neither Hermitian nor symmetric.
+    Q = [cis(i + 0.3j^2) / (1 + abs(i - j)) for i in 1:count, j in 1:count]
+    solve(eps_r) = solve_dda_3d(grid, k, eps_r, incident)
+    exciting(result) = reduce(vcat, result.E_exc)
+    objective(eps_r) = (E = exciting(solve(eps_r)); real(dot(E, Q, E)))
+    eps_r = [2.0, 2.6, 3.1, 1.7]
+    result = solve(eps_r)
+    lambda = solve_dda_adjoint_3d(result, (Q + Q') / 2 * exciting(result))
+    gradient = gradient_epsr_dda_3d(result, lambda)
+    for j in eachindex(eps_r)
+        step = 1e-4 .* (eachindex(eps_r) .== j)
+        @test gradient[j] ≈ (objective(eps_r + step) - objective(eps_r - step)) / 2e-4 rtol=1e-6
+    end
+end
+
 end # module VolumeSolverTests

@@ -996,10 +996,11 @@ via the adjoint method, mirroring the surface-EFIE adjoint workflow in
 ### `solve_dda_adjoint_3d(result, grad_E_flat; field=:exciting, solver=:direct, tol=1e-8, maxiter=200, memory=20, verbose=false, check_gmres_convergence=true)`
 
 Solve the 3D DDA adjoint system `A' * lambda = grad_E_flat` for an existing
-`DDAResult3D`. For an objective `J = real(E' * Q * E)`, pass
-`grad_E_flat = Q * E`; `gradient_epsr_dda_3d` applies the corresponding factor
-of two for real design parameters. `E` is the exciting field `result.E_exc` by
-default. For an objective of the field inside the material,
+`DDAResult3D`. For an objective `J = real(E' * Q * E)` with a Hermitian matrix
+`Q`, pass `grad_E_flat = Q * E`. Only the Hermitian part of any other `Q`
+contributes to `J`, so pass `(Q + Q') / 2 * E`. `gradient_epsr_dda_3d` applies the
+corresponding factor of two for real design parameters. `E` is the exciting field
+`result.E_exc` by default. For an objective of the field inside the material,
 `E = reduce(vcat, total_field_dda_3d(result))`, use `field=:total` and pass the same
 derivative to `gradient_epsr_dda_3d` as `grad_E_total`. The `:direct` mode reuses the stored
 verified dense factorization from the forward solve (O(N^2) per call) when
