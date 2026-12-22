@@ -495,12 +495,14 @@ complete six-PASS/two-FAIL baseline and hashes are retained in
 `validation/planar_audit/run_zero_nominal_geovar_reference.jl`.
 Scaled zero dimensions, other dimension kinds and distinct-coordinate zero
 references remain guarded. Positive source values lost in SI remain rejected.
-Anchored dimensions may depend on each other and resolve in native order.
-Dimensions on different axes or on opposite sides may share points; other
-overlaps and circular definitions reject. Sheet and via ports follow their
-moved edge, and moved co-calibrated ports reject. Component pins keep the
-coordinates of the file, so a dimension that moves the pad edge away from a
-pin rejects. Point/parameter/storage budgets and stored
+Unscaled anchored dimensions with at most one explicit moving reference may
+share points with other dimensions and depend on them; they resolve last, in
+native order. Dimensions of other kinds may share moved points only on
+different axes or on opposite sides, and another dimension of the same axis
+must not move their reference points. Circular definitions reject. Sheet and
+via ports follow their moved edge, and moved co-calibrated ports reject.
+Component pins keep the coordinates of the file, so a dimension that moves
+the pad edge away from a pin rejects. Point/parameter/storage budgets and stored
 coordinate cancellation reject before emitting a changed project.
 Exact native sources, matrices, metadata, rejected hypotheses, implementation
 snapshots and checksums are retained in `test/fixtures/native_scaled_geovar`;

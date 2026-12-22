@@ -205,8 +205,9 @@ transformers, Touchstone file blocks and inline complex S series use MNA.
 File paths are relative to the loaded project's file. File and inline
 responses use the public databank interpolation and reference conversion.
 Component anchor ports are hidden by default; `external=true/false`
-overrides this choice. A hidden port without a component needs an explicit
-termination and rejects otherwise. Named linear SPICE subcircuits use ordered explicit `nodes`
+overrides this choice. A port with `external=false` rejects unless a
+component or another port is connected to its nodes.
+Named linear SPICE subcircuits use ordered explicit `nodes`
 matching their formal pins and a `subckt` definition name. For example,
 given a library definition `.subckt ladder p1 p2 ref rval=10`:
 
