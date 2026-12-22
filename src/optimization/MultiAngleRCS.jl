@@ -600,6 +600,17 @@ end
            1e-3 * abs(scaled_previous)
 end
 
+# The references only add a constant to a logarithmic objective, so its size has
+# no meaning. A change of every power by 0.1 % changes it by the values below.
+function _multiangle_objective_stagnated(
+        current::Float64, previous::Float64, objective::Symbol,
+        weights::Vector{Float64})
+    objective == :sum_log && return abs(current - previous) <
+        sum(weight -> 1e-3 * weight, weights)
+    objective == :smoothmax_log && return abs(current - previous) < 1e-3
+    return _multiangle_objective_stagnated(current, previous)
+end
+
 function _default_transverse_pol(khat::Vec3)
     ref = abs(khat[1]) < 0.9 ? Vec3(1.0, 0.0, 0.0) : Vec3(0.0, 1.0, 0.0)
     p = ref - dot(ref, khat) * khat
@@ -827,6 +838,11 @@ Uses `ImpedanceLoadedOperator` internally to build Z(θ) = Z_base + Z_imp(θ).
 `theta_opt`; after the last permitted update, this can produce `maxiter + 1`
 records. `gnorm` is the box-projected gradient norm. Every `AngleConfig.Q`
 must be Hermitian.
+
+The run ends when `gnorm` reaches `tol`, after `maxiter` steps, when no step
+improves the objective, or when ten steps have changed the RCS by less than 0.1 %:
+the value of the `:linear` objective, or the power ratio inside the logarithm of
+the other two.
 """
 function optimize_multiangle_rcs(Z_base::AbstractMatrix{ComplexF64},
                                   Mp::Vector{<:AbstractMatrix},
@@ -1165,9 +1181,10 @@ function optimize_multiangle_rcs(Z_base::AbstractMatrix{ComplexF64},
         # Stop when the objective-change criterion is met over ten iterations.
         if length(trace) >= 11
             J_10_ago = trace[end-10].J
-            if _multiangle_objective_stagnated(J_val, J_10_ago)
+            if _multiangle_objective_stagnated(
+                    J_val, J_10_ago, objective, weights)
                 verbose && println(
-                    "Stopped at iteration $iter: objective changed by less " *
+                    "Stopped at iteration $iter: the RCS changed by less " *
                     "than 0.1% over 10 iterations; inspect the trace or " *
                     "adjust the initialization and optimizer settings")
                 break

@@ -312,6 +312,8 @@ matrix-free far-field Q builders satisfy this contract.
 - `theta_opt::Vector{Float64}`: Optimized parameter vector.
 - `trace::Vector{NamedTuple}`: Evaluated accepted states with fields `(iter, J, gnorm, n_fwd, n_adj)`. The last record represents `theta_opt`, includes the final-state solves, and can be record `maxiter + 1` after the last permitted update.
 
+**End of the run:** The gradient norm reaches `tol`, `maxiter` steps are done, no step improves the objective, or the last ten steps have changed the RCS by less than 0.1 % (for the logarithmic objectives, the power ratio inside the logarithm).
+
 **Per-iteration cost:** M forward solves + M adjoint solves + line-search forward solves (M per trial step). When `Z_base` is a dense `Matrix{ComplexF64}`, one verified dense factorization is reused for all solves; for matrix-free operators (MLFMA, ACA) the composite `ImpedanceLoadedOperator` is solved with GMRES.
 
 **Objective (default `:linear`):** `J(theta) = sum_a w_a * Re(I_a' Q_a I_a)` where `I_a = Z(theta)^{-1} v_a`. The `:sum_log` and `:smoothmax_log` objectives reweight the per-angle terms `J_a`.

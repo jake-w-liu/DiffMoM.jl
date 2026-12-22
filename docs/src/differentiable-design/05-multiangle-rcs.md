@@ -221,6 +221,11 @@ Minimize total weighted backscatter RCS using projected L-BFGS with adjoint grad
 - `theta_opt::Vector{Float64}`: Optimized impedance parameters.
 - `trace::Vector{NamedTuple}`: Evaluated accepted states with fields `(iter, J, gnorm, n_fwd, n_adj)`. The last record represents the returned parameters, uses the box-projected gradient norm, and includes cumulative final-state solves.
 
+The run ends when the gradient norm reaches `tol`, after `maxiter` steps, when no
+step improves the objective, or when the last ten steps have changed the RCS by
+less than 0.1 %. For the logarithmic objectives this refers to the power ratio
+inside the logarithm, so it does not depend on `reference_objectives`.
+
 **Note:** A dense `Matrix{ComplexF64}` base uses verified direct factorization;
 matrix-free ACA/MLFMA bases use GMRES through `ImpedanceLoadedOperator`. For a
 matrix-free base, evaluate a near-field preconditioner against the

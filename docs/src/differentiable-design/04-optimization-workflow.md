@@ -178,6 +178,8 @@ An optimizer run ends when any of the following occurs:
 1. **Gradient norm criterion**: $\|\mathbf{g}\| \le \mathtt{tol}$.
 2. **Iteration limit**: the `maxiter` loop is exhausted.
 3. **Line-search failure**: no trial step satisfies the acceptance condition.
+4. **Stagnation** (`optimize_multiangle_rcs` only): the last ten steps changed the
+   RCS by less than 0.1 %. To go on, start again from the returned parameters.
 
 Treat the stopping path as one diagnostic. Verify the returned objective and
 gradient, the underlying solve residual, and the target observable before

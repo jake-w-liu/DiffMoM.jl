@@ -145,4 +145,21 @@ end
     @test norm(only(configs(6.0)).Q) > 0
 end
 
+# References only shift a logarithmic objective by a constant, so they must not
+# decide when the search ends. Each step lowers the power by about 0.1 %.
+@testset "Reference values do not end a logarithmic design" begin
+    config = AngleConfig(Vec3(0, 0, 1), Vec3(1, 0, 0), ComplexF64[1], ones(ComplexF64, 1, 1), 1.0)
+    run(objective, reference, alpha0) = optimize_multiangle_rcs(
+        ones(ComplexF64, 1, 1), [ones(1, 1)], [config], [0.0]; objective, alpha0,
+        reference_objectives=[reference], m_lbfgs=0, maxiter=20, verbose=false)
+    for objective in (:sum_log, :smoothmax_log)
+        theta, trace = run(objective, 1.0, 2.5e-4)
+        shifted_theta, shifted_trace = run(objective, 1e-9, 2.5e-4)
+        @test length(trace) == length(shifted_trace) == 21
+        @test shifted_theta ≈ theta
+        # Ten steps of 0.004 % end the search.
+        @test length(last(run(objective, 1e-9, 1e-5))) == 11
+    end
+end
+
 end # module
