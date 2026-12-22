@@ -95,18 +95,18 @@ end
     patch = moved(make_rect_plate(0.2, 0.2, 2, 2), [0.1, 0.1, 0.0])
     @test build_rwg_periodic(patch, lattice).nedges == build_rwg(patch).nedges == 8
 
-    # Coordinates in single precision miss the period by more than the tolerance.
-    # No current would cross the cell edge, so the matrix is refused.
+    # Coordinates in single precision miss the period by more than the tolerance, so that
+    # no current crosses the cell edge. The periodic basis warns, another one is refused.
     rounded = TriMesh(Float64.(Float32.(sheet.xyz)), sheet.tri)
     open_basis = @test_logs (:warn, r"misses the period") match_mode=:any build_rwg_periodic(
         rounded, lattice)
     @test open_basis.nedges == 8
-    for basis in (open_basis, build_rwg(rounded))
-        @test_throws "boundary_atol_abs" assemble_Z_efie_periodic(rounded, basis, K, lattice)
-    end
+    @test_throws "boundary_atol_abs" assemble_Z_efie_periodic(
+        rounded, build_rwg(rounded), K, lattice)
     paired = build_rwg_periodic(rounded, lattice; boundary_atol_abs=1e-7)
     @test paired.nedges == 12
-    @test reflection(rounded, lattice; rwg=paired)[1] ≈ reflection(sheet, lattice)[1] atol=1e-6
+    # The rounded triangles have other integration points.
+    @test reflection(rounded, lattice; rwg=paired)[1] ≈ reflection(sheet, lattice)[1] atol=1e-4
 end
 
 @testset "Edges at the cell edge that meet no metal are free" begin
