@@ -28,7 +28,7 @@ unit, scale a copy of its coordinate matrix before repair:
 ```julia
 using DiffMoM
 
-raw = read_obj_mesh(input_path)
+raw = read_obj_mesh("examples/demo_aircraft.obj")
 scale_to_metres = 1.0e-3
 scaled = TriMesh(raw.xyz .* scale_to_metres, copy(raw.tri))
 ```
@@ -115,6 +115,7 @@ which side of each connected component is outward.
 ### Coarsening
 
 ```julia
+target_rwg = 200
 coarse = coarsen_mesh_to_target_rwg(
     mesh_repaired,
     target_rwg;
@@ -153,6 +154,10 @@ the demonstration size.
 The example uses a plane wave propagating along `-z` with x polarization:
 
 ```julia
+freq = 1.0e9
+k = 2π * freq / 299792458.0
+println(mesh_resolution_report(mesh_sim, freq))
+
 k_vec = Vec3(0.0, 0.0, -k)
 source = make_plane_wave(k_vec, 1.0, Vec3(1.0, 0.0, 0.0))
 Z = assemble_Z_efie(mesh_sim, rwg, k)

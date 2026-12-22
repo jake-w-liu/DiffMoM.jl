@@ -4,6 +4,12 @@ Use this chapter to collect evidence before assigning a cause. Each check has a
 specific output. A failed check narrows the next experiment, but it does not by
 itself prove why the failure occurred.
 
+The blocks use the objects of your own run: the mesh `mesh`, the frequency
+`freq_hz`, the system `Z`, `v` and its solution `I`, the angular grid `grid`, its
+radiation matrix `G_mat`, and the polarization vectors `pol_mat`. The gradient
+check also needs the matrix `Z_efie` without the impedance, the patch matrices
+`Mp`, the parameters `theta0`, and the adjoint gradient `g_adj`.
+
 ## Triage order
 
 ### 1. Check the mesh

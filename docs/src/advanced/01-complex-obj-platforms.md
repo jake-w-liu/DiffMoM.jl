@@ -103,7 +103,7 @@ dense matrix allocation.
 ```julia
 coarse = coarsen_mesh_to_target_rwg(
     mesh,
-    target_rwg;
+    800;
     max_iters=10,
     allow_boundary=true,
     require_closed=false,
@@ -121,6 +121,10 @@ Keep the repaired mesh and select an accelerated operator when its measured
 accuracy and memory fit better:
 
 ```julia
+freq = 1.0e9
+k = 2pi * freq / 299792458.0
+source = make_plane_wave(Vec3(0.0, 0.0, -k), 1.0, Vec3(1.0, 0.0, 0.0))
+
 result = solve_scattering(
     mesh,
     freq,

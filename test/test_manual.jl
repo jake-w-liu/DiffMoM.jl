@@ -121,3 +121,103 @@ end
     end
     @test isempty(incomplete)
 end
+
+# Runs the examples of a page from top to bottom in a module of its own, like a
+# reader who copies them into a script. `given` defines what the page takes from
+# the reader, and `smaller` replaces sizes that take too long for a test. The
+# pictures of the mesh preview need a browser. Returns the variables by name.
+function run_examples(name...; given="", smaller=())
+    page = joinpath(@__DIR__, "..", "docs", "src", name...)
+    text = manual_text[page]
+    for (printed, changed) in smaller
+        occursin(printed, text) || error("$page has no $printed")
+        text = replace(text, printed => changed)
+    end
+    example = Module(:Example)
+    redirect_stdout(devnull) do
+        include_string(example, given, "given")
+        for (i, block) in enumerate(eachmatch(r"^```julia\n(.*?)^```"ms, text))
+            occursin("save_mesh_preview", block[1]) ||
+                include_string(example, block[1], "$page, block $i")
+        end
+    end
+    return variable -> Base.invokelatest(getglobal, example, variable)
+end
+
+@testset "Examples of the manual run as printed" begin
+    mktempdir() do folder
+        # A bent sheet in millimetres and a sphere, each with one triangle twice.
+        # The sphere for the comparison with the Mie series is coarser than the
+        # packaged one.
+        twice(mesh) = TriMesh(mesh.xyz, hcat(mesh.tri, mesh.tri[:, 1]))
+        sheet = make_rect_plate(120.0, 80.0, 8, 6)
+        sheet.xyz[3, :] .= sheet.xyz[1, :] .^ 2 ./ 500
+        sphere = read_stl_mesh(joinpath(
+            @__DIR__, "..", "validation", "mie", "sphere_ka2.1.stl"))
+        coarse = coarsen_mesh_to_target_rwg(
+            sphere, 500; allow_boundary=false, require_closed=true).mesh
+        cd(folder) do
+            foreach(mkpath, ("examples", joinpath("validation", "mie")))
+            write_obj_mesh("input.obj", twice(sphere))
+            write_obj_mesh("platform.obj", twice(sheet))
+            write_obj_mesh(joinpath("examples", "demo_aircraft.obj"), twice(sheet))
+            write_stl_mesh(joinpath("validation", "mie", "sphere_ka2.1.stl"), coarse)
+
+            start = run_examples("getting-started", "quickstart.md")
+            @test start(:Prad) ≈ start(:Pin) rtol=0.02
+
+            plate = run_examples("tutorials", "01-first-pec-plate.md")
+            @test plate(:relative_residual) < 1e-10
+            @test plate(:field_decomposition_error) < 1e-10
+            @test plate(:ratio) ≈ 1 rtol=0.02
+
+            gradient = run_examples("tutorials", "02-adjoint-gradient-check.md")
+            @test maximum(row.error for row in gradient(:rows)) < 1e-6
+
+            steering = run_examples("tutorials", "03-beam-steering-design.md"; smaller=(
+                "Nx = Ny = 12" => "Nx = Ny = 4",
+                "make_sph_grid(180, 72)" => "make_sph_grid(36, 24)",
+                "maxiter=300" => "maxiter=10"))
+            @test steering(:J_opt) > steering(:J_pec)
+
+            for page in (("tutorials", "04-sphere-mie-rcs.md"),
+                         ("validation", "04-sphere-mie-benchmark.md"))
+                mie = run_examples(page...)
+                @test maximum(abs, mie(:delta_db)) < 1
+            end
+
+            for page in (("tutorials", "05-airplane-rcs.md"),
+                         ("tutorials", "06-obj-repair-workflow.md"),
+                         ("advanced", "01-complex-obj-platforms.md"),
+                         ("advanced", "02-large-problem-strategy.md"))
+                platform = run_examples(page...)
+                @test platform(:rwg).nedges > 0
+            end
+
+            checks = run_examples("advanced", "04-debugging-playbook.md"; given="""
+                using DiffMoM
+                freq_hz = 3.0e9
+                k = 2π * freq_hz / 299792458.0
+                mesh = make_rect_plate(0.1, 0.1, 4, 4)
+                rwg = build_rwg(mesh)
+                Z_efie = assemble_Z_efie(mesh, rwg, k)
+                v = assemble_v_plane_wave(
+                    mesh, rwg, Vec3(0.0, 0.0, -k), 1.0, Vec3(1.0, 0.0, 0.0))
+                patches = PatchPartition(collect(1:ntriangles(mesh)), ntriangles(mesh))
+                Mp = precompute_patch_mass(mesh, rwg, patches)
+                theta0 = fill(50.0, ntriangles(mesh))
+                Z = assemble_full_Z(Z_efie, Mp, theta0; reactive=true)
+                I = solve_forward(Z, v)
+                grid = make_sph_grid(18, 36)
+                G_mat = radiation_vectors(mesh, rwg, grid, k)
+                pol_mat = pol_linear_x(grid)
+                adjoint = solve_adjoint(Z, build_Q(G_mat, grid, pol_mat), I)
+                g_adj = gradient_impedance(Mp, I, adjoint; reactive=true)
+                """)
+            @test checks(:relative_residual) < 1e-10
+            @test checks(:solution_difference) < 1e-6
+            @test checks(:radial_error) < 1e-10
+            @test checks(:relative_difference) < 1e-10
+        end
+    end
+end

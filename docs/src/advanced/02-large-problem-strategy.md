@@ -45,6 +45,7 @@ remembering that those paths still retain the supplied radiation matrix.
 ```julia
 using DiffMoM
 
+frequency = 1.0e9
 raw = read_obj_mesh("platform.obj")
 scaled = TriMesh(raw.xyz .* 1e-3, copy(raw.tri))
 repair = repair_mesh_for_simulation(
@@ -116,6 +117,9 @@ convergence, approximation error, or mesh resolution. Override `method` and
 the thresholds only with measured evidence.
 
 ```julia
+k = 2π * frequency / 299792458.0
+excitation = make_plane_wave(Vec3(0.0, 0.0, -k), 1.0, Vec3(1.0, 0.0, 0.0))
+
 result = solve_scattering(
     mesh,
     frequency,
