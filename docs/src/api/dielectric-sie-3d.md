@@ -371,11 +371,13 @@ Construct with `matrixfree_dielectric_sie_operator_3d`. For PMCHWT the weights a
 
 ## Solve
 
-### `solve_dielectric_sie_3d(mesh, rwg, k0, epsr_in, rhs; mur_in=1.0 + 0im, epsr_ext=1.0 + 0im, mur_ext=1.0 + 0im, formulation=:pmchwt, solver=:direct, quad_order=3, singular_quad_order=7, eta0=376.730313668, mesh_precheck=true, area_tol_rel=1e-12, tol=1e-8, maxiter=200, memory=20, verbose=false, check_gmres_convergence=true, max_work_bytes=Sys.free_memory(), max_gram_storage_bytes=Sys.free_memory(), max_cache_bytes=Sys.free_memory(), max_adjacency_pairs=20_000_000, max_near_pairs=20_000_000)`
+### `solve_dielectric_sie_3d(mesh, rwg, k0, epsr_in, rhs; mur_in=1.0 + 0im, epsr_ext=1.0 + 0im, mur_ext=1.0 + 0im, formulation=:pmchwt, solver=:direct, quad_order=3, singular_quad_order=7, eta0=376.730313668, mesh_precheck=true, area_tol_rel=1e-12, tol=1e-8, maxiter=200, memory=100, verbose=false, check_gmres_convergence=true, max_work_bytes=Sys.free_memory(), max_gram_storage_bytes=Sys.free_memory(), max_cache_bytes=Sys.free_memory(), max_adjacency_pairs=20_000_000, max_near_pairs=20_000_000)`
 
 Solve a closed-surface PMCHWT/Müller dielectric SIE system and return the split surface currents plus solver metadata. The `rhs` argument may be either a length-`2N` vector or a `PlaneWaveExcitation`; in the latter case the RHS is assembled internally via `assemble_dielectric_sie_rhs_3d` for the given formulation (with the exterior/interior media built from the supplied parameters).
 
 With `solver=:direct` the dense `2N x 2N` matrix is assembled and LU-factorized. With `solver=:gmres` the matrix-free operator is used and the system is solved with `Krylov.gmres` (no dense matrix is formed).
+
+The two currents and the two halves of the system differ by the wave impedance. GMRES therefore works with `M` and the magnetic rows in units of the geometric mean of the two wave impedances. `tol` and the residuals in `stats` belong to this balanced system, so `tol` limits the error of both currents. The number of iterations grows when the mesh is refined. For a sphere with `k0*a = 1` and a relative permittivity of 4, the default call needs 56 iterations with 120 edges and 103 with 480 edges.
 
 **Parameters:**
 
@@ -398,7 +400,7 @@ With `solver=:direct` the dense `2N x 2N` matrix is assembled and LU-factorized.
 | `area_tol_rel` | `Float64` | `1e-12` | Relative degenerate-triangle tolerance. |
 | `tol` | `Float64` | `1e-8` | GMRES relative tolerance (`rtol`); used only for `solver=:gmres`. |
 | `maxiter` | `Int` | `200` | GMRES maximum iterations (`itmax`); used only for `solver=:gmres`. |
-| `memory` | `Int` | `20` | GMRES restart memory; used only for `solver=:gmres`. |
+| `memory` | `Int` | `100` | GMRES restart memory; used only for `solver=:gmres`. |
 | `verbose` | `Bool` | `false` | If `true`, print GMRES progress; used only for `solver=:gmres`. |
 | `check_gmres_convergence` | `Bool` | `true` | Reject Krylov failure, non-finite currents, or an excessive unpreconditioned true residual instead of returning partial surface currents. |
 | `max_work_bytes` | `Integer` | `Sys.free_memory()` | Dense work-payload ceiling for `solver=:direct`; ignored by `:gmres`. |

@@ -1,0 +1,55 @@
+# Solutions of the dielectric surface equations for a sphere.
+
+module DielectricSolverTests
+
+using Test
+using LinearAlgebra
+using DiffMoM
+
+# Unit sphere from an octahedron with n divisions per edge, scaled to the volume
+# of the true sphere. It has 12n² edges.
+function sphere(n)
+    points = Dict{NTuple{3,Int},Int}()
+    xyz = Vector{Float64}[]
+    index(p) = get!(points, p) do
+        push!(xyz, normalize(collect(Float64, p)))
+        length(xyz)
+    end
+    triangles = Vector{Int}[]
+    for sx in (-1, 1), sy in (-1, 1), sz in (-1, 1), i in 0:(n - 1), j in 0:(n - 1 - i)
+        l = n - 1 - i - j
+        corner(a, b, c) = index((sx * (i + a), sy * (j + b), sz * (l + c)))
+        faces = [[corner(1, 0, 0), corner(0, 1, 0), corner(0, 0, 1)]]
+        l > 0 && push!(faces, [corner(1, 1, -1), corner(0, 1, 0), corner(1, 0, 0)])
+        append!(triangles, sx * sy * sz > 0 ? faces : reverse.(faces))
+    end
+    volume = sum(det(reduce(hcat, xyz[t])) for t in triangles) / 6
+    return TriMesh(cbrt(4pi / 3 / volume) * reduce(hcat, xyz), reduce(hcat, triangles))
+end
+
+closed_rwg(mesh) = build_rwg(mesh; allow_boundary=false, require_closed=true)
+relative(a, b) = norm(a - b) / norm(b)
+
+@testset "GMRES solves for both surface currents" begin
+    k = 1.0
+    mesh = sphere(2)
+    rwg = closed_rwg(mesh)
+    wave = make_plane_wave(Vec3(0, 0, k), 1.0, Vec3(1, 0, 0))
+    solve(eps_r, mu_r; options...) = solve_dielectric_sie_3d(
+        mesh, rwg, k, eps_r, wave; mur_in=mu_r, options...)
+    iterations = map(((4.0 + 0im, 1.0 + 0im), (1.0 + 0im, 4.0 + 0im))) do medium
+        direct = solve(medium...)
+        loose = solve(medium...; solver=:gmres, tol=1e-4)
+        @test relative(loose.J, direct.J) < 1e-3
+        @test relative(loose.M, direct.M) < 1e-3
+        tight = solve(medium...; solver=:gmres)
+        @test relative(tight.J, direct.J) < 1e-7
+        @test relative(tight.M, direct.M) < 1e-7
+        @test tight.A * [tight.J; tight.M] ≈ tight.rhs rtol=1e-6
+        tight.stats.niter
+    end
+    # Exchanging electric and magnetic quantities does not change the effort.
+    @test iterations[1] == iterations[2]
+end
+
+end # module DielectricSolverTests

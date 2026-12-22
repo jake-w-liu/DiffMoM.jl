@@ -254,6 +254,12 @@ Müller; PMCHWT stores a $0\times0$ placeholder and the matvec skips the Gram
 contribution. The `Dielectric 3D SIE assembly/solve` testset owns the current
 dense/matrix-free comparison tolerance.
 
+Because $\mathbf{M}$ is larger than $\mathbf{J}$ by about the wave impedance, a
+residual in the original units says little about the magnetic current.
+`solve_dielectric_sie_3d(...; solver=:gmres)` therefore iterates on
+$D A D$ with $D = \operatorname{diag}(1, \sqrt{|\eta_{\text{ext}}\eta_{\text{int}}|})$ and
+returns the currents and the operator in their original units.
+
 ---
 
 ## 9. Worked Example

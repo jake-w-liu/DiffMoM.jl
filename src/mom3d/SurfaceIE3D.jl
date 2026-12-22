@@ -1523,11 +1523,21 @@ end
     return output
 end
 
-function LinearAlgebra.mul!(y::AbstractVector{ComplexF64},
-                            A::MatrixFreeDielectricSIE3D,
-                            x::AbstractVector{ComplexF64},
-                            alpha_scale::Number,
-                            beta_scale::Number)
+LinearAlgebra.mul!(y::AbstractVector{ComplexF64},
+                   A::MatrixFreeDielectricSIE3D,
+                   x::AbstractVector{ComplexF64},
+                   alpha_scale::Number,
+                   beta_scale::Number) =
+    _dielectric_sie_product_3d!(y, A, x, alpha_scale, beta_scale, 1.0)
+
+# y = alpha D A D x + beta y with D = 1 for J and the E-rows and D = impedance
+# for M and the H-rows.
+function _dielectric_sie_product_3d!(y::AbstractVector{ComplexF64},
+                                     A::MatrixFreeDielectricSIE3D,
+                                     x::AbstractVector{ComplexF64},
+                                     alpha_scale::Number,
+                                     beta_scale::Number,
+                                     impedance::Float64)
     N2 = size(A, 1)
     N = div(N2, 2)
     length(x) == N2 || throw(DimensionMismatch("x length must be $N2."))
@@ -1541,6 +1551,7 @@ function LinearAlgebra.mul!(y::AbstractVector{ComplexF64},
     lock(A.work_lock)
     try
         _copy_block_inputs_3d!(A.work_J, A.work_M, x)
+        isone(impedance) || (A.work_M .*= impedance)
 
         # E-row: c_ze_ext Ze_ext J + c_ze_int Ze_int J
         #        - (c_ze_ext K_ext + c_ze_int K_int) M + c_g_e Gram M
@@ -1570,7 +1581,7 @@ function LinearAlgebra.mul!(y::AbstractVector{ComplexF64},
             v = _surface_sie_block_sum_3d(A, j, false)
             idx = N + j
             y[idx] = _surface_sie_scaled_output_3d(
-                v, y[idx], alpha_scale, beta_scale, overwrite, idx)
+                v, y[idx], impedance * alpha_scale, beta_scale, overwrite, idx)
         end
     finally
         unlock(A.work_lock)
@@ -1588,6 +1599,23 @@ function Base.:*(A::MatrixFreeDielectricSIE3D, x::AbstractVector)
     mul!(y, A, _complex_vector_input(x))
     return y
 end
+
+# M and the E-rows are larger than J and the H-rows by the wave impedance. GMRES
+# takes one norm over all of them, so it solves this balanced system.
+struct _BalancedDielectricSIE3D{TA<:MatrixFreeDielectricSIE3D} <: AbstractMatrix{ComplexF64}
+    operator::TA
+    impedance::Float64
+end
+
+_BalancedDielectricSIE3D(A::MatrixFreeDielectricSIE3D) = _BalancedDielectricSIE3D(
+    A, sqrt(abs(A.exterior.eta)) * sqrt(abs(A.interior.eta)))
+
+Base.size(A::_BalancedDielectricSIE3D) = size(A.operator)
+
+LinearAlgebra.mul!(y::AbstractVector{ComplexF64},
+                   A::_BalancedDielectricSIE3D,
+                   x::AbstractVector{ComplexF64}) =
+    _dielectric_sie_product_3d!(y, A.operator, x, true, false, A.impedance)
 
 """
     assemble_dielectric_sie_3d(mesh, rwg, k0, epsr_in;
@@ -1650,7 +1678,9 @@ end
 
 Solve a dense PMCHWT/Muller dielectric SIE system. `rhs` may be either a
 length-`2N` vector or a `PlaneWaveExcitation`. Set `solver=:gmres` to use the
-matrix-free operator instead of forming the dense matrix.
+matrix-free operator instead of forming the dense matrix. GMRES measures `M` and
+the magnetic rows in units of the wave impedance, so `tol` holds for both
+currents.
 """
 function solve_dielectric_sie_3d(mesh::TriMesh, rwg::RWGData, k0::Real,
                                  epsr_in, rhs::AbstractVector{<:Number};
@@ -1666,7 +1696,7 @@ function solve_dielectric_sie_3d(mesh::TriMesh, rwg::RWGData, k0::Real,
                                  area_tol_rel::Float64=1e-12,
                                  tol::Float64=1e-8,
                                  maxiter::Int=200,
-                                 memory::Int=20,
+                                 memory::Int=100,
                                  verbose::Bool=false,
                                  check_gmres_convergence::Bool=true,
                                  max_work_bytes::Integer=_default_max_dense_payload_bytes(),
@@ -1728,8 +1758,12 @@ function solve_dielectric_sie_3d(mesh::TriMesh, rwg::RWGData, k0::Real,
             max_adjacency_pairs=max_adjacency_pairs,
             max_near_pairs=max_near_pairs,
         )
+        balanced = _BalancedDielectricSIE3D(A)
+        magnetic = (rwg.nedges + 1):(2 * rwg.nedges)
+        balanced_rhs = copy(rhsv)
+        balanced_rhs[magnetic] .*= balanced.impedance
         x, stats = solve_gmres(
-            A, rhsv;
+            balanced, balanced_rhs;
             memory=memory,
             tol=tol,
             maxiter=maxiter,
@@ -1737,6 +1771,8 @@ function solve_dielectric_sie_3d(mesh::TriMesh, rwg::RWGData, k0::Real,
             check_gmres_convergence=check_gmres_convergence,
             check_true_residual=check_gmres_convergence,
         )
+        x[magnetic] .*= balanced.impedance
+        _assert_finite_linear_vector(x, "dielectric SIE GMRES solution")
         J, M = _split_surface_currents_3d(x, rwg.nedges)
         return DielectricSIEResult3D(copy(J), copy(M), A, rhsv, nothing,
                                      :gmres, stats,
@@ -1758,7 +1794,7 @@ function solve_dielectric_sie_3d(mesh::TriMesh, rwg::RWGData, k0::Real,
                                  area_tol_rel::Float64=1e-12,
                                  tol::Float64=1e-8,
                                  maxiter::Int=200,
-                                 memory::Int=20,
+                                 memory::Int=100,
                                  verbose::Bool=false,
                                  check_gmres_convergence::Bool=true,
                                  max_work_bytes::Integer=_default_max_dense_payload_bytes(),

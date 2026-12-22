@@ -309,6 +309,7 @@ const FULL_REFERENCE_AFTER_CORE = [
     "test_gap_sources.jl",
     "test_surface_fields.jl",
     "test_dielectric_kernel.jl",
+    "test_dielectric_solver.jl",
     "test_periodic_close_images.jl",
     "test_periodic_cells.jl",
     "test_monopole_fields.jl",
