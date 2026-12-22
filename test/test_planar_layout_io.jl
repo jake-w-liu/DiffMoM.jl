@@ -171,6 +171,20 @@ end
     @test polygon.vertices≈1e-3curve
 end
 
+@testset "DXF entities with missing coordinates" begin
+    corners(kind,n)="0\n$kind\n8\nCu\n"*join("$(10+j)\n$x\n$(20+j)\n$y\n" for (j,(x,y)) in zip(0:n-1,((5,5),(6,5),(5,6),(6,6))))
+    for kind in ("SOLID","TRACE","3DFACE")
+        # A triangle has three corners only.
+        @test only(layout_test_polygons(corners(kind,3))).vertices≈1e-3*[5 6 5;5 5 6]
+        @test_throws ArgumentError layout_test_polygons(corners(kind,2))
+        @test_throws ArgumentError layout_test_polygons(corners(kind,3)*"13\n6\n")
+    end
+    @test only(layout_test_polygons(corners("SOLID",4))).vertices≈1e-3*[5 6 6 5;5 5 6 6]
+    @test_throws ArgumentError layout_test_polygons("0\nCIRCLE\n8\nCu\n40\n1\n";circle_segments=8)
+    @test_throws ArgumentError layout_test_polygons("0\nPOLYLINE\n8\nCu\n66\n1\n70\n1\n"*layout_test_vertex(1,1)*
+        "0\nVERTEX\n8\nCu\n10\n2\n"*layout_test_vertex(2,2)*"0\nSEQEND\n")
+end
+
 @testset "GDSII/DXF physical layout import" begin
     mktempdir() do dir
         file=layout_test_gds(joinpath(dir,"line.gds"))

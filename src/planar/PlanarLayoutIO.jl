@@ -292,6 +292,12 @@ _dxf_field(row,code,default=nothing)=begin
     i=findfirst(p->p[1]==code,row); i===nothing ? default : row[i][2]
 end
 _dxf_number(row,code,default=0.)=parse(Float64,_dxf_field(row,code,string(default)))
+# Point number j of an entity. A missing coordinate must not become zero.
+function _dxf_point(row,j=0)
+    x,y=_dxf_field(row,10+j),_dxf_field(row,20+j)
+    (x===nothing || y===nothing) && throw(ArgumentError("DXF $(row[1][2]) lacks a coordinate"))
+    return [parse(Float64,x),parse(Float64,y)]
+end
 
 function _dxf_arc_points(a,b,bulge,tolerance;
         max_bytes::Integer=_default_max_dense_payload_bytes())
@@ -408,7 +414,7 @@ function read_dxf(path::AbstractString;unit_m=nothing,curve_tolerance=nothing,ci
                     _dxf_number(v,40,start_width/unit)*unit==constant &&
                         _dxf_number(v,41,end_width/unit)*unit==constant ||
                         throw(ArgumentError("variable-width DXF polyline requires a varying-width path adapter"))
-                    push!(points,[_dxf_number(v,10),_dxf_number(v,20)]); push!(bulges,_dxf_number(v,42))
+                    push!(points,_dxf_point(v)); push!(bulges,_dxf_number(v,42))
                     i+=1
                 end
                 i<=length(entities) && entities[i][1][2]=="SEQEND" || throw(ArgumentError("DXF POLYLINE lacks SEQEND"))
@@ -429,12 +435,14 @@ function read_dxf(path::AbstractString;unit_m=nothing,curve_tolerance=nothing,ci
                 _layout_polygon!(polygons,layer,hcat(vertices...),max_elements)
             end
         elseif kind=="CIRCLE"
-            center=unit*[_dxf_number(row,10),_dxf_number(row,20)]
+            center=unit*_dxf_point(row)
             _layout_polygon!(polygons,layer,_layout_circle(center,_dxf_number(row,40)*unit,curve_tolerance;segments=circle_segments,max_bytes),max_elements)
         elseif kind in ("SOLID","TRACE","3DFACE")
             all(j->_dxf_number(row,30+j)==0,0:3) || throw(ArgumentError("nonplanar DXF filled face"))
-            vertices=hcat([unit*[_dxf_number(row,10+j),_dxf_number(row,20+j)] for j in 0:3]...)
-            if kind in ("SOLID","TRACE"); vertices=vertices[:,[1,2,4,3]]; end
+            # Without a fourth corner the entity is a triangle.
+            triangle=_dxf_field(row,13)===nothing && _dxf_field(row,23)===nothing
+            corners=triangle ? (0:2) : kind=="3DFACE" ? (0:3) : [0,1,3,2]
+            vertices=unit*reduce(hcat,[_dxf_point(row,j) for j in corners])
             _layout_polygon!(polygons,layer,vertices,max_elements)
         elseif kind in ("TEXT","MTEXT","DIMENSION","POINT")
             push!(annotations,(;kind=Symbol(lowercase(kind)),layer,
