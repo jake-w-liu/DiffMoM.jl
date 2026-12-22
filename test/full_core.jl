@@ -5219,7 +5219,7 @@ mie_subprocess_load_path = join(
     ("@", "@stdlib"), Sys.iswindows() ? ';' : ':')
 mie_boolean_stderr = IOBuffer()
 mie_boolean_command = addenv(
-    `$(Base.julia_cmd()) --project=$(joinpath(@__DIR__, "..")) --startup-file=no $mie_validation_script`,
+    `$(Base.julia_cmd()) --project=$(dirname(Base.active_project())) --startup-file=no $mie_validation_script`,
     "JULIA_LOAD_PATH" => mie_subprocess_load_path,
     "DDA_MIE_EFFECTIVE_A" => "treu",
     "DDA_MIE_NSIDE" => "0",
@@ -5242,7 +5242,7 @@ mie_artifact_names = (
 )
 mktempdir() do output_directory
     output_command = addenv(
-        `$(Base.julia_cmd()) --project=$(joinpath(@__DIR__, "..")) --startup-file=no $mie_validation_script`,
+        `$(Base.julia_cmd()) --project=$(dirname(Base.active_project())) --startup-file=no $mie_validation_script`,
         "JULIA_LOAD_PATH" => mie_subprocess_load_path,
         "DDA_MIE_EFFECTIVE_A" => "false",
         "DDA_MIE_NSIDE" => "3",

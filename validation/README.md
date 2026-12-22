@@ -3,6 +3,12 @@
 This directory contains the public reproducibility and cross-validation scripts
 for `DiffMoM.jl`.
 
+Most programs need CSV and DataFrames in your default environment:
+
+```bash
+julia -e 'import Pkg; Pkg.add(["CSV", "DataFrames"])'
+```
+
 Run these workflows from the package root in the following order:
 
 ```bash

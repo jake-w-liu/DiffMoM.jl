@@ -61,6 +61,14 @@ julia --project=. examples/01_pec_plate_basics.jl
 julia --project=. examples/08_solve_scattering_workflow.jl
 ```
 
+Many other programs in `examples/` and `validation/` read or write tables with
+CSV and DataFrames. The package does not need these two, so add them to your
+default environment once:
+
+```bash
+julia -e 'import Pkg; Pkg.add(["CSV", "DataFrames"])'
+```
+
 Minimal dense EFIE assembly:
 
 ```julia

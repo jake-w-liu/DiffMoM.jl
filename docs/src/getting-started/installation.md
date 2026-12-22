@@ -44,6 +44,14 @@ This resolves the dependencies declared by `Project.toml` within its compatibili
 bounds. The package does not commit a manifest, so a fresh checkout resolves a
 compatible environment for the active Julia version.
 
+Many programs in `examples/` and `validation/` also read or write tables with
+CSV and DataFrames, which the package itself does not need. Add both to your
+default environment once:
+
+```bash
+julia -e 'import Pkg; Pkg.add(["CSV", "DataFrames"])'
+```
+
 ---
 
 ## 3) Install as a Dependency (Alternative)
@@ -112,7 +120,8 @@ target paper-specific directories.
 
 ## Troubleshooting
 
-- **`Package ... not found`**: run `Pkg.instantiate()` in the same project.
+- **`Package ... not found`**: run `Pkg.instantiate()` in the same project. For
+  CSV and DataFrames, see Section 2.
 - **Slow first run**: Julia compiles methods on first execution.
 - **Plot backend errors**: install a plotting-capable environment (headless CI
   may need an alternative backend).

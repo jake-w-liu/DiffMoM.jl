@@ -18,7 +18,7 @@ using CSV
 using DataFrames
 using DiffMoM
 
-Aqua.test_all(DiffMoM; stale_deps=(ignore=[:CSV, :DataFrames, :JSON],))
+Aqua.test_all(DiffMoM)
 
 # Reviewed non-public implementation boundaries; new names fail this gate.
 # EzXML 1.2.3 documents StreamReader/XMLError as public but does not export them.
