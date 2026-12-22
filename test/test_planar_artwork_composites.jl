@@ -82,6 +82,11 @@ const font="XSIZE 2\nYSIZE 2\nOFFSET 1\nCHAR I\nLINE 1 0 1 2 P R .2\nECHAR\nCHAR
         @test 0<count(mask)<49^2
         @test mask==[DM._artwork_contains(shape,x,y) for x in points,y in points]
     end
+    # The vectors for the segments near a row serve for all 385 rows.
+    outline=DM._ArtworkSurface([(true,star(40;arcs=false));surface.parts[2:3]]);bounds=DM._artwork_bounds(outline)
+    xs,ys=((-192:192).+.3)./128,((-192:192).+.618)./128;mask=falses(385,385)
+    DM._artwork_mask_object!(mask,outline,xs,ys,bounds,true)
+    @test (@allocated DM._artwork_mask_object!(mask,outline,xs,ys,bounds,true))<20_000
 end
 @testset "Vector text full-mask equivalence and bounded raster allocations" begin
     mktempdir() do directory

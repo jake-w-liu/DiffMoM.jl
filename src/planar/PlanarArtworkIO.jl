@@ -340,18 +340,15 @@ _artwork_many_segments(::_ArtworkShape)=false
 _artwork_many_segments(s::_ArtworkRegion)=length(s.segments)>4
 _artwork_many_segments(s::_ArtworkSurface)=sum(p->length(p[2].segments),s.parts;init=0)>4
 _artwork_segment_range(segment)=(b=_artwork_bounds(segment);(b[3],b[4]))
-_artwork_segment_ranges(s::_ArtworkRegion)=map(_artwork_segment_range,s.segments)
-_artwork_segment_ranges(s::_ArtworkSurface)=[_artwork_segment_ranges(region) for (_,region) in s.parts]
-_artwork_between(s::_ArtworkRegion,ranges,low,high)=
-    _ArtworkRegion(s.segments[findall(r->r[1]<=high && low<=r[2],ranges)])
-function _artwork_between(s::_ArtworkSurface,ranges,low,high)
-    parts=[(dark,_artwork_between(region,r,low,high)) for ((dark,region),r) in zip(s.parts,ranges)]
-    return _ArtworkSurface(filter!(p->!isempty(p[2].segments),parts))
-end
+_artwork_regions(s::_ArtworkRegion)=[(true,s)]
+_artwork_regions(s::_ArtworkSurface)=s.parts
 function _artwork_mask_segments!(mask,shape,xs,ys,columns,rows,dark)
     (isempty(columns) || isempty(rows)) && return mask
-    leaf=_artwork_leaf(shape);ranges=_artwork_segment_ranges(leaf)
-    bottom,top=_artwork_bounds(leaf)[3:4];margin=1e-6*(top-bottom) # beyond all rounding
+    leaf=_artwork_leaf(shape);_,_,bottom,top=_artwork_bounds(leaf);margin=1e-6*(top-bottom) # beyond all rounding
+    regions=_artwork_regions(leaf);ranges=[map(_artwork_segment_range,region.segments) for (_,region) in regions]
+    # The segments near one row, in vectors that are used again for the next.
+    near=[(d,_ArtworkRegion(empty(region.segments))) for (d,region) in regions]
+    part=leaf isa _ArtworkRegion ? near[1][2] : _ArtworkSurface(empty(near));placed=_artwork_with_leaf(shape,part)
     leaf_y(i,j)=_artwork_leaf_y(shape,xs[i],ys[j])
     # Go along the direction in which the y coordinate of the leaf changes least.
     i0,i1,j0,j1=first(columns),last(columns),first(rows),last(rows);start=leaf_y(i0,j0)
@@ -359,9 +356,16 @@ function _artwork_mask_segments!(mask,shape,xs,ys,columns,rows,dark)
     for line in (along_rows ? rows : columns)
         a,b=along_rows ? ((i0,line),(i1,line)) : ((line,j0),(line,j1))
         low,high=minmax(leaf_y(a...),leaf_y(b...))
-        part=_artwork_with_leaf(shape,_artwork_between(leaf,ranges,low-margin,high+margin))
+        part isa _ArtworkSurface && empty!(part.parts)
+        for (k,(_,region)) in enumerate(regions)
+            segments=empty!(near[k][2].segments)
+            for (segment,range) in zip(region.segments,ranges[k])
+                range[1]<=high+margin && low-margin<=range[2] && push!(segments,segment)
+            end
+            part isa _ArtworkSurface && !isempty(segments) && push!(part.parts,near[k])
+        end
         for j in a[2]:b[2],i in a[1]:b[1]
-            _artwork_contains(part,xs[i],ys[j]) && (mask[i,j]=dark)
+            _artwork_contains(placed,xs[i],ys[j]) && (mask[i,j]=dark)
         end
     end
     return mask
