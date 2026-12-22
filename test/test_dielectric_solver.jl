@@ -83,4 +83,62 @@ end
     @test iterations[1] == iterations[2]
 end
 
+# ∫ g(r') dS' over a triangle for g singular at ξ in its plane: signed triangles
+# with one corner at ξ, where the area element removes the singularity.
+function singular_integral(g, xi, corners, normal)
+    nodes, weights = DiffMoM.gauss_legendre(48)
+    total = 0.0im
+    for (a, b) in zip(corners, circshift(corners, -1))
+        area2 = dot(cross(a - xi, b - xi), normal)
+        for (x, wx) in zip(nodes, weights), (y, wy) in zip(nodes, weights)
+            t, s = (1 + x) / 2, (1 + y) / 2
+            total += wx * wy / 4 * area2 * t * g(xi + t * ((1 - s) * (a - xi) + s * (b - xi)))
+        end
+    end
+    return total
+end
+
+@testset "Integrals of a decaying wave over a triangle" begin
+    corners = [Vec3(0, 0, 0), Vec3(1, 0.1, 0), Vec3(0.3, 0.9, 0.2)]
+    normal = normalize(cross(corners[2] - corners[1], corners[3] - corners[1]))
+    inside = sum(corners) / 3 + 0.15 * (corners[1] - corners[3])
+    beside = 0.6 * (corners[1] + corners[2]) - 0.2 * corners[3]
+    for k in (1.5 - 1.0im, 4.0 - 9.0im), xi in (inside, beside), h in (0.0, 0.4, -0.4)
+        P = xi + h * normal
+        wave(r) = cis(-k * norm(P - r)) / norm(P - r)
+        potential, moment, height =
+            DiffMoM._decaying_source_integrals(P, corners..., k)
+        @test height ≈ h * normal atol=1e-15
+        @test potential ≈ singular_integral(wave, xi, corners, normal) rtol=1e-5
+        expected = [singular_integral(r -> (r - xi)[i] * wave(r), xi, corners, normal) for i in 1:3]
+        @test norm(moment - expected) < 1e-5 * abs(potential)
+    end
+end
+
+# Extinction and absorption cross section and amplitudes of the Mie series.
+function mie_reference(k, eps_r)
+    nodes, weights = DiffMoM.gauss_legendre(24)
+    amplitudes = [mie_s1s2_dielectric(k, x, eps_r) for x in nodes]
+    scattering = 2pi / k^2 * sum(weights .* [(abs2(a) + abs2(b)) / 2 for (a, b) in amplitudes])
+    forward, _ = mie_s1s2_dielectric(k, 1.0, eps_r)
+    extinction = 4pi / k^2 * abs(real(forward))
+    return extinction, extinction - scattering
+end
+
+@testset "The skin depth may be much smaller than a triangle" begin
+    k = 1.0
+    mesh = sphere(2)
+    rwg = closed_rwg(mesh)
+    wave = make_plane_wave(Vec3(0, 0, k), 1.0, Vec3(1, 0, 0))
+    ahead = SphGrid([0.0; 0.0; 1.0;;], [0.0], [0.0], [1.0])
+    for eps_r in (1.0 - 1e3im, 1.0 - 1e5im)
+        result = solve_dielectric_sie_3d(mesh, rwg, k, eps_r, wave)
+        extinction, absorption = mie_reference(k, eps_r)
+        far = farfield_dielectric_sie_3d(mesh, rwg, result, ahead)
+        @test 4pi / k * abs(imag(far[1, 1])) ≈ extinction rtol=0.01
+        power = absorbed_power_dielectric_sie_3d(mesh, rwg, result)
+        @test 2 * 376.730313668 * power ≈ absorption rtol=0.08
+    end
+end
+
 end # module DielectricSolverTests

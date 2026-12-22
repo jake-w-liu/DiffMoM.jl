@@ -18,7 +18,8 @@ const cases = [
     "a large sheet beside a small one" => (together(
         make_rect_plate(1.0, 1.0, 1, 2),
         shifted(make_rect_plate(0.05, 0.05, 3, 3), [0.1, 0.03, 0.004])), 2pi),
-    "a closed box in a lossy medium" => (box(0.3, 0.2, 0.4), 2pi * (1 - 0.3im)),
+    "a closed box in a lossy medium" => (box(0.3, 0.2, 0.4), 2pi * (1 - 0.1im)),
+    "a wave that decays within a triangle" => (box(0.3, 0.2, 0.4), 2pi * (1 - 2im)),
     # Four plates meet at the z axis.
     "a junction" => (TriMesh([0 0 0.3 0.3 -0.3 -0.3 0 0 0 0;
                               0 0 0 0 0 0 0.3 0.3 -0.3 -0.3;
@@ -32,8 +33,8 @@ basis(name, mesh) = occursin("Bloch", name) ?
     build_rwg(mesh; allow_junctions=true)
 
 # Entry (m, n) from the values of its own two functions at every quadrature point. The
-# static part of a close pair is the mean of two orders, each with the exact integral over
-# one of the triangles.
+# static part of a close pair, or the whole wave if it decays, is the mean of two orders,
+# each with the exact integral over one of the triangles.
 function direct_entry(c, m, n)
     vertices(t) = ntuple(i -> Vec3(c.mesh.xyz[:, c.mesh.tri[i, t]]), 3)
     # Apart from the phase of each side, all functions are real.
@@ -41,15 +42,14 @@ function direct_entry(c, m, n)
     f(j, r, t) = real(eval_rwg(c.rwg, j, r, t) / phase(j, t))
     divergence(j, t) = real(div_rwg(c.rwg, j, t) / phase(j, t))
     # ∫ [f_i(r)⋅f_j(r') - charge] / |r - r'| dS' at each point r of an outer rule on `ti`
-    function static(i, ti, j, tj, charge)
+    function exact(wave, i, ti, j, tj, charge)
         a, b = vertices(ti), vertices(tj)
         nodes, weights = D._CLOSE_CELL_RULES[1]
         slope = divergence(j, tj) / 2
         D._sum_close_panels(0.0 + 0im, a, b, triangle_normal(c.mesh, tj)) do p, q, center, jac
             jac * sum(eachindex(weights)) do point
                 r = p + nodes[point][1] * (q - p) + nodes[point][2] * (center - p)
-                scalar, moment, height = D._analytical_integral_1overR_unchecked(
-                    zero(Vec3), (b .- Ref(r))..., Val(true))
+                scalar, moment, height = D._source_integrals(wave, (b .- Ref(r))...)
                 source = scalar * f(j, r - height, tj) + slope * moment
                 weights[point] * (dot(f(i, r, ti), source) - charge * scalar)
             end
@@ -59,16 +59,18 @@ function direct_entry(c, m, n)
     for tm in c.tri_ids[:, m], tn in c.tri_ids[:, n]
         charge = divergence(m, tm) * divergence(n, tn) / c.k^2
         close = D._near_panels(c, tm, tn)
+        areas = c.areas[tm], c.areas[tn]
+        decays = D._decays_on_panel(c.k, max(areas...))
         points, weights = close ? (c.quad_pts_hi, c.wq_hi) : (c.quad_pts, c.wq)
         kernel = close ? D._greens_smooth_unchecked : D._greens_unchecked
-        areas = c.areas[tm], c.areas[tn]
-        part = 4prod(areas) * sum(
+        part = close && decays ? 0.0im : 4prod(areas) * sum(
             weights[p] * weights[q] * kernel(r, s, c.k) * (dot(f(m, r, tm), f(n, s, tn)) - charge)
             for (p, r) in enumerate(points[tm]), (q, s) in enumerate(points[tn]))
         if close
             share = areas[2]^2 / (areas[1]^2 + areas[2]^2)
-            part += (share * static(m, tm, n, tn, charge) +
-                     (1 - share) * static(n, tn, m, tm, charge)) / 4pi
+            wave = decays ? c.k : nothing
+            part += (share * exact(wave, m, tm, n, tn, charge) +
+                     (1 - share) * exact(wave, n, tn, m, tm, charge)) / 4pi
         end
         total += conj(phase(m, tm)) * phase(n, tn) * part
     end

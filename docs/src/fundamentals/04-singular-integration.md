@@ -182,6 +182,16 @@ It cancels in the field of the gap. This requires equal meshes on both sheets,
 because the basis functions of two different meshes cannot represent equal and
 opposite currents.
 
+### 4.5 Strongly Damped Waves
+
+In a lossy medium the wave can decay within a triangle, and $G_{\text{smooth}}$ is
+then not smooth. If $-\operatorname{Im}(k)\sqrt{A}$ exceeds 0.3 for the larger
+triangle, the rule of Section 4.2 therefore takes the whole wave $e^{-ikR}/R$ in the
+place of $1/R$, and nothing remains for Section 4.1. `_decaying_source_integrals`
+reduces both source integrals to smooth integrals along the three edges.
+[Dielectric surface equations](../formulations/04-dielectric-sie.md) lists the errors
+for strongly lossy spheres.
+
 ---
 
 ## 5. Direct Calls
@@ -287,6 +297,7 @@ julia --project=. -e 'using Pkg; Pkg.test()'
 | Smooth split kernel | `src/basis/Greens.jl` | `greens_smooth` |
 | Analytical `∫ 1/R` over triangle | `src/assembly/SingularIntegrals.jl` | `analytical_integral_1overR` |
 | Integrals over a close pair | `src/assembly/SingularIntegrals.jl` | `_close_moments` |
+| Source integrals of a damped wave | `src/assembly/SingularIntegrals.jl` | `_decaying_source_integrals` |
 | Entry of two basis functions from these integrals | `src/assembly/SingularIntegrals.jl` | `_moment_entry` |
 | The same for one pair of basis functions | `src/assembly/SingularIntegrals.jl` | `self_cell_contribution`, `adjacent_cell_contribution` |
 | Selection of close pairs | `src/assembly/EFIE.jl` | `_near_panels`, `_efie_pair_moments` |

@@ -601,6 +601,68 @@ function _sum_close_panels(f::F, total, a, b, normal) where {F}
     return _sum_close_polygon(f, total, polygon, count)
 end
 
+# The Green function without its static part is smooth on a triangle only if the
+# wave decays little there. Beyond this limit of `-imag(k) * sqrt(area)` the
+# source integral covers the whole wave.
+const _DECAY_LIMIT = 0.3
+_decays_on_panel(k, area) = -imag(k) * sqrt(area) > _DECAY_LIMIT
+
+# Positive half of the Gauss-Legendre rule with six points.
+const _EDGE_NODES = ((0.2386191860831969, 0.4679139345726910),
+                     (0.6612093864662645, 0.3607615730481386),
+                     (0.9324695142031521, 0.1713244923791704))
+const _EDGE_PANEL_LENGTH = 2.0
+
+"""
+Integrals of `w = e^{-ikR}/R` over the flat triangle `(V1, V2, V3)` with the
+distance `R` from `P`: `∫ w dS'` and `∫ (r' - ξ) w dS'` with the projection `ξ` of
+`P`, followed by the vector `P - ξ`.
+
+In polar coordinates about `ξ` the radial part of the first integral is
+elementary, and the divergence theorem gives the second one, so both are integrals
+along the edges:
+
+    ∫ w dS'          = ∮ (e^{-ik|h|} - e^{-ikR})/(ik) dφ
+    ∫ (r' - ξ) w dS' = (i/k) ∮ n_edge e^{-ikR} dl
+
+This holds however fast the wave decays. With `s = R0 sinh(u)` along an edge at the
+distance `R0` from `P`, the integrands are smooth in `u`.
+"""
+function _decaying_source_integrals(P::Vec3, V1::Vec3, V2::Vec3, V3::Vec3, k)
+    normal = cross(V2 - V1, V3 - V1)
+    normal /= norm(normal)
+    h = dot(P - V1, normal)
+    height = h * normal
+    abs_h = abs(h)
+    ik = im * k
+    potential = zero(ik)
+    moment = zero(ik) * V1
+    for (A, B) in ((V1, V2), (V2, V3), (V3, V1))
+        edge = B - A
+        len = norm(edge)
+        along = edge / len
+        outward = cross(along, normal)
+        offset = A - (P - height)
+        d = dot(offset, outward)
+        s = dot(offset, along)
+        R0 = hypot(d, h, eps(len))
+        u0, u1 = asinh(s / R0), asinh((s + len) / R0)
+        panels = max(1, ceil(Int, (u1 - u0) / _EDGE_PANEL_LENGTH))
+        half = (u1 - u0) / (2panels)
+        radial = wave = zero(ik)
+        for panel in 1:panels, (node, weight) in _EDGE_NODES, x in (-node, node)
+            R = R0 * cosh(u0 + (2panel - 1 + x) * half)
+            phase = ik * (R - abs_h)
+            mean = iszero(phase) ? one(phase) : -expm1(-phase) / phase
+            radial += weight * mean * R / (R + abs_h)
+            wave += weight * exp(-ik * R) * R
+        end
+        potential += half * d * radial
+        moment += half * wave * outward
+    end
+    return exp(-ik * abs_h) * potential, (im / k) * moment, height
+end
+
 # Outer rules of `_close_moments`: nodes and weights with 7, 28 and 112 points.
 const _CLOSE_CELL_RULES = map(tri_quad_rule, (7, 28, 112))
 
@@ -656,31 +718,40 @@ end
 #     small difference, which is the field in the gap.
 # The potential of a small triangle varies rapidly over a large one. The squared
 # areas as weights leave the numerical integral to the smaller triangle if the
-# sizes differ much. The smooth rest of G keeps the product rule.
+# sizes differ much. The smooth rest of G keeps the product rule. If the wave
+# decays within a triangle, all of G takes the place of its static part.
 function _close_moments(a, b, normal_a, normal_b, test, src, r0, s0, area_a, area_b,
                         w, k, shift::Vec3=zero(Vec3))
-    smooth = _product_moments(_greens_smooth_unchecked, test, src, w, r0, s0, k, shift)
     rule = _CLOSE_CELL_RULES[length(w) <= 7 ? 1 : length(w) <= 28 ? 2 : 3]
     share = inv(1 + (area_a / area_b)^2)
-    static = share * _close_static_moments(a, b, normal_b, rule, r0, s0) +
-             (1 - share) * _exchange_triangles(
-                 _close_static_moments(b, a, normal_a, rule, s0, r0))
-    return static / (4π) + smooth * (4 * area_a * area_b)
+    both_orders(kernel) =
+        share * _close_outer_moments(kernel, a, b, normal_b, rule, r0, s0) +
+        (1 - share) * _exchange_triangles(
+            _close_outer_moments(kernel, b, a, normal_a, rule, s0, r0))
+    _decays_on_panel(k, max(area_a, area_b)) && return both_orders(k) / (4π)
+    smooth = _product_moments(_greens_smooth_unchecked, test, src, w, r0, s0, k, shift)
+    return both_orders(nothing) / (4π) + smooth * (4 * area_a * area_b)
 end
 
-# The eight integrals of 1/R with the outer rule on the triangle `a` and the exact
-# integral over `b`, which needs the scalar integral and the first moment of 1/R.
-# The outer rule covers `a`, cut along the projected edges of `b`, where the
+# Integrals over the triangle (a, b, c) for a point at the origin: of 1/R without a
+# kernel, and of exp(-ikR)/R for the wavenumber k as the kernel.
+@inline _source_integrals(::Nothing, a, b, c) =
+    _analytical_integral_1overR_unchecked(zero(Vec3), a, b, c, Val(true))
+@inline _source_integrals(k, a, b, c) =
+    _decaying_source_integrals(zero(Vec3), a, b, c, k)
+
+# The eight integrals of this kernel with the outer rule on the triangle `a` and the
+# exact integral over `b`, which needs the scalar integral and the first moment of the
+# kernel. The outer rule covers `a`, cut along the projected edges of `b`, where the
 # potential bends when the triangles almost coincide.
-@inline function _close_static_moments(a, b, normal, (nodes, weights), r0, s0)
-    init = zero(SVector{8,Float64})
+@inline function _close_outer_moments(kernel, a, b, normal, (nodes, weights), r0, s0)
+    init = zero(SVector{8,isnothing(kernel) ? Float64 : ComplexF64})
     return _sum_close_panels(init, a, b, normal) do p, q, center, jac
         panel = init
         @inbounds for i in eachindex(weights)
             u, v = nodes[i]
             r = p + u * (q - p) + v * (center - p)
-            S, moment, height = _analytical_integral_1overR_unchecked(
-                zero(Vec3), b[1] - r, b[2] - r, b[3] - r, Val(true))
+            S, moment, height = _source_integrals(kernel, b[1] - r, b[2] - r, b[3] - r)
             source = S * ((r - s0) - height) + moment
             x = r - r0
             panel += _pair_moments(S, S * x, source, dot(x, source)) * weights[i]

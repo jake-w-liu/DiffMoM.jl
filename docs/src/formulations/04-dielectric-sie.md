@@ -157,6 +157,18 @@ The kernel $\nabla G$ grows as $1/R^2$, so a product rule fails for triangles th
 
 Triangles that do not touch but lie closer than their own size are treated in the same way. All other pairs use the product rule `quad_order` (default 3). The available rules are restricted to the package's quadrature orders (1, 3, 4, 7, 28, 112).
 
+### 4.4 Strongly Lossy Bodies
+
+In a strongly lossy body the wave decays within a fraction of a triangle, and the kernel without its static part is no longer smooth there. If $-\operatorname{Im}(k)\sqrt{A}$ exceeds 0.3 for a triangle of area $A$, the $T$ blocks of touching and close triangles therefore integrate the whole wave $e^{-ikR}/R$ over the source triangle. In polar coordinates the radial integral is elementary, and smooth integrals along the three edges remain, whatever the decay is.
+
+The mesh has to resolve the currents on the surface, but not the skin depth. For a sphere with $k_0 a = 1$ and 120 edges, the far field and the absorbed power deviate from the Mie series as follows:
+
+| $\varepsilon_r$ | Edge length / skin depth | Far field | Absorbed power |
+|---|---:|---:|---:|
+| $1 - 30i$ | 2.5 | 0.2 % | 0.2 % |
+| $1 - 300i$ | 7.9 | 0.2 % | 1.0 % |
+| $1 - 10^4 i$ | 46 | 0.1 % | 1.9 % |
+
 ---
 
 ## 5. The Second-Kind Identity Residue ($\hat{\mathbf{n}}\times$ Gram)
