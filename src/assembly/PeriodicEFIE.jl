@@ -434,9 +434,10 @@ function _mesh_has_unitcell_boundary_edges(mesh::TriMesh, lattice::PeriodicLatti
 
     Nt = ntriangles(mesh)
     edge_record_count = Base.checked_mul(3, Nt)
-    BoundaryEdge = @NamedTuple{r1::Vec3, r2::Vec3}
+    BoundaryEdge = @NamedTuple{t::Int, r1::Vec3, r2::Vec3}
     raw_bytes = BigInt(edge_record_count) *
-                (sizeof(NTuple{2,Int}) + 2 * sizeof(BoundaryEdge))
+                (sizeof(NTuple{3,Int}) + 2 * sizeof(BoundaryEdge)) +
+                BigInt(Nt) * 2 * sizeof(Vec3)
     estimated_bytes = cld(5 * raw_bytes, 4)
     estimated_bytes <= typemax(Int) ||
         throw(ArgumentError(
@@ -444,14 +445,13 @@ function _mesh_has_unitcell_boundary_edges(mesh::TriMesh, lattice::PeriodicLatti
     _enforce_periodic_efie_cache_limit(
         Int(estimated_bytes), max_cache_bytes,
         "periodic boundary-edge workspace")
-    edge_records = Vector{NTuple{2,Int}}(undef, edge_record_count)
+    edge_records = Vector{NTuple{3,Int}}(undef, edge_record_count)
     record_idx = 1
     for t in 1:Nt
         for le in 1:3
             v1 = mesh.tri[le, t]
             v2 = mesh.tri[mod1(le + 1, 3), t]
-            key = v1 < v2 ? (v1, v2) : (v2, v1)
-            edge_records[record_idx] = key
+            edge_records[record_idx] = (minmax(v1, v2)..., t)
             record_idx += 1
         end
     end
@@ -463,7 +463,7 @@ function _mesh_has_unitcell_boundary_edges(mesh::TriMesh, lattice::PeriodicLatti
     while first_record <= edge_record_count
         next_edge = first_record + 1
         @inbounds while next_edge <= edge_record_count &&
-                        edge_records[next_edge] == edge_records[first_record]
+                        edge_records[next_edge][1:2] == edge_records[first_record][1:2]
             next_edge += 1
         end
         if next_edge != first_record + 1
@@ -471,19 +471,22 @@ function _mesh_has_unitcell_boundary_edges(mesh::TriMesh, lattice::PeriodicLatti
             continue
         end
 
-        va, vb = edge_records[first_record]
-        edge = (r1=_mesh_vertex(mesh, va), r2=_mesh_vertex(mesh, vb))
+        va, vb, t = edge_records[first_record]
+        edge = (; t, r1=_mesh_vertex(mesh, va), r2=_mesh_vertex(mesh, vb))
         flags = _boundary_side_flags(mesh, va, vb, x_edges, y_edges, tol_x, tol_y)
         foreach((side, on_side) -> on_side && push!(side, edge), sides, Tuple(flags))
         wide && push!(open_edges, edge)
         first_record = next_edge
     end
 
+    wide && _assert_no_image_overlap(
+        mesh, unique(edge.t for edge in open_edges), (lattice.dx, lattice.dy))
     xmin, xmax, ymin, ymax = sides
     return any(!isempty, _facing_boundary_edges(xmin, xmax, 2, tol_y)) ||
            any(!isempty, _facing_boundary_edges(ymin, ymax, 1, tol_x)) ||
            (wide && !isempty(_inner_image_contacts(
-               open_edges, (lattice.dx, lattice.dy), max(tol_x, tol_y))))
+               open_edges, (lattice.dx, lattice.dy),
+               max(tol_x, tol_y, _PERIOD_ROUNDING * min(lattice.dx, lattice.dy)))))
 end
 
 function _assert_boundary_touching_periodic_mesh_requires_bloch(mesh::TriMesh,

@@ -61,9 +61,12 @@ extends over a whole period marks the two cell edges itself. Metal that is narro
 the period along an axis has no edges to pair along it, because it does not meet its own
 image. Metal that is wider than the period, for example with staggered rows, is paired
 wherever it meets its own image. Edges at the cell edge that meet no metal of the other
-side are free edges of the conductor. If the width of the metal misses the period by less
-than `1e-5` of it, a warning suggests a larger tolerance. Coordinates from a file in
-single precision are the usual reason.
+side are free edges of the conductor. If the width of the metal misses the period, or an
+edge misses the edge of the image, by less than `1e-5` of the period, a warning suggests a
+larger tolerance. Coordinates from a file in single precision are the usual reason.
+
+Metal that overlaps its own image is an error. The mesh then holds more than one cell, or
+the period is too small.
 
 | Parameter | Default | Description |
 |-----------|---------|-------------|

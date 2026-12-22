@@ -155,12 +155,39 @@ end
         @test_throws ArgumentError assemble_Z_efie_periodic(mesh, build_rwg(mesh), K, lattice)
     end
 
+    # Rounded coordinates need a larger tolerance.
+    mesh = redrawn(t -> (t % 3 - 1, 2(t % 2)))
+    rounded = TriMesh(Float64.(Float32.(mesh.xyz)), mesh.tri)
+    @test (@test_logs (:warn, r"just miss the edges") match_mode=:any build_rwg_periodic(
+        rounded, lattice)).nedges < unknowns
+    @test build_rwg_periodic(rounded, lattice; boundary_atol_abs=1e-6).nedges == unknowns
+
     # Meshes that do not match inside the cell are an error, too.
     rows = [make_rect_plate(0.7, 0.1, columns, 1) for columns in (7, 6)]
     staggered = TriMesh(
         hcat(rows[1].xyz, rows[2].xyz .+ [0.35, 0.4, 0.0]),
         hcat(rows[1].tri, rows[2].tri .+ size(rows[1].xyz, 2)))
     @test_throws ArgumentError build_rwg_periodic(staggered, lattice)
+end
+
+@testset "Metal that overlaps its own image is an error" begin
+    d = 0.4
+    lattice = PeriodicLattice(d, d, 0.3, 0.0, K)
+    patch = make_rect_plate(0.2, 0.2, 2, 2)
+    two_patches = TriMesh(
+        hcat(patch.xyz .- [d / 2, 0, 0], patch.xyz .+ [d / 2, 0, 0]),
+        hcat(patch.tri, patch.tri .+ size(patch.xyz, 2)))
+    # Only the tips of this patch overlap.
+    side = 1.02d / sqrt(2)
+    turned = make_rect_plate(side, side, 3, 3)
+    turned = TriMesh([1 -1 0; 1 1 0; 0 0 1] ./ sqrt(2) * turned.xyz, turned.tri)
+    # Two cells of an array, two cells of a sheet, and patches larger than the period
+    for mesh in (two_patches, make_rect_plate(2d, d, 8, 4), make_rect_plate(2d, d, 7, 4),
+                 turned, make_rect_plate(1.3d, 0.2, 1, 1), make_rect_plate(300d, 300d, 3, 3))
+        @test_throws "overlaps its own periodic image" build_rwg_periodic(mesh, lattice)
+        @test_throws "overlaps its own periodic image" assemble_Z_efie_periodic(
+            mesh, build_rwg(mesh), K, lattice)
+    end
 end
 
 @testset "Displacement along the plane turns the phase of the other orders" begin

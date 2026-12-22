@@ -597,11 +597,53 @@ function _facing_boundary_edges(side_a, side_b, tangent::Int, tolerance::Float64
     return facing(side_a, side_b), facing(side_b, side_a)
 end
 
+# Two triangles of one plane have no common area if a side of either separates them.
+function _triangles_overlap(a, b, tolerance::Float64)
+    separates(own, other) = any(1:3) do i
+        p, q, r = own[i], own[mod1(i + 1, 3)], own[mod1(i + 2, 3)]
+        normal = Vec3(p[2] - q[2], q[1] - p[1], 0)
+        inward = copysign(1 / norm(normal), dot(normal, r - p)) * normal
+        return all(corner -> dot(inward, corner - p) <= tolerance, other)
+    end
+    return !separates(a, b) && !separates(b, a)
+end
+
+# Metal wider than the period must not cover its own image. If it does, a triangle at
+# its rim, moved by whole periods, overlaps another triangle.
+function _assert_no_image_overlap(mesh::TriMesh, rim, periods::NTuple{2,Float64})
+    tolerance = _PERIOD_ROUNDING * min(periods...)
+    corners(t) = _triangle_corners(mesh, t)
+    boxes = [(min.(corners(t)...), max.(corners(t)...)) for t in 1:ntriangles(mesh)]
+    for t in rim, s in eachindex(boxes)
+        (low, high), (image_low, image_high) = boxes[t], boxes[s]
+        max(low[3], image_low[3]) - min(high[3], image_high[3]) <= tolerance || continue
+        shifts = ntuple(2) do axis
+            from = (image_low[axis] - high[axis] + tolerance) / periods[axis]
+            to = (image_high[axis] - low[axis] - tolerance) / periods[axis]
+            return ceil(Int, from):floor(Int, to)
+        end
+        for m in shifts[1], n in shifts[2]
+            iszero(m) && iszero(n) && continue
+            shift = Vec3(m * periods[1], n * periods[2], 0)
+            _triangles_overlap(map(+, corners(t), (shift, shift, shift)), corners(s),
+                               tolerance) &&
+                throw(ArgumentError(
+                    "The metal overlaps its own periodic image. Either the mesh " *
+                    "holds more than one cell, or the period is too small."))
+        end
+    end
+    return nothing
+end
+
 # Metal wider than the period can meet its own image inside the cell, for example if
 # its rows are staggered. The result holds (i, j, m, n) for every open edge j that is
-# the open edge i moved by m periods along x and n periods along y.
+# the open edge i moved by m periods along x and n periods along y. Edges that miss
+# each other by more than the tolerance, but by no more than rounded coordinates
+# explain, stay open with a warning.
 function _inner_image_contacts(edges, periods::NTuple{2,Float64}, tolerance::Float64)
     contacts = NTuple{4,Int}[]
+    rounding = max(tolerance, _PERIOD_ROUNDING * min(periods...))
+    missed = 0
     for (j, b) in enumerate(edges)
         side = b.r2 - b.r1
         length = norm(side)
@@ -612,17 +654,27 @@ function _inner_image_contacts(edges, periods::NTuple{2,Float64}, tolerance::Flo
             (m, n) > (0, 0) || continue
             origin = b.r1 - Vec3(m * periods[1], n * periods[2], 0)
             s1, s2 = dot(a.r1 - origin, along), dot(a.r2 - origin, along)
-            max(norm(a.r1 - origin - s1 * along),
-                norm(a.r2 - origin - s2 * along)) <= tolerance || continue
+            distance = max(norm(a.r1 - origin - s1 * along),
+                           norm(a.r2 - origin - s2 * along))
+            distance <= rounding || continue
             low, high = minmax(s1, s2)
-            min(high, length) - max(low, 0.0) > tolerance || continue
-            max(abs(low), abs(high - length)) <= tolerance ||
+            min(high, length) - max(low, 0.0) > rounding || continue
+            mismatch = max(abs(low), abs(high - length))
+            mismatch <= rounding ||
                 throw(ArgumentError(
                     "The metal meets its own periodic image, but the edges of the " *
                     "two meshes do not match there."))
-            push!(contacts, (i, j, m, n))
+            if max(distance, mismatch) <= tolerance
+                push!(contacts, (i, j, m, n))
+            else
+                missed += 1
+            end
         end
     end
+    missed > 0 &&
+        @warn "$missed edge(s) of the metal just miss the edges of its periodic " *
+              "image, so they stay unconnected. If the coordinates are rounded, set " *
+              "boundary_atol_abs to connect them."
     return contacts
 end
 
@@ -679,7 +731,9 @@ that extends over a whole period marks the two cell edges itself. Metal that is
 narrower than the period along an axis has no edges to pair along it. If its width
 misses the period by less than `1e-5` of it, a warning asks for a larger tolerance,
 because rounded coordinates are then more likely than a gap. Metal wider than the
-period, for example with staggered rows, is paired wherever it meets its own image.
+period, for example with staggered rows, is paired wherever it meets its own image,
+with the same warning for edges that just miss each other. Metal that overlaps its own
+image is an error.
 
 `lattice` must provide finite fields `dx`, `dy`, `kx_bloch`, and `ky_bloch`,
 with positive periods. Numeric `boundary_atol_abs` values and
@@ -827,6 +881,8 @@ function build_rwg_periodic(mesh::TriMesh, lattice;
         end
     end
 
+    wide && _assert_no_image_overlap(
+        mesh, unique(edge.t for edge in open_edges), (dx, dy))
     xmin_edges, xmax_edges = _facing_boundary_edges(xmin_edges, xmax_edges, 2, tol_y)
     ymin_edges, ymax_edges = _facing_boundary_edges(ymin_edges, ymax_edges, 1, tol_x)
     phase_x = _periodic_rwg_bloch_phase(kx, dx)
@@ -846,10 +902,8 @@ function build_rwg_periodic(mesh::TriMesh, lattice;
         paired = Set(edge.edge_key for side in
                      (xmin_edges, xmax_edges, ymin_edges, ymax_edges) for edge in side)
         filter!(edge -> !(edge.edge_key in paired), open_edges)
-        contacts = _inner_image_contacts(open_edges, (dx, dy), max(tol_x, tol_y))
-        allunique(Iterators.flatten((i, j) for (i, j, _, _) in contacts)) ||
-            throw(ArgumentError("The metal overlaps its own periodic image."))
-        for (i, j, m, n) in contacts
+        for (i, j, m, n) in _inner_image_contacts(
+                open_edges, (dx, dy), max(tol_x, tol_y))
             ea, eb = open_edges[i], open_edges[j]
             phase = _periodic_rwg_bloch_phase(kx, m * dx) *
                     _periodic_rwg_bloch_phase(ky, n * dy)
