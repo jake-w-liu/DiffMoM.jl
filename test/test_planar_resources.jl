@@ -27,7 +27,8 @@ function _retained_planar_matrix_buffer_payload(prob, retain::Bool, payload::Int
         # A sampling probability of one records every allocation. Measure
         # whole matrix data buffers, independently of metadata and total-byte
         # counter variation, using the same required matrix payload.
-        Profile.Allocs.@profile sample_rate=1.0 solve_planar(prob, 8e9; retain_matrix=retain)
+        Profile.Allocs.@profile sample_rate=1.0 solve_planar(prob, 8e9;
+            method=:dense, retain_matrix=retain)
         return sum(a.size for a in Profile.Allocs.fetch().allocs
             if a.type===Profile.Allocs.BufferType && a.size==payload)
     finally
