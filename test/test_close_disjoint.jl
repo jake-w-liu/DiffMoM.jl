@@ -89,6 +89,39 @@ end
     end
 end
 
+# Beside a tilted triangle, in its plane up to rounding, the side of a point is
+# uncertain but does not matter. Faces of a turned box consist of such pairs.
+@testset "Turned flat faces need no extended precision" begin
+    a, b, c = Vec3(.1, .2, .3), Vec3(1., .4, .1), Vec3(.3, 1.2, .7)
+    area = norm(cross(b - a, c - a)) / 2
+    xi, w = tri_quad_rule(112)
+    allocated(p) = @allocated grad_analytical_integral_1overR(p, a, b, c)
+    # Sample 64 equal pieces of the triangle, upright and inverted ones.
+    pieces = [(sign, (i + (sign < 0)) / 8, (j + (sign < 0)) / 8)
+              for sign in (1, -1) for i in 0:7 for j in 0:7 if i + j + (sign < 0) < 8]
+    for (u, v) in ((2.5, -.5), (-.9, .4), (1.3, 1.6))
+        p = a + u * (b - a) + v * (c - a)
+        reference = -sum(pieces) do (sign, x, y)
+            sum(eachindex(w)) do q
+                r = p - (a + (x + sign * xi[q][1] / 8) * (b - a) +
+                             (y + sign * xi[q][2] / 8) * (c - a))
+                2area / 64 * w[q] * r / norm(r)^3
+            end
+        end
+        allocated(p)
+        @test grad_analytical_integral_1overR(p, a, b, c) ≈ reference rtol=1e-10
+        @test allocated(p) == 0
+    end
+    corners = [Float64(i >> d & 1) for d in 0:2, i in 0:7]
+    faces = [1 1 1 1 1 1 5 5 3 3 2 2; 3 4 2 6 5 7 6 8 7 8 4 8; 4 2 6 5 7 3 8 7 8 4 8 6]
+    turn = [2. -2. 1.; 1. 2. 2.; -2. -1. 2.] / 3
+    straight, turned = TriMesh(corners, faces), TriMesh(turn * corners .+ [.1, .7, -.3], faces)
+    matrix(mesh) = assemble_Z_mfie(mesh, build_rwg(mesh), k)
+    matrix(turned)
+    @test matrix(turned) ≈ matrix(straight) rtol=1e-12
+    @test (@allocated matrix(turned)) < 2 * (@allocated matrix(straight))
+end
+
 @testset "A thin panel gives the same potential under cyclic reordering" begin
     # Divide by the short leg e and integrate in y first. As e tends
     # to zero, the remaining integral is ∫(1-x)/sqrt((x-u)^2+d^2) dx

@@ -53,21 +53,30 @@ export analytical_integral_1overR, grad_analytical_integral_1overR,
             end
         end
     end
-    # The gradient has a one-sided jump. A nonzero rounded triple
-    # product is insufficient to certify a side for a tilted panel.
+    return (origin=V1, scale=scale)
+end
+
+# The normal component of the gradient jumps where P passes through the triangle
+# (0, a, b). There the side of P must be certain, and a nonzero rounded height
+# does not certify it for a tilted triangle. Beside the triangle the gradient is
+# continuous across the plane, so a rounding error of the height does no harm.
+@inline function _static_gradient_side_is_certain(P::Vec3, a::Vec3, b::Vec3)
     # An axis-parallel panel needs no cancellation check.
     for d in 1:3
-        iszero(edge1[d]) && iszero(edge2[d]) &&
-            return (origin=V1, scale=scale)
+        iszero(a[d]) && iszero(b[d]) && return true
     end
-    a, b, c = edge1 / scale, edge2 / scale, point_offset / scale
+    normal = cross(a, b)
     # Include the terms that cancel inside each component of a × b.
-    terms = abs(c[1]) * (abs(a[2] * b[3]) + abs(a[3] * b[2])) +
-            abs(c[2]) * (abs(a[3] * b[1]) + abs(a[1] * b[3])) +
-            abs(c[3]) * (abs(a[1] * b[2]) + abs(a[2] * b[1]))
-    abs(dot(c, cross(a, b))) <= max(32eps(Float64) * terms, floatmin(Float64)) &&
-        return nothing
-    return (origin=V1, scale=scale)
+    terms = abs(P[1]) * (abs(a[2] * b[3]) + abs(a[3] * b[2])) +
+            abs(P[2]) * (abs(a[3] * b[1]) + abs(a[1] * b[3])) +
+            abs(P[3]) * (abs(a[1] * b[2]) + abs(a[2] * b[1]))
+    abs(dot(P, normal)) > max(32eps(Float64) * terms, floatmin(Float64)) &&
+        return true
+    # Barycentric coordinates of the projection of P, times |a × b|².
+    second = dot(cross(P, b), normal)
+    third = dot(cross(a, P), normal)
+    rounding = 32eps(Float64) * norm(P) * (norm(a) + norm(b)) * norm(normal)
+    return min(second, third, dot(normal, normal) - second - third) < -rounding
 end
 
 @noinline function _static_triangle_integral_big_geometry(
@@ -259,13 +268,14 @@ function grad_analytical_integral_1overR(P::Vec3, V1::Vec3, V2::Vec3, V3::Vec3)
     geometry = _static_triangle_integral_fast_geometry(P, V1, V2, V3)
     geometry === nothing &&
         return _grad_analytical_integral_1overR_big(P, V1, V2, V3)
+    point = (P - geometry.origin) / geometry.scale
+    edge1 = (V2 - geometry.origin) / geometry.scale
+    edge2 = (V3 - geometry.origin) / geometry.scale
+    _static_gradient_side_is_certain(point, edge1, edge2) ||
+        return _grad_analytical_integral_1overR_big(P, V1, V2, V3)
     # The gradient of this degree-one homogeneous potential is degree zero.
     value = _grad_analytical_integral_1overR_unchecked(
-        (P - geometry.origin) / geometry.scale,
-        Vec3(0.0, 0.0, 0.0),
-        (V2 - geometry.origin) / geometry.scale,
-        (V3 - geometry.origin) / geometry.scale,
-    )
+        point, Vec3(0.0, 0.0, 0.0), edge1, edge2)
     value === nothing && return _grad_analytical_integral_1overR_big(P, V1, V2, V3)
     all(isfinite, value) ||
         throw(OverflowError(
