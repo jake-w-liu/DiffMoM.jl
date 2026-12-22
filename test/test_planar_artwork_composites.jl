@@ -62,6 +62,27 @@ function memberbytes(s::S) where {S<:DM._ArtworkShape}
     return @allocated DM._artwork_contains(s,.0000762,.001)
 end
 const font="XSIZE 2\nYSIZE 2\nOFFSET 1\nCHAR I\nLINE 1 0 1 2 P R .2\nECHAR\nCHAR M\nLINE 0 0 0 2 P S .2\nLINE 0 2 1 0 P S .2\nLINE 1 0 2 2 P S .2\nLINE 2 2 2 0 P S .2\nECHAR\n"
+@testset "Contours tested with the segments near each row" begin
+    # The complete contour, tested at every point, is the reference. Rows and
+    # columns run through corners, along straight sides and through arc ends.
+    line(a,b)=DM._ArtworkRoundLine(a,b,0.)
+    half(a,b)=DM._ArtworkRoundArc(a,b,(a.+b)./2,true,0.)
+    disc(x,y,r)=DM._ArtworkRegion(Union{DM._ArtworkRoundLine,DM._ArtworkRoundArc}[DM._ArtworkRoundArc((x+r,y),(x+r,y),(x,y),true,0.)])
+    function star(n;arcs)
+        p=unique([round.(16(isodd(k) ? .5 : 1.).*(cospi(2k/n),sinpi(2k/n)))./16 for k in 0:n-1]);m=length(p)
+        DM._ArtworkRegion([(arcs && k%3==0 ? half : line)(p[k],p[mod1(k+1,m)]) for k in 1:m])
+    end
+    surface=DM._ArtworkComposite(Tuple{Bool,DM._ArtworkShape}[(true,star(40;arcs=true)),(false,disc(.125,0.,.25)),(true,disc(.125,.0625,.125))])
+    points=collect(-24:24)./16
+    for shape in (star(4;arcs=false),star(60;arcs=false),star(60;arcs=true),disc(.25,.5,.5),surface),
+            rotation in (nothing,0.,90.,180.,37.),nested in (false,true)
+        rotation===nothing || (shape=DM._artwork_transform(shape;rotation,mirror=(-1.,1.),scale=1.25,origin=(.125,.0625)))
+        nested && (shape=DM._artwork_transform(shape;rotation=90.,origin=(0.,-.125)))
+        mask=DM._artwork_mask_object!(falses(49,49),shape,points,points,DM._artwork_bounds(shape),true)
+        @test 0<count(mask)<49^2
+        @test mask==[DM._artwork_contains(shape,x,y) for x in points,y in points]
+    end
+end
 @testset "Vector text full-mask equivalence and bounded raster allocations" begin
     mktempdir() do directory
         write(joinpath(directory,"literal"),font);file=joinpath(directory,"features")

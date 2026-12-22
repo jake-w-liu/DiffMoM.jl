@@ -320,6 +320,11 @@ cumulative Julia allocation, excluding peak process memory. Reproduction:
 the locally archived `artwork_small_composite_prototype.jl`. The 9826 shared composite checks are
 separate from the format-specific Gerber/ODB++ totals.
 
+Contours with more than eight segments, such as copper pours, are tested in
+each row of cells only with the segments that reach this row. The row lists
+need less memory than the contour itself. A contour of 1000 segments on a
+200×200 grid takes 0.03 s instead of 0.3 s.
+
 ## Exact transformed bounds
 
 Cached bounds for transformed artwork enclose the stored coordinates through
