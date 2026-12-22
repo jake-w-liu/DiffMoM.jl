@@ -1104,13 +1104,16 @@ end
     end
     project=read_sonnet_project(joinpath(fixture,"cup.son"))
     template=replace(read(joinpath(fixture,"cup.son"),String),"\r\n"=>"\n")
+    # The standards of the wall port need 184 MB. The default limit is the free
+    # memory of the PC, which can be less while other programs run.
+    solve(p,f;kw...)=solve_sonnet_project(p,f;max_bytes=2^30,kw...)
     # Only this unchanged baseline is reused; edited projects below are
     # solved independently. Keep small responses, with fresh arrays for
     # every reader, rather than retaining numerical factors or mutable aliases.
     responses=Dict{Tuple{Float64,Bool},NamedTuple}()
     function baseline_response(f;raw=false)
         saved=get!(responses,(Float64(f),raw)) do
-            result=solve_sonnet_project(project,f;raw)
+            result=solve(project,f;raw)
             (;s=copy(result.s),y=copy(result.y),voltage_transfer=copy(result.voltage_transfer))
         end
         return deepcopy(saved)
@@ -1211,8 +1214,8 @@ NUM 2""")
         @test gstd.standard.kind===:marginal
         @test length(gstd.standard.problems)==3
         @test size(gstd.standard.contraction,2)==2
-        gcal=solve_sonnet_project(read_sonnet_project(path),1e9)
-        graw=solve_sonnet_project(read_sonnet_project(path),1e9;raw=true)
+        gcal=solve(read_sonnet_project(path),1e9)
+        graw=solve(read_sonnet_project(path),1e9;raw=true)
         dy=gcal.y-graw.y
         @test imag(dy[1,1])<-4e-6 && imag(dy[2,2])<-4e-6
         @test imag(dy[1,2])>1e-8
@@ -1238,8 +1241,8 @@ NUM 2""")
         @test dstd.indices==[1,1]
         @test dstd.signs==[1,-1]
         @test dstd.standard.kind===:marginal
-        dcal=solve_sonnet_project(read_sonnet_project(path),1e9)
-        draw=solve_sonnet_project(read_sonnet_project(path),1e9;raw=true)
+        dcal=solve(read_sonnet_project(path),1e9)
+        draw=solve(read_sonnet_project(path),1e9;raw=true)
         ddy=dcal.y-draw.y
         # J11+J22−2J12 ≈ 2·9uS with the small mutual term subtracting.
         @test imag(ddy[1,1])<-1e-5
@@ -1281,8 +1284,8 @@ NUM 2""")
         @test spstd.indices==[1,1]
         @test spstd.signs==[1,-1]
         @test spstd.standard.kind===:column
-        sp_d=imag((solve_sonnet_project(read_sonnet_project(path),1e9;raw=true).y-
-            solve_sonnet_project(read_sonnet_project(path),1e9).y)[1,1])
+        sp_d=imag((solve(read_sonnet_project(path),1e9;raw=true).y-
+            solve(read_sonnet_project(path),1e9).y)[1,1])
         @test sp_d>1e-5
 
         # Lite rejects a named group whose members resolve to different
@@ -1357,8 +1360,8 @@ NUM 2"""))
         end
         write(path,replace(template,"GNDREF BOX AUTO"=>"GNDREF BOX BELOW"))
         pdir=read_sonnet_project(path)
-        below_d=imag((solve_sonnet_project(pdir,1e9;raw=true).y-
-            solve_sonnet_project(pdir,1e9).y)[1,1])
+        below_d=imag((solve(pdir,1e9;raw=true).y-
+            solve(pdir,1e9).y)[1,1])
         @test below_d>removed(1e9)
 
         # Unsupported forms stay loud.
@@ -1382,8 +1385,8 @@ NUM 2"""))
         wallmodel=sonnet_planar_problem(read_sonnet_project(path);
             freq=1e9,_materials=true,_details=true)
         @test isempty(wallmodel.cup_standards)
-        @test solve_sonnet_project(read_sonnet_project(path),1e9).s!=
-            solve_sonnet_project(read_sonnet_project(path),1e9;raw=true).s
+        @test solve(read_sonnet_project(path),1e9).s!=
+            solve(read_sonnet_project(path),1e9;raw=true).s
         # Payload accounting retains every standard problem.
         @test_throws ArgumentError sonnet_planar_problem(project;
             freq=1e9,_materials=true,_details=true,max_bytes=2^10)
