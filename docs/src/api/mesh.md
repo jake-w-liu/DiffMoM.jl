@@ -717,10 +717,10 @@ Write a `TriMesh` to an STL file. Default is binary (compact, fast). Set `ascii=
 **Note:** Binary STL uses Float32 for coordinates, so vertex positions lose
 precision beyond about 7 significant digits. Before opening the destination,
 the writer verifies the quantized facets and rejects output if distinct
-Float64 vertices would merge, a facet would collapse or reverse, or
-duplicate/non-manifold topology would result. Facet normals are computed from
-the coordinates that will actually be written. Use `ascii=true` or OBJ when
-Float32 cannot preserve the mesh.
+Float64 vertices would merge, a facet would collapse or reverse, or two facets
+would have the same corners. Edges where three or more surfaces meet are written
+as they are. Facet normals are computed from the coordinates that will actually
+be written. Use `ascii=true` or OBJ when Float32 cannot preserve the mesh.
 
 ---
 

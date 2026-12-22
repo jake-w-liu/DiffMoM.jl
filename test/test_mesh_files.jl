@@ -66,6 +66,21 @@ end
     end
 end
 
+@testset "Every writer keeps edges where three surfaces meet" begin
+    # Three plates at one edge, as for build_rwg(...; allow_junctions=true)
+    plates = TriMesh(Float64[0 0 1 1 -1 -1 0 0; 0 1 0 1 0 1 0 1; 0 0 0 0 0 0 1 1],
+                     [1 3 1 2 1 7; 3 4 2 6 7 8; 2 2 5 5 2 2])
+    unknowns = build_rwg(plates; allow_junctions=true).nedges
+    for (name, writer) in (("a.obj", write_obj_mesh), ("a.stl", write_stl_mesh),
+            ("b.stl", (path, mesh) -> write_stl_mesh(path, mesh; ascii=true)),
+            ("c.stl", write_mesh))
+        copied = read_mesh(writer(joinpath(FOLDER, name), plates))
+        @test nvertices(copied) == 8
+        @test ntriangles(copied) == 6
+        @test build_rwg(copied; allow_junctions=true).nedges == unknowns
+    end
+end
+
 @testset "The layout of MSH 4.0 is not taken for 4.1" begin
     # The same square in both layouts, as in the Gmsh manual
     new = "\$MeshFormat\n4.1 0 8\n\$EndMeshFormat\n\$Nodes\n1 4 1 4\n2 1 0 4\n1\n2\n3\n4\n" *

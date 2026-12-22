@@ -664,9 +664,6 @@ end
     return (first, second, third)
 end
 
-@inline _sorted_stl_edge(first::Int, second::Int) =
-    first < second ? (first, second) : (second, first)
-
 function _binary_stl_unit_normal(first::NTuple{3,Float32},
                                  second::NTuple{3,Float32},
                                  third::NTuple{3,Float32},
@@ -758,7 +755,6 @@ end
 function _validate_binary_stl_quantization(mesh::TriMesh)
     quantized_vertices = Dict{NTuple{3,UInt32},Int}()
     faces = Set{NTuple{3,Int}}()
-    edge_counts = Dict{NTuple{2,Int},UInt8}()
 
     @inbounds for triangle in 1:ntriangles(mesh)
         first = _binary_stl_coordinate(mesh, 1, triangle)
@@ -818,18 +814,6 @@ function _validate_binary_stl_quantization(mesh::TriMesh)
                 "Binary STL coordinate merging creates a duplicate face at " *
                 "triangle $triangle; use ascii=true to preserve the mesh topology."))
         push!(faces, face)
-
-        for edge in (
-                _sorted_stl_edge(vertex_ids[1], vertex_ids[2]),
-                _sorted_stl_edge(vertex_ids[2], vertex_ids[3]),
-                _sorted_stl_edge(vertex_ids[3], vertex_ids[1]))
-            count = get(edge_counts, edge, UInt8(0)) + UInt8(1)
-            count <= 2 ||
-                throw(ArgumentError(
-                    "Binary STL coordinate merging creates a non-manifold edge " *
-                    "at triangle $triangle; use ascii=true to preserve the mesh topology."))
-            edge_counts[edge] = count
-        end
     end
     return nothing
 end
