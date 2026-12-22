@@ -99,6 +99,24 @@ end
         push!(cases,([sum(v*v'*w(f)*2e7/(w(f)^2+w(f)*2pi*f0/Q+(2pi*f0)^2) for (v,f0) in zip(shapes,(4.3e9,1.37e10)))+
             w(f)*1e-13*I for f in fs],4,1e-5))
     end
+    # Relative changes of the samples as another processor makes them.
+    disturbed(Y,level,k) = [y.*(1 .+ level.*[cospi(7.3a+11.9b+0.617r*k)+im*sinpi(3.1a-5.7b+0.381r*k)
+        for a in axes(y,1),b in axes(y,2)]) for (r,y) in enumerate(Y)]
+    # Fits with more poles than resonances, whose spare poles rounding places.
+    spare = [([line(f,2.5e-3,0.0) for f in fs],4,1e-6),([line(f,2.5e-3,0.0) for f in fs],8,1e-8),
+        ([line(f,1e-2,0.0) for f in fs],6,1e-4),([line(f,1e-2,0.0) for f in fs],8,1e-7),
+        ([line(f,1e-2,0.0) for f in fs],12,1e-7),([line(f,2e-2,2.0) for f in fs],18,1e-6),
+        ([line(f,1e-2,20.0) for f in fs],14,1e-7)]
+    for (Y,order,accuracy) in [cases;spare]
+        versions = [[disturbed(Y,level,k) for level in (1e-16,1e-15,1e-14) for k in 1:2];[reverse.(Y)]]
+        errors = map([[Y];versions]) do samples
+            model = @test_logs min_level=Base.CoreLogging.Warn planar_fit_rational(samples,fs;order)
+            @test model.globally_passive && length(model.poles) <= order
+            model.relative_rms_error
+        end
+        @test maximum(errors) < accuracy
+        @test maximum(errors) < 3minimum(errors)+1e-8
+    end
     for (Y,order,accuracy) in cases
         model = @test_logs min_level=Base.CoreLogging.Warn planar_fit_rational(Y,fs;order)
         @test model.globally_passive && model.sampled_passive
@@ -107,6 +125,32 @@ end
         @test model.relative_rms_error < accuracy
         error = sqrt(sum(norm(planar_rational_eval(model,f)-y)^2 for (y,f) in zip(Y,fs))/sum(norm(y)^2 for y in Y))
         @test model.relative_rms_error ≈ error rtol=1e-6 atol=1e-13
+    end
+    # The best positive real terms for given poles against all active sets of
+    # the two scalar problems (even and odd mode) that a symmetric line has.
+    # Two poles near zero frequency can cancel each other in the free fit.
+    s = w.(fs)/(2pi*last(fs))
+    for poles in ([-1.3e-5,-2.6e-7],[-4e-3,-1e-6],[-0.2,-0.1]),loss in (0.0,5.0)
+        decay,resonance = 1e-3,3.0
+        Y = [line(f,2.5e-3,loss) for f in fs]
+        pair = complex(-decay,resonance)
+        residues,d,e = DiffMoM._vf_positive_fit(s,Y,ComplexF64[poles;pair;conj(pair)])
+        found = [residues[1]/(x-poles[1])+residues[2]/(x-poles[2])+residues[3]/(x-pair)+
+            residues[4]/(x-conj(pair))+d+x*e for x in s]
+        resonator = (s.+decay).^2 .+resonance^2
+        columns = [inv.(s.-poles[1]) inv.(s.-poles[2]) s./resonator (s.+2decay)./resonator one.(s) s]
+        A = [real(columns);imag(columns)]
+        optimum = map((1,-1)) do sign
+            y = [(M[1,1]+sign*M[1,2]) for M in Y];b = [real(y);imag(y)]
+            minimum(0:2^6-1) do set
+                used = [k for k in 1:6 if isodd(set>>(k-1))]
+                x = A[:,used]\b
+                all(>=(0),x) ? norm(A[:,used]*x-b) : Inf
+            end
+        end
+        error = sqrt(sum(norm(a-b)^2 for (a,b) in zip(found,Y)))
+        total = sqrt(sum(norm(y)^2 for y in Y))
+        @test hypot(optimum...)-1e-9total <= error <= 1.05hypot(optimum...)+1e-7total
     end
     # Real gain cannot be fitted by a passive model; this is reported.
     amplifier = [ComplexF64[1e-3 0;0.1/(1+w(f)*2e-11) 2e-3] for f in fs]

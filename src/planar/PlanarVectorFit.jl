@@ -11,8 +11,8 @@ Complex poles/residues occur in conjugate pairs. `sampled_passive` and
 `passivity_margin` describe the checked frequency grid. `globally_passive`
 records the positive-real certificate and `passivity_method` identifies
 it. `rms_error` and `relative_rms_error` include every change made by the
-passivity repair: residues, added conductance `passivity_shift` and
-`capacitance_adjustment`."""
+passivity repair: poles, residues, largest added conductance
+`passivity_shift` and `capacitance_adjustment`."""
 struct PlanarRationalModel
     poles::Vector{ComplexF64}
     residues::Vector{Matrix{ComplexF64}}
@@ -409,6 +409,18 @@ function _vf_shared_relocate(s,Ys,poles)
     # A transient zero real part remains available to subsequent relocation;
     # strict stability is checked on the final physical pole set.
     return _vf_sort([complex(-abs(real(p)),imag(p)) for p in relocated])
+end
+
+# Poles on the scaled axis. Those that lossless data put on the imaginary
+# axis get the smallest decay that Float64 resolves in the band.
+function _vf_relocate(s,Ys,poles,iterations)
+    for _ in 1:iterations
+        poles = _vf_shared_relocate(s,Ys,poles)
+    end
+    poles = ComplexF64[iszero(real(p)) ? complex(-eps(Float64),imag(p)) : p for p in poles]
+    all(p->isfinite(p) && real(p)<0,poles) || throw(ArgumentError(
+        "vector fit does not determine finite strictly decaying poles"))
+    return poles
 end
 
 # A Hermitian pair owns one output entry. Preserve ordinary sum-then-half
@@ -1069,71 +1081,217 @@ function planar_rational_certificate(model::PlanarRationalModel;
     return (certified=verified,method=:hamiltonian,crossings_hz=crossings)
 end
 
-# Residues of a nearby model whose pole terms are positive real one by one:
-# A keeps its nonnegative eigenvalues and B is limited to |bB|<=aA. Both stay
-# off the boundary, so that rounding here cannot decide the exact test.
-function _vf_passive_residues(poles,residues)
-    passive=[zeros(ComplexF64,size(R)) for R in residues]
-    ci=_vf_pair_indices(poles)
-    for k in eachindex(poles)
-        ci[k]==2 && continue
-        R=(residues[k]+transpose(residues[k]))/2
-        values,vectors=eigen(LinearAlgebra.Symmetric(real.(R)))
-        largest=last(values)
-        largest>0 || continue
-        roots=sqrt.(max.(values,0.0).+1e-10largest)
-        factor=vectors*Diagonal(roots)
-        A=factor*transpose(factor);B=zero(A)
-        if ci[k]==1
-            weight=Diagonal(inv.(roots))*transpose(vectors)
-            values,vectors=eigen(LinearAlgebra.Symmetric(weight*imag.(R)*transpose(weight)))
-            limit=0.999abs(real(poles[k])/imag(poles[k]))
-            factor*=vectors
-            B=factor*Diagonal(clamp.(values,-limit,limit))*transpose(factor)
-        end
-        passive[k].=complex.((A+transpose(A))/2,(B+transpose(B))/2)
-        ci[k]==1 && (passive[k+1].=conj.(passive[k]))
-    end
-    return passive
+# Semidefinite part of a capacitance, off the boundary by its rounding error.
+function _vf_semidefinite_part(e)
+    values,vectors=eigen(LinearAlgebra.Symmetric((e+transpose(e))/2))
+    floor=32eps(Float64)*max(maximum(abs,values),0)
+    corrected=vectors*Diagonal(max.(values,floor))*transpose(vectors)
+    return (corrected+transpose(corrected))/2
 end
 
-# Passive model for a fit without a certificate: the closer one to the data
-# of two. The first has positive real pole terms and a semidefinite
-# conductance. The second keeps the residues and gets more conductance until
-# the certificate holds.
-function _vf_passive_model(model,Ys,margin,tol;max_bytes)
-    n=size(model.d,1);fs=model.frequencies
-    workspace=_checked_payload_sum("vector fit repair",_vf_sample_workspace(n),
-        _checked_array_payload_bytes(ComplexF64,length(model.poles),n,n),
-        _checked_array_payload_bytes(Float64,3,n,n))
-    _enforce_payload_limit(workspace,max_bytes,"vector fit repair","max_bytes")
-    limit=max_bytes-workspace
-    variant(residues,d)=PlanarRationalModel(model.poles,residues,d,model.e,fs,NaN,NaN,
-        false,false,:none,NaN,0.0,model.capacitance_adjustment)
+# Unconstrained least squares fit for given poles on the scaled axis.
+function _vf_free_fit(s,Ys,poles)
+    n,m = size(Ys[1],1),length(s)
+    basis = _vf_basis(s,poles)
+    Ar = vcat(real.(basis),imag.(basis))
+    rhs = Matrix{Float64}(undef,2m,n*n)
+    for e in 1:n*n,r in 1:m
+        rhs[r,e],rhs[m+r,e] = real(Ys[r][e]),imag(Ys[r][e])
+    end
+    fitted = Ar \ rhs
+    residues = [zeros(ComplexF64,n,n) for _ in poles]
+    ci = _vf_pair_indices(poles)
+    for k in eachindex(poles)
+        if ci[k] == 0
+            residues[k] .= reshape(view(fitted,k,:),n,n)
+        elseif ci[k] == 1
+            residues[k] .= reshape(view(fitted,k,:),n,n) + 1im*reshape(view(fitted,k+1,:),n,n)
+            residues[k+1] .= conj.(residues[k])
+        end
+    end
+    return residues,Matrix(reshape(fitted[end-1,:],n,n)),Matrix(reshape(fitted[end,:],n,n))
+end
+
+# Least squares fit for given poles whose pole terms are positive real one by
+# one and whose conductance D and capacitance E are semidefinite. The unknowns
+# are positive semidefinite matrices: R of a real pole, aA+bB and aA-bB of a
+# pair -a+-ib with the residue A+iB, D and E. The fit without this condition
+# is cut off as a start. Accelerated projected gradient steps then let the
+# other terms make up for it, which matters when the residues of two poles
+# nearly cancel.
+function _vf_positive_fit(s,Ys,poles)
+    n,m,terms=size(Ys[1],1),length(s),length(poles)+2
+    amplitude=maximum(Y->maximum(y->max(abs(real(y)),abs(imag(y))),Y),Ys)
+    basis=_vf_basis(s,poles)
+    C=vcat(real.(basis),imag.(basis))
+    data=Matrix{Float64}(undef,2m,n*n)
+    for r in 1:m
+        H=Ys[r]./amplitude
+        H=(H+transpose(H))/2
+        data[r,:].=real.(vec(H))
+        data[m+r,:].=imag.(vec(H))
+    end
+    X=C\data
+    ci=_vf_pair_indices(poles)
+    for k in eachindex(poles)
+        ci[k]==1 || continue
+        a,b=-real(poles[k]),imag(poles[k])
+        C[:,k],C[:,k+1]=C[:,k]/2a+C[:,k+1]/2b,C[:,k]/2a-C[:,k+1]/2b
+        # A keeps its nonnegative eigenvalues and B is limited to |bB|<=aA.
+        values,vectors=eigen(LinearAlgebra.Symmetric(reshape(X[k,:],n,n)))
+        roots=sqrt.(max.(values,0.0).+1e-10max(last(values),1e-100))
+        weight=Diagonal(inv.(roots))*transpose(vectors)
+        ratios,turn=eigen(LinearAlgebra.Symmetric(weight*reshape(X[k+1,:],n,n)*transpose(weight)))
+        factor=vectors*Diagonal(roots)*turn
+        limited=clamp.(b.*ratios,-a,a)
+        X[k,:].=vec(factor*Diagonal(a.+limited)*transpose(factor))
+        X[k+1,:].=vec(factor*Diagonal(a.-limited)*transpose(factor))
+    end
+    # Columns of equal length make one step size suit all terms.
+    lengths=[norm(view(C,:,j)) for j in 1:terms]
+    C./=transpose(lengths)
+    X.*=lengths
+    factorization=LinearAlgebra.qr(C)
+    R=Matrix(factorization.R)
+    target=transpose(factorization.Q)*data
+    rest=norm(view(target,terms+1:2m,:))
+    target=target[1:terms,:]
+    remaining(X)=hypot(norm(R*X-target),rest)/norm(data)
+    function semidefinite!(X)
+        for j in 1:terms
+            values,vectors=eigen(LinearAlgebra.Symmetric(reshape(X[j,:],n,n)))
+            X[j,:].=vec(vectors*Diagonal(max.(values,0.0))*transpose(vectors))
+        end
+        return X
+    end
+    semidefinite!(X)
+    curvature=opnorm(R)^2
+    V,momentum,previous=X,1.0,remaining(X)
+    for step in 1:500
+        next=semidefinite!(V-transpose(R)*(R*V-target)/curvature)
+        move=next-X
+        if dot(V-next,move)>0
+            # The momentum points uphill: start it again.
+            V,momentum=next,1.0
+        else
+            grown=(1+sqrt(1+4momentum^2))/2
+            V,momentum=next+(momentum-1)/grown*move,grown
+        end
+        X=next
+        if iszero(step%25)
+            now=remaining(X)
+            (now<1e-10 || now>0.99previous) && break
+            previous=now
+        end
+    end
+    parts=X./lengths
+    # All terms stay off the boundary, so that rounding cannot decide the
+    # exact test of the certificate.
+    function inside(j,largest)
+        M=reshape(parts[j,:],n,n)
+        amplitude*((M+transpose(M))/2+1e-10largest*I)
+    end
+    residues=[zeros(ComplexF64,n,n) for _ in poles]
+    for k in eachindex(poles)
+        ci[k]==2 && continue
+        largest=maximum(abs,view(parts,k:k+ci[k],:))
+        if ci[k]==0
+            residues[k].=inside(k,largest)
+        else
+            plus,minus=inside(k,largest),inside(k+1,largest)
+            residues[k].=complex.((plus+minus)/(-2real(poles[k])),(plus-minus)/2imag(poles[k]))
+            residues[k+1].=conj.(residues[k])
+        end
+    end
+    d,e=(inside(j,maximum(abs,view(parts,j,:))) for j in (terms-1,terms))
+    return residues,d,e
+end
+
+# Poles without the one that a new fit of all other terms misses least.
+function _vf_fewer_poles(s,poles,residues)
+    basis=_vf_basis(s,poles)
+    C=vcat(real.(basis),imag.(basis))
+    lengths=[norm(view(C,:,j)) for j in axes(C,2)]
+    R=LinearAlgebra.qr(C./transpose(lengths)).R
+    ci=_vf_pair_indices(poles)
+    missed=map(eachindex(poles)) do k
+        ci[k]==2 && return Inf
+        own=k:k+ci[k]
+        others=setdiff(axes(R,2),own)
+        parts=hcat(vec(real.(residues[k])),vec(imag.(residues[k])))[:,1:length(own)]
+        term=R[:,own]*(lengths[own].*transpose(parts))
+        norm(term-R[:,others]*(R[:,others]\term))
+    end
+    k=argmin(missed)
+    return deleteat!(copy(poles),k:k+ci[k])
+end
+
+# Passive model for a fit without a certificate: the closest one to the data
+# of several. For given poles these are the fit itself if it has a
+# certificate, else the fit with positive real pole terms and the fit with
+# more conductance. Data with fewer resonances than poles leave a pole without
+# a place of its own: it makes up for a small shift of another one by
+# residues that nearly cancel, that rounding decides and that no passive model
+# can keep. Hence fewer poles follow as long as they can fit the data better
+# than the passive models found so far.
+function _vf_passive_model(model,certificate,Ys,grid,tol,iterations;max_bytes)
+    n,m,order=size(model.d,1),length(Ys),length(model.poles)
+    kept=_checked_payload_sum("vector fit repair",_vf_sample_workspace(n),
+        _checked_array_payload_bytes(ComplexF64,3,order,n,n),
+        _checked_array_payload_bytes(Float64,8,n,n))
+    _enforce_payload_limit(_checked_payload_sum("vector fit repair",kept,
+        _checked_array_payload_bytes(Float64,8,m,n,n,order+2),
+        _checked_array_payload_bytes(Float64,8,m,order+2)),
+        max_bytes,"vector fit repair","max_bytes")
+    limit=max_bytes-kept
+    fs=model.frequencies;scale=2pi*last(fs)
+    s=ComplexF64[2pi*1im*f/scale for f in fs]
+    variant(poles,residues,d,e)=PlanarRationalModel(poles*scale,residues.*scale,d,e/scale,
+        fs,NaN,NaN,false,false,:none,NaN,0.0,0.0)
     deviation(candidate)=first(_vf_fit_errors(candidate,fs,Ys;max_bytes=limit))
-    d=(model.d+transpose(model.d))/2
-    values=eigvals(LinearAlgebra.Symmetric(d))
-    shift=max(0.0,32eps(Float64)*maximum(abs,values)-first(values))
-    best=variant(_vf_passive_residues(model.poles,model.residues),d+shift*I)
-    certificate=planar_rational_certificate(best;max_bytes=limit)
-    smallest=certificate.certified ? deviation(best) : Inf
-    fitted=deviation(model)
-    extra=max(-margin,0.0)+max(tol,1e-12maximum(Y->maximum(abs,Y),Ys))
-    # The added conductance alone has the rms value extra/sqrt(n).
-    while isfinite(extra) && extra/sqrt(n)-fitted<smallest
-        trial=variant(model.residues,model.d+extra*I)
-        proof=planar_rational_certificate(trial;max_bytes=limit)
+    least=max(tol,1e-12maximum(Y->maximum(abs,Y),Ys))
+    best,smallest=model,Inf
+    poles=model.poles/scale
+    while true
+        closest=variant(poles,_vf_positive_fit(s,Ys,poles)...)
+        proof=planar_rational_certificate(closest;max_bytes=limit)
+        error=proof.certified ? deviation(closest) : Inf
+        error<smallest && ((best,certificate,smallest)=(closest,proof,error))
+        fitted=deviation(model)
+        margin=_vf_sampled_passivity(model,grid;tol,max_bytes=limit).margin
+        extra=max(-margin,0.0)+least
+        # The added conductance alone has the rms value extra/sqrt(n).
+        while isfinite(extra) && extra/sqrt(n)-fitted<smallest
+            trial=PlanarRationalModel(model.poles,model.residues,model.d+extra*I,model.e,
+                fs,NaN,NaN,false,false,:none,NaN,0.0,0.0)
+            proof=planar_rational_certificate(trial;max_bytes=limit)
+            if proof.certified
+                found=deviation(trial)
+                found<error && (closest=trial)
+                found<smallest && ((best,certificate,smallest)=(trial,proof,found))
+                break
+            end
+            # The energy is negative between crossings; what lacks there is needed.
+            crossings=proof.crossings_hz
+            middle=[(crossings[k]+crossings[k+1])/2 for k in 1:length(crossings)-1]
+            lack=isempty(middle) ? 0.0 : -_vf_sampled_passivity(trial,middle;tol,max_bytes=limit).margin
+            extra=max(2extra,extra+lack)
+        end
+        # The closest passive model has no cancelling residues and shows which
+        # pole is not needed.
+        poles=_vf_fewer_poles(s,poles,closest.residues)
+        isempty(poles) && break
+        poles=_vf_relocate(s,Ys,poles,iterations)
+        residues,d,e=_vf_free_fit(s,Ys,poles)
+        deviation(variant(poles,residues,d,e))<smallest || break
+        model=variant(poles,residues,d,_vf_semidefinite_part(e))
+        proof=planar_rational_certificate(model;max_bytes=limit)
         if proof.certified
-            deviation(trial)<smallest && ((best,certificate,shift)=(trial,proof,extra))
+            deviation(model)<smallest && ((best,certificate)=(model,proof))
             break
         end
-        # The energy is negative between crossings; what lacks there is needed.
-        crossings=proof.crossings_hz
-        middle=[(crossings[k]+crossings[k+1])/2 for k in 1:length(crossings)-1]
-        lack=isempty(middle) ? 0.0 : -_vf_sampled_passivity(trial,middle;tol,max_bytes=limit).margin
-        extra=max(2extra,extra+lack)
     end
-    return best,certificate,shift
+    return best,certificate
 end
 
 """Fit a real stable shared-pole N-port model from finite Y matrices
@@ -1142,14 +1300,15 @@ affine term models capacitance. Poles that lossless data put on the
 imaginary axis get the smallest decay that Float64 resolves in the band.
 
 `enforce_passivity=true` projects the affine term to PSD. If the fit then
-has no global positive-real certificate, the closer one to the data of two
-passive models is returned: the fitted residues with added conductance, or
-residues whose pole terms are positive real one by one. The model records
-the conductance and capacitance changes and the resulting fit error. A
-warning tells when it is far above the error of the fit alone; another
-`order` can then help. Native MNA S blocks are preferable for ideal
-shorts/thrus whose Y conversion is singular. `max_bytes` bounds fit
-workspace before converting input data or allocating fit matrices."""
+has no global positive-real certificate, the closest one to the data of
+several passive models is returned: the fitted residues with added
+conductance, the best fit whose pole terms are positive real one by one, or
+a model with fewer than `order` poles, when the data do not need all of
+them. The model records the conductance and capacitance changes and the
+resulting fit error. A warning tells when it is far above the error of the
+fit alone; another `order` can then help. Native MNA S blocks are preferable
+for ideal shorts/thrus whose Y conversion is singular. `max_bytes` bounds
+fit workspace before converting input data or allocating fit matrices."""
 function planar_fit_rational(series::AbstractVector{<:AbstractMatrix},
         frequencies::AbstractVector{<:Real};format::Symbol=:y,z0=50.0,
         order::Integer=4,iterations::Integer=8,enforce_passivity::Bool=true,
@@ -1203,54 +1362,24 @@ function planar_fit_rational(series::AbstractVector{<:AbstractMatrix},
         push!(poles,complex(-beta/100,beta),complex(-beta/100,-beta))
     end
     isodd(order) && push!(poles,complex(-0.5,0.0))
-    poles = _vf_sort(poles)
-    for _ in 1:iterations
-        poles = _vf_shared_relocate(s,Ys,poles)
-    end
-    poles = ComplexF64[iszero(real(p)) ? complex(-eps(Float64),imag(p)) : p for p in poles]
-    all(p->isfinite(p) && real(p)<0,poles) || throw(ArgumentError(
-        "vector fit does not determine finite strictly decaying poles"))
-    basis = _vf_basis(s,poles)
-    Ar = vcat(real.(basis),imag.(basis))
-    rhs = Matrix{Float64}(undef,2m,n*n)
-    for e in 1:n*n,r in 1:m
-        rhs[r,e],rhs[m+r,e] = real(Ys[r][e]),imag(Ys[r][e])
-    end
-    fitted = Ar \ rhs
-    residues = [zeros(ComplexF64,n,n) for _ in poles]
-    ci = _vf_pair_indices(poles)
-    k = 1
-    while k <= order
-        if ci[k] == 0
-            residues[k] .= reshape(view(fitted,k,:),n,n)*scale
-            k += 1
-        else
-            residues[k] .= reshape(view(fitted,k,:),n,n)*scale +
-                1im*reshape(view(fitted,k+1,:),n,n)*scale
-            residues[k+1] .= conj.(residues[k])
-            k += 2
-        end
-    end
-    d = Matrix(reshape(fitted[end-1,:],n,n))
-    e = Matrix(reshape(fitted[end,:],n,n))/scale
+    poles = _vf_relocate(s,Ys,_vf_sort(poles),iterations)
+    residues,d,e = _vf_free_fit(s,Ys,poles)
+    residues .*= scale
+    e ./= scale
     poles .*= scale
+    fitted_d,fitted_e = d,e
     capacitance_adjustment = 0.0
     if enforce_passivity
-        decomposition = eigen(LinearAlgebra.Symmetric((e+transpose(e))/2))
-        floor = 32eps(Float64)*max(maximum(abs,decomposition.values),0)
-        corrected = decomposition.vectors*Diagonal(max.(decomposition.values,floor))*transpose(decomposition.vectors)
-        corrected = (corrected+transpose(corrected))/2
-        capacitance_adjustment = norm(corrected-e)
-        e .= corrected
-        decomposition=corrected=nothing
+        e = _vf_semidefinite_part(e)
+        capacitance_adjustment = norm(e-fitted_e)
     end
     # QR/relocation arrays are finished. Release them before sampled checks
     # and certificates, which share the same budget with the fitted model.
-    basis=Ar=rhs=fitted=ci=perm=s=betas=nothing
+    perm=s=betas=nothing
     provisional = PlanarRationalModel(poles,residues,d,e,fs,NaN,NaN,false,false,:none,NaN,0,capacitance_adjustment)
     seen=Base.IdSet{Any}()
     retained=_checked_payload_sum("retained vector fit",
-        (_subdivision_retained_payload(array,seen) for array in (fs,Ys,poles,residues,d,e))...)
+        (_subdivision_retained_payload(array,seen) for array in (fs,Ys,poles,residues,d,e,fitted_e))...)
     grid = collect(range(0.0,last(fs);length=n_passivity))
     check = _vf_sampled_passivity(provisional,grid;tol=passivity_tol,max_bytes=max_bytes-retained)
     margin,shift = check.margin,0.0
@@ -1262,10 +1391,14 @@ function planar_fit_rational(series::AbstractVector{<:AbstractMatrix},
         _subdivision_retained_payload(certificate.crossings_hz,seen))
     rms,relative = _vf_fit_errors(provisional,fs,Ys;max_bytes=max_bytes-retained)
     if enforce_passivity && !certificate.certified
-        model,certificate,shift = _vf_passive_model(provisional,Ys,margin,passivity_tol;max_bytes=max_bytes-retained)
-        residues,d = model.residues,model.d
+        model,certificate = _vf_passive_model(provisional,certificate,Ys,grid,
+            passivity_tol,iterations;max_bytes=max_bytes-retained)
+        poles,residues,d,e = model.poles,model.residues,model.d,model.e
+        added = d-fitted_d
+        shift = max(0.0,last(eigvals(LinearAlgebra.Symmetric((added+transpose(added))/2))))
+        capacitance_adjustment = norm(e-fitted_e)
         retained=_checked_payload_sum("retained passive model",retained,
-            _subdivision_retained_payload(residues,seen),_subdivision_retained_payload(d,seen))
+            (_subdivision_retained_payload(array,seen) for array in (poles,residues,d,e))...)
         margin = _vf_sampled_passivity(model,grid;tol=passivity_tol,max_bytes=max_bytes-retained).margin
         fit_error = relative
         rms,relative = _vf_fit_errors(model,fs,Ys;max_bytes=max_bytes-retained)

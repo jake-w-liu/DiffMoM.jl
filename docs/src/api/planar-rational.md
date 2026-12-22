@@ -12,10 +12,16 @@ conditions and, when needed, verifies a storage-energy inequality for
 the original stored coefficients. A returned false certificate can
 mean that the proof is inconclusive.
 
-`planar_fit_rational` repairs a fit without a certificate. It compares two
-passive models and returns the one closer to the data: the fitted residues
-with added conductance, or residues whose pole terms are positive real one
-by one. The second keeps the accuracy of high-Q and lossless responses. The
+`planar_fit_rational` repairs a fit without a certificate. It compares
+passive models and returns the one closest to the data: the fitted residues
+with added conductance, or the best fit whose pole terms are positive real
+one by one. The second keeps the accuracy of high-Q and lossless responses;
+it is a convex problem, solved by accelerated projected gradient steps with
+the restart of
+[O'Donoghue and Candès (2012)](https://arxiv.org/abs/1204.3982).
+Data with fewer resonances than `order` leave poles whose residues nearly
+cancel those of their neighbours. The repair drops such poles, places the
+others again and can return a model with fewer than `order` poles. The
 model records the conductance and capacitance changes and the resulting fit
 error, and a warning tells when the repair costs much more than the fit.
 
