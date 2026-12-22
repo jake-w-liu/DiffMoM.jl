@@ -1101,6 +1101,28 @@ end
 end
 
 
+# Warn if an order beyond `N_orders` propagates, because every sum over the orders then
+# misses its power. The propagating orders fill an ellipse around the incident one, so
+# if any of them is left out, one lies on the first ring outside.
+function _warn_missing_orders(k::Float64, lattice::PeriodicLattice, N_orders::Int)
+    propagates(m, n) =
+        hypot(lattice.kx_bloch + 2π * m / lattice.dx,
+              lattice.ky_bloch + 2π * n / lattice.dy) / k <
+        1 - _PERIODIC_GRAZING_LIMIT^2 / 2
+    ring = N_orders + 1
+    any(i -> propagates(ring, i) || propagates(-ring, i) ||
+             propagates(i, ring) || propagates(i, -ring), -ring:ring) || return nothing
+    reach(bloch, period) = (k + abs(bloch)) * period / 2π
+    needed = floor(Int, min(
+        max(reach(lattice.kx_bloch, lattice.dx), reach(lattice.ky_bloch, lattice.dy)),
+        _MAX_PERIODIC_TRUNCATION))
+    # Once per setting, because optimizers repeat the call.
+    @warn "N_orders=$N_orders leaves out Floquet orders that propagate, so sums over " *
+          "the orders miss their power. N_orders=$needed includes all of them." maxlog=1 _id=
+          Symbol(:missing_floquet_orders_, N_orders, :_, needed)
+    return nothing
+end
+
 # Fourier coefficients of the current for every order. They refer to the phase of the
 # incident wave in the plane of the metal, so all amplitudes hold at this plane and do
 # not depend on its height.
@@ -1141,6 +1163,7 @@ function _floquet_current_integrals(mesh::TriMesh, rwg::RWGData,
         mesh, lattice, rwg; max_cache_bytes=work_limit)
 
     modes = floquet_modes(kw, lattice; N_orders=N_orders)
+    _warn_missing_orders(kw, lattice, N_orders)
     A_cell = lattice.dx * lattice.dy
     isfinite(A_cell) && A_cell > 0.0 ||
         throw(ArgumentError(
@@ -1356,7 +1379,8 @@ them as propagating or evanescent. A mode that travels along the array
 
 `k` must match `lattice.k`, and `N_orders` must be between zero and 499,
 inclusive. This bounds the two-dimensional enumeration to at most one million
-lattice terms.
+lattice terms. An order propagates only if `|m| <= (k + |kx_bloch|) dx / 2π` and
+`|n| <= (k + |ky_bloch|) dy / 2π`.
 
 Returns a vector of FloquetMode structs.
 """
@@ -1411,6 +1435,13 @@ PEC sheet at every angle, and T₀₀ = 1 + R₀₀. For the other orders, ê_mn
 part of the mirror image across their direction. `R_mn` is zero for an order
 that travels along the mirror image. Use `reflection_coefficient_vectors` for the
 complete field of each order and for power budgets.
+
+All amplitudes hold at the plane of the metal, whatever its height `z`. Moving the
+metal along this plane by (sx, sy) multiplies R_mn by exp(2πi (m sx/dx + n sy/dy)).
+R₀₀ and the power of every order stay the same.
+
+Orders beyond `N_orders` are left out. A warning appears if one of them propagates,
+because its power is then missing in every power balance.
 
 `max_work_bytes` bounds retained raw array payload. `max_fourier_terms` bounds
 ordinary current-integration work, and `max_exact_fourier_terms` separately
@@ -1481,7 +1512,8 @@ orthogonal transverse polarizations and is therefore the correct quantity for
 total reflected-power budgets.
 
 Returns `(modes, R_vecs)`, where `R_vecs[i]` is a three-component complex vector
-normalized by the incident field amplitude.
+normalized by the incident field amplitude. The vectors hold at the plane of the
+metal, and `N_orders` limits them, as in `reflection_coefficients`.
 
 `max_work_bytes` bounds retained raw array payload. `max_fourier_terms` bounds
 ordinary current-integration work, and `max_exact_fourier_terms` separately
@@ -1614,7 +1646,8 @@ end
                                      incident_order=(0, 0))
 
 Transmitted electric-field amplitude vector of each Floquet order behind a
-free-standing sheet, from the vectors of `reflection_coefficient_vectors`.
+free-standing sheet, from the vectors of `reflection_coefficient_vectors`. Like
+those, it holds at the plane of the metal.
 
 A sheet of electric current radiates mirror-symmetric fields, so the scattered
 wave of an order behind the sheet is the mirror image `(Rx, Ry, -Rz)` of its

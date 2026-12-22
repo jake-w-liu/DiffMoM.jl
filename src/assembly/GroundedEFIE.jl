@@ -322,8 +322,9 @@ end
     assemble_excitation_grounded(mesh, rwg, pw, k, lattice; height, quad_order=3)
 
 Excitation vector for the grounded problem: the metasurface is illuminated by the
-incident plane wave plus its bare-ground reflection. For a plane wave of either
-polarization referenced at the metasurface plane (z=0), the total tangential drive is scaled by
+incident plane wave plus its bare-ground reflection. The ground lies at the distance
+`height` below the metal, whatever the `z` coordinate of the mesh. For either
+polarization, the total tangential drive is the one of the plane wave times
 `(1 - exp(-2i kz_inc h))`, where `kz_inc` is the incident vertical wavenumber. `pw`
 must be a down-going `PlaneWaveExcitation` whose wavevector matches the wavenumber and
 Bloch components stored in `lattice`.
@@ -366,8 +367,11 @@ free-standing per-mode coefficients:
 
     R_mn^grounded = R_mn^cur (1 - e^{-2i kz_mn h}) - δ_{mn,(0,0)} e^{-2i kz_inc h}.
 
+The amplitudes hold at the plane of the metal. Its `z` coordinate does not matter, because
+`height` alone sets the distance to the ground.
+
 Limits: an empty cell gives the bare-ground R_00 = -e^{-2i kz_inc h} (|R|=1); a full PEC
-sheet at z=0 gives R_00 = -1 for any h. Both hold for every angle and polarization.
+sheet gives R_00 = -1 for any h. Both hold for every angle and polarization.
 """
 function reflection_coefficients_grounded(mesh::TriMesh, rwg::RWGData, I, k,
                                           lattice::PeriodicLattice; height::Real, kwargs...)

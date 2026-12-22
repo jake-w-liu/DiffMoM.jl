@@ -226,6 +226,12 @@ k_{z,mn}^2 = k^2 - k_{x,mn}^2 - k_{y,mn}^2.
 - `kz2 > 0`: propagating (`propagating=true`),
 - otherwise evanescent (`kz = i*sqrt(-kz2)`, `propagating=false`).
 
+An order propagates only if $|m|\le(k+|k_x^{\text{Bloch}}|)\,dx/2\pi$, and likewise for
+$n$. The default `N_orders=3` therefore covers periods up to four wavelengths at normal
+incidence and up to two near grazing incidence. The functions for reflected amplitudes
+warn when they leave out an order that propagates, because its power is then missing in
+the balance of Section 6.
+
 ### 4.2 Stored Metadata
 
 Each `FloquetMode` stores `(m,n,kx,ky,kz,propagating,theta_r,phi_r)` where angles are set only for propagating modes.
@@ -243,8 +249,10 @@ R_{mn} = -\frac{\eta_0 k}{2\,k_{z,mn}\,E_0}\,(\hat{\mathbf e}_{mn} \cdot \tilde{
 ```
 
 $\tilde{\mathbf J}_{mn}$ is the Fourier coefficient of the current with the phase of
-the incident wave taken in the plane of the metal. All amplitudes hold at this plane.
-They do not change when the cell is moved, neither along the plane nor away from it.
+the incident wave taken in the plane of the metal. All amplitudes hold at this plane and
+do not depend on its height. Moving the metal along the plane by $(s_x,s_y)$ multiplies
+the amplitude of order $(m,n)$ by $e^{2\pi i(m s_x/dx+n s_y/dy)}$. The specular amplitude
+and the power of every order stay the same.
 
 The keyword `pol` is the polarization $\mathbf p$ of the incident wave, for
 example the one given to `make_plane_wave`. The co-polar vector of the incident

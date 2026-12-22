@@ -185,7 +185,9 @@ Compute the co-polar reflection coefficient of each propagating Floquet mode fro
 
 `pol` is the polarization `p` of the incident wave, for example the one given to `make_plane_wave`. Only its part across the direction of incidence counts, and a vector along this direction raises an error. The co-polar vector of the incident order is the mirror image `(px, py, -pz)`. A perfectly conducting sheet therefore has `R_00 = -1` at every angle and for both polarizations. For the other orders, the co-polar vector is the part of the mirror image across their direction.
 
-All amplitudes on this page hold at the plane of the metal. They do not depend on where the cell lies, along the plane or away from it.
+All amplitudes on this page hold at the plane of the metal, whatever its height `z`. Moving the metal along this plane by `(sx, sy)` multiplies the amplitude of order `(m,n)` by `exp(2πi (m sx/dx + n sy/dy))`. The specular amplitude and the power of every order stay the same.
+
+Orders beyond `N_orders` are left out. A warning appears if one of them propagates, because its power is then missing in every power balance. The default covers periods up to four wavelengths at normal incidence and up to two near grazing incidence.
 
 **Parameters:**
 

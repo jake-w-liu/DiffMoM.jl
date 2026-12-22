@@ -163,6 +163,62 @@ end
     @test_throws ArgumentError build_rwg_periodic(staggered, lattice)
 end
 
+@testset "Displacement along the plane turns the phase of the other orders" begin
+    d, shift = 1.1, [0.21, 0.1, 0.4]
+    lattice = PeriodicLattice(d, d, 0.5, 0.2, K)
+    mesh = make_rect_plate(0.5, 0.3, 5, 3)
+    wave = make_plane_wave(
+        K * Vec3(sin(0.5) * cos(0.2), sin(0.5) * sin(0.2), -cos(0.5)), 1.0,
+        Vec3(-sin(0.2), cos(0.2), 0))
+    amplitudes = map((mesh, TriMesh(mesh.xyz .+ shift, mesh.tri))) do cell
+        rwg = build_rwg(cell)
+        I = assemble_Z_efie_periodic(cell, rwg, K, lattice) \
+            assemble_excitation(cell, rwg, wave)
+        reflection_coefficient_vectors(cell, rwg, I, K, lattice; N_orders=1)
+    end
+    (modes, R), (_, moved_R) = amplitudes
+    @test count(mode -> mode.propagating, modes) == 4
+    for i in eachindex(modes)
+        phase = cispi(2 * (modes[i].m * shift[1] + modes[i].n * shift[2]) / d)
+        @test moved_R[i] ≈ phase * R[i] atol=1e-12
+    end
+end
+
+@testset "A warning reports propagating orders beyond N_orders" begin
+    # A narrow strip in a cell of 4.2 wavelengths scatters into the orders -4 to 4.
+    d, dy = 4.2, 0.1
+    lattice = PeriodicLattice(d, dy, 0.0, 0.0, K)
+    mesh = make_rect_plate(0.4, dy, 12, 1)
+    rwg = build_rwg_periodic(mesh, lattice)
+    pol = SVector(0.0, 1.0, 0.0)
+    I = assemble_Z_efie_periodic(mesh, rwg, K, lattice) \
+        assemble_excitation(mesh, rwg, make_plane_wave(Vec3(0, 0, -K), 1.0, Vec3(pol)))
+    function power(N_orders)
+        modes, R = reflection_coefficient_vectors(mesh, rwg, I, K, lattice; N_orders)
+        balance = power_balance(I, zeros(length(I), length(I)), d * dy, K, modes, R;
+                                transmission=:floquet, pol)
+        return balance.refl_frac + balance.trans_frac
+    end
+    missing_power = @test_logs (:warn, r"N_orders=4 includes all of them") power(3)
+    @test missing_power < 0.99
+    @test (@test_logs power(4)) ≈ 1 atol=1e-3
+
+    # The warning agrees with an enumeration of many orders.
+    for (dx, dy, theta, phi) in ((2.9, 1.1, 0.9, 0.0), (0.7, 2.6, 0.7, 1.9), (3.9, 3.9, 0.0, 0.0),
+                                 (1.3, 6.4, 0.5, 4.0), (4.0, 0.6, 0.0, 0.0)), N_orders in 0:6
+        cell = PeriodicLattice(dx, dy, theta, phi, K)
+        reached = maximum(max(abs(mode.m), abs(mode.n))
+                          for mode in floquet_modes(K, cell; N_orders=20) if mode.propagating)
+        messages, _ = Test.collect_test_logs() do
+            DiffMoM._warn_missing_orders(K, cell, N_orders)
+        end
+        @test isempty(messages) == (N_orders >= reached)
+        isempty(messages) && continue
+        advised = parse(Int, match(r"N_orders=(\d+) includes", messages[1].message)[1])
+        @test advised >= reached
+    end
+end
+
 @testset "Elongated cells use enough spatial images" begin
     for (dx, dy) in ((2.0, 0.1), (0.05, 1.3))
         lattice = PeriodicLattice(dx, dy, 0.3, 0.2, K)
