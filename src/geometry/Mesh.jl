@@ -2289,11 +2289,14 @@ function _cluster_mesh_vertices(
             throw(ArgumentError(
                 "cluster_mesh_vertices: vertex index $vertex is outside 1:$nv"))
     end
-    mins = (
-        minimum(@view mesh.xyz[1, :]),
-        minimum(@view mesh.xyz[2, :]),
-        minimum(@view mesh.xyz[3, :]),
-    )
+    # Coordinates of regular meshes are often multiples of the cell size. The
+    # cells begin a little before the first vertex, so that a rounding error does
+    # not put copies of such a vertex into different cells.
+    mins = ntuple(3) do axis
+        first_value = minimum(@view mesh.xyz[axis, :])
+        origin = first_value - 1e-6 * h
+        isfinite(origin) ? origin : first_value
+    end
 
     small_key_to_id = Dict{NTuple{3,Int},Int}()
     large_key_to_id = Dict{NTuple{3,BigInt},Int}()

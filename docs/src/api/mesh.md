@@ -447,7 +447,7 @@ coarsen_mesh_to_target_rwg(mesh, target_rwg;
 
 Low-level voxel clustering: partition space into cubic cells of side `h`, replace all vertices in each cell with their correctly rounded centroid, and remap triangles. Degenerate and duplicate triangles created by remapping are removed. Exact dyadic cell keys cover the full finite Float64 coordinate range, including indices above `typemax(Int)`.
 
-All vertices in a cell become one, whatever surface they belong to. With `h` small against the triangles this connects surfaces that touch. Cells of the size of the triangles can fold the surface and join the two sides of a thin plate, so use `coarsen_mesh_to_target_rwg` to reduce a mesh.
+All vertices in a cell become one, whatever surface they belong to. With `h` small against the triangles this connects surfaces that touch up to rounding errors. Vertices closer than `h` can still lie in two cells and then stay apart. Cells of the size of the triangles can fold the surface and join the two sides of a thin plate, so use `coarsen_mesh_to_target_rwg` to reduce a mesh.
 
 **Parameters:**
 - `mesh::TriMesh`: Input mesh.

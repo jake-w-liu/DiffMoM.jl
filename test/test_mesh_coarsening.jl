@@ -92,6 +92,22 @@ end
     end
 end
 
+@testset "Clustering connects plates that touch" begin
+    # Turned plates meet up to rounding errors, at multiples of the cell size.
+    face = make_rect_plate(0.1, 0.1, 5, 5)
+    top = face.xyz .+ [0, 0, 0.05]
+    turns = (about_x(0), about_x(pi / 2), about_x(pi), about_x(3pi / 2),
+             about_z(pi / 2) * about_x(pi / 2), about_z(-pi / 2) * about_x(pi / 2))
+    plates = TriMesh(reduce(hcat, [turn * top for turn in turns]),
+                     reduce(hcat, [face.tri .+ 36i for i in 0:5]))
+    @test open_edges(plates) == 6 * 20
+    for h in (1e-6, 1e-4, 1e-3)
+        cube = cluster_mesh_vertices(plates, h)
+        @test nvertices(cube) == 152
+        @test open_edges(cube) == 0
+    end
+end
+
 @testset "Coarsening closes the seams between separate surfaces" begin
     half(x) = make_rect_plate(1.0, 1.0, 20, 20).xyz .+ [x, 0, 0]
     tri = make_rect_plate(1.0, 1.0, 20, 20).tri
