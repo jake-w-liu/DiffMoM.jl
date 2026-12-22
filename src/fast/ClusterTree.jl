@@ -8,7 +8,6 @@ export build_cluster_tree, cluster_diameter, cluster_distance, is_admissible
 export is_leaf, leaf_nodes
 
 const _DEFAULT_MAX_CLUSTER_TREE_NODES = 30_000_000
-const _DEFAULT_MAX_CLUSTER_TREE_STORAGE_BYTES = 2_000_000_000
 
 function _cluster_tree_resource_bounds(N::Int, leaf_size::Int)
     target_leaves = cld(N, leaf_size)
@@ -83,7 +82,7 @@ function build_cluster_tree(
         centers::Vector{Vec3};
         leaf_size::Int=64,
         max_nodes::Integer=_DEFAULT_MAX_CLUSTER_TREE_NODES,
-        max_storage_bytes::Integer=_DEFAULT_MAX_CLUSTER_TREE_STORAGE_BYTES)
+        max_storage_bytes::Integer=_default_max_dense_payload_bytes())
     N = length(centers)
     N > 0 ||
         throw(ArgumentError("build_cluster_tree: centers must not be empty"))
