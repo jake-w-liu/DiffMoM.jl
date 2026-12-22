@@ -509,7 +509,7 @@ request whose precision-weighted exact-work estimate exceeds the internal
 additional maximum order of 256 so its quadratic arbitrary-precision work
 cannot dominate the coefficient payload.
 Internal size parameters at or below `0.5` additionally support at most 256
-orders because their normalized pair construction is the exact cold path.
+orders.
 
 **Example:**
 

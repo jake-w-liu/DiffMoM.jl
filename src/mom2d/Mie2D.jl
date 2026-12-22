@@ -30,19 +30,6 @@ const _MIE2D_CANCELLATION_THRESHOLD = sqrt(eps(Float64))
     return requested
 end
 
-@inline function _validate_mie2d_exact_pair_work(N::Int, precision::Int)
-    # Each order evaluates J_{n-1}, J_n, and J_{n+1}; forming their leading
-    # powers performs exactly 1 + 3N(N+1)/2 arbitrary-precision updates.
-    # N is validated at 100,000, so this exact count fits Int64.
-    leading_updates = 1 + 3 * N * (N + 1) ÷ 2
-    leading_updates <= _MAX_MIE2D_EXACT_WORK ÷ precision ||
-        throw(ArgumentError(
-            "internal 2D Mie order $N exceeds the exact-work limit " *
-            "$_MAX_MIE2D_EXACT_WORK"))
-    return nothing
-end
-
-
 @inline function _validate_mie2d_internal_pair_order(
         N::Int, magnitude::Float64)
     if magnitude <= _MIE2D_INTERNAL_SERIES_LIMIT &&
@@ -65,100 +52,25 @@ end
     return min(_MAX_MIE2D_FALLBACK_PRECISION, requested)
 end
 
-@inline function _mie2d_normalized_pair(
-        value::ComplexF64, derivative::ComplexF64)
-    scale = max(
-        abs(real(value)), abs(imag(value)),
-        abs(real(derivative)), abs(imag(derivative)))
-    (isfinite(scale) && scale > 0.0) ||
-        error("internal 2D Mie function pair cannot be normalized")
-    return value / scale, derivative / scale
-end
-
-function _mie2d_internal_log_derivative(
-        order::Int, z::ComplexF64)
-    order >= 1 ||
-        throw(ArgumentError(
-            "cylindrical logarithmic derivative requires positive order"))
-    start = Base.checked_add(
-        order, max(32, ceil(Int, sqrt(80.0 * order))))
-    following_ratio = zero(ComplexF64)
-    ratio = zero(ComplexF64)
-    inverse_z = inv(z)
-    @inbounds for current in start:-1:order
-        ratio = inv((2current) * inverse_z - following_ratio)
-        isfinite(ratio) ||
-            error("internal 2D Mie logarithmic derivative is non-finite")
-        following_ratio = ratio
-    end
-    derivative = inv(ratio) - order * inverse_z
-    isfinite(derivative) ||
-        error("internal 2D Mie logarithmic derivative is non-finite")
-    return derivative
-end
-
-function _mie2d_internal_pair_at_order(
-        material_root::ComplexF64, x::Float64, order::Int)
-    z = material_root * x
-    if order >= 1 && order > abs(z) + 32
-        derivative = _mie2d_internal_log_derivative(order, z)
-        scale = max(1.0, abs(real(derivative)), abs(imag(derivative)))
-        return ComplexF64(inv(scale), 0.0), derivative / scale
-    end
-    scaled = abs(imag(z)) > 500.0
-    value = scaled ? besseljx(order, z) : besselj(order, z)
-    next_value = scaled ? besseljx(order + 1, z) : besselj(order + 1, z)
-    previous_value = order == 0 ? -next_value :
-        (scaled ? besseljx(order - 1, z) : besselj(order - 1, z))
-    return _mie2d_normalized_pair(
-        value, (previous_value - next_value) / 2)
-end
-
-function _mie2d_internal_function_pairs(
-        material_root::ComplexF64, x::Float64, N::Int)
-    z = material_root * x
-    (isfinite(z) && !iszero(z)) ||
-        throw(ArgumentError(
-            "internal 2D Mie size parameter must be finite and nonzero, got $z"))
-
-    _validate_mie2d_internal_pair_order(N, abs(z))
-
-    if abs(z) <= _MIE2D_INTERNAL_SERIES_LIMIT &&
-       (iszero(z) || abs(z) < 1e-25)
-        precision = _mie2d_small_argument_precision(x, 1.0, N)
-        _validate_mie2d_exact_pair_work(N, precision)
-        return setprecision(BigFloat, precision) do
-            z_big = Complex{BigFloat}(z)
-            result = Vector{Tuple{ComplexF64,ComplexF64}}(undef, N + 1)
-            @inbounds for order in 0:N
-                value, derivative =
-                    _besselj_and_derivative_big_2d(order, z_big)
-                scale = max(
-                    abs(real(value)), abs(imag(value)),
-                    abs(real(derivative)), abs(imag(derivative)))
-                scale > 0 ||
-                    error("internal 2D Mie exact function pair is zero")
-                result[order + 1] = (
-                    ComplexF64(value / scale),
-                    ComplexF64(derivative / scale),
-                )
-            end
-            result
+# J_n(z) and J_{n+1}(z) up to a common factor.  Where J_n is small or
+# underflows, the downward recurrence gives their ratio.
+function _mie2d_internal_neighbors(order::Int, z::ComplexF64)
+    if abs(z) <= _MIE2D_INTERNAL_SERIES_LIMIT || order > abs(z) + 32
+        next_order = order + 1
+        start = Base.checked_add(
+            next_order, max(32, ceil(Int, sqrt(80.0 * next_order))))
+        inverse_z = inv(z)
+        ratio = zero(ComplexF64)
+        for current in start:-1:next_order
+            ratio = inv((2current) * inverse_z - ratio)
         end
+        isfinite(ratio) ||
+            error("internal 2D Mie Bessel ratio is non-finite")
+        return one(ComplexF64), ratio
     end
-
-    # Raw Amos values eventually underflow for the minimal high-order
-    # solution even though the normalized value/derivative pair is finite.
-    # Build each order independently so the downward logarithmic-derivative
-    # path can take over beyond the turning region. This also covers the
-    # exponentially scaled imaginary-argument branch without retaining an
-    # additional O(N) value table.
-    pairs = Vector{Tuple{ComplexF64,ComplexF64}}(undef, N + 1)
-    @inbounds for order in 0:N
-        pairs[order + 1] = _mie2d_internal_pair_at_order(
-            material_root, x, order)
-    end
-    return pairs
+    abs(imag(z)) > 500.0 &&
+        return besseljx(order, z), besseljx(order + 1, z)
+    return besselj(order, z), besselj(order + 1, z)
 end
 
 function _besselj_integer_series_big_2d(
@@ -383,18 +295,16 @@ function _mie2d_exterior_sequences_float(
         bessel_j, bessel_y, ratios, argument, maximum_order)
 end
 
-@inline function _mie2d_exterior_pair_float(
-        bessel_j::Vector{Float64},
-        bessel_y::Vector{Float64},
+# J_n(x) and H_n(x) from the sequences, or directly when there are none
+@inline function _mie2d_exterior_value(
+        bessel_j::Union{Nothing,Vector{Float64}},
+        bessel_y::Union{Nothing,Vector{Float64}},
         order::Int,
-        inverse_argument::Float64)
-    Jn = bessel_j[order + 1]
-    Yn = bessel_y[order + 1]
-    dJn = order == 0 ? -bessel_j[2] :
-          bessel_j[order] - order * inverse_argument * Jn
-    dYn = order == 0 ? -bessel_y[2] :
-          bessel_y[order] - order * inverse_argument * Yn
-    return Jn, ComplexF64(Jn, -Yn), dJn, ComplexF64(dJn, -dYn)
+        x::Float64)
+    (bessel_j === nothing || bessel_y === nothing) &&
+        return besselj(order, x), besselh(order, 2, x)
+    return bessel_j[order + 1],
+           ComplexF64(bessel_j[order + 1], -bessel_y[order + 1])
 end
 
 @noinline function _mie2d_fill_high_order_tail_big!(
@@ -469,11 +379,12 @@ end
                         material_root * derivative,
                         one(Complex{BigFloat})
                     else
-                        internal_value, internal_derivative =
-                            _mie2d_internal_pair_at_order(
-                                material_root_float, x, order)
+                        internal_value, internal_next =
+                            _mie2d_internal_neighbors(
+                                order, material_root_float * x)
                         material_root *
-                            Complex{BigFloat}(internal_derivative),
+                            (BigFloat(order) / internal * internal_value -
+                             internal_next),
                         Complex{BigFloat}(internal_value)
                     end
                     pair_scale = max(abs(first), abs(second))
@@ -814,117 +725,41 @@ function mie_coefficients_2d(k0::Float64, a::Float64, eps_r::Float64;
     use_exterior_sequences = N > _MIE2D_SEQUENCE_ORDER_THRESHOLD
     exterior_j, exterior_y = use_exterior_sequences ?
         _mie2d_exterior_sequences_float(k0a, N) : (nothing, nothing)
-    inverse_k0a = inv(k0a)
     exact_tail_first_order = explicit_high_order_tail ?
         max(11, ceil(Int, stable_limit) + 1) : N + 1
     exact_tail_filled = false
+    material_root = pec ? zero(ComplexF64) : sqrt(complex(eps_r))
+    k1a = material_root * k0a
+    isfinite(k1a) ||
+        throw(ArgumentError(
+            "internal 2D Mie size parameter must be finite, got $k1a"))
 
-    if pec
-        for n in 0:N
-            Jn, Hn = if use_exterior_sequences
-                sequence_j, sequence_h, _, _ = _mie2d_exterior_pair_float(
-                    exterior_j, exterior_y, n, inverse_k0a)
-                sequence_j, sequence_h
-            else
-                scalar_j = besselj(n, k0a)
-                scalar_j, besselh(n, 2, k0a)
-            end
-            coefficient = -Jn / Hn
-            if !isfinite(coefficient)
-                _mie2d_fill_high_order_tail_big!(
-                    c, center, n, N, k0a, eps_r; pec=true)
-                exact_tail_filled = true
-                break
-            end
-            c[center + n] = coefficient
-            c[center - n] = coefficient
+    for n in 0:(exact_tail_first_order - 1)
+        Jn, Hn = _mie2d_exterior_value(exterior_j, exterior_y, n, k0a)
+        coefficient = if pec
+            -Jn / Hn
+        else
+            # With f_n'(z) = (n/z) f_n(z) - f_{n+1}(z) the n/z terms of the
+            # boundary condition cancel.  They are far larger than the rest for
+            # small cylinders, so only the rest is formed:
+            #   J_n(k1 a) f_{n+1}(k0 a) - sqrt(eps_r) J_{n+1}(k1 a) f_n(k0 a)
+            Jnext, Hnext = _mie2d_exterior_value(
+                exterior_j, exterior_y, n + 1, k0a)
+            inner, inner_next = eps_r == 0.0 ?
+                (one(ComplexF64), zero(ComplexF64)) :
+                _mie2d_internal_neighbors(n, k1a)
+            inner_next *= material_root
+            -(inner * Jnext - inner_next * Jn) /
+             (inner * Hnext - inner_next * Hn)
         end
-    elseif eps_r == 0.0
-        # Analytic k1→0 limit. For order q=|n|,
-        # k1*Jq'(k1*a)/Jq(k1*a) → q/a.
-        for n in 0:N
-            Jn_k0a, Hn_k0a, dJn_k0a, dHn_k0a = if use_exterior_sequences
-                _mie2d_exterior_pair_float(
-                    exterior_j, exterior_y, n, inverse_k0a)
-            else
-                scalar_j = besselj(n, k0a)
-                scalar_j_previous = besselj(n - 1, k0a)
-                scalar_h = besselh(n, 2, k0a)
-                scalar_h_previous = besselh(n - 1, 2, k0a)
-                scalar_j, scalar_h,
-                scalar_j_previous - n * inverse_k0a * scalar_j,
-                scalar_h_previous - n * inverse_k0a * scalar_h
-            end
-            coefficient =
-                -(n * Jn_k0a - k0a * dJn_k0a) /
-                 (n * Hn_k0a - k0a * dHn_k0a)
-            if !isfinite(coefficient)
-                _mie2d_fill_high_order_tail_big!(
-                    c, center, n, N, k0a, eps_r)
-                exact_tail_filled = true
-                break
-            end
-            c[center + n] = coefficient
-            c[center - n] = coefficient
+        if !isfinite(coefficient)
+            _mie2d_fill_high_order_tail_big!(
+                c, center, n, N, k0a, eps_r; pec=pec)
+            exact_tail_filled = true
+            break
         end
-    else
-        material_root = sqrt(complex(eps_r))
-        k1a = material_root * k0a
-        isfinite(k1a) ||
-            throw(ArgumentError(
-                "internal 2D Mie size parameter must be finite, got $k1a"))
-
-        use_internal_pairs =
-            abs(k1a) <= _MIE2D_INTERNAL_SERIES_LIMIT ||
-            abs(imag(k1a)) > 500.0
-        internal_pairs = use_internal_pairs ?
-            _mie2d_internal_function_pairs(material_root, k0a, N) : nothing
-        for n in 0:N
-            # Bessel function derivatives using recurrence:
-            # f'_n(x) = f_{n-1}(x) - (n/x) f_n(x)
-            Jn_k0a, Hn_k0a, dJn_k0a, dHn_k0a = if use_exterior_sequences
-                _mie2d_exterior_pair_float(
-                    exterior_j, exterior_y, n, inverse_k0a)
-            else
-                scalar_j = besselj(n, k0a)
-                scalar_j_previous = besselj(n - 1, k0a)
-                scalar_h = besselh(n, 2, k0a)
-                scalar_h_previous = besselh(n - 1, 2, k0a)
-                scalar_j, scalar_h,
-                scalar_j_previous - n * inverse_k0a * scalar_j,
-                scalar_h_previous - n * inverse_k0a * scalar_h
-            end
-
-            # Beyond the internal turning region raw Amos values for the
-            # minimal J solution underflow. Switch per order to a normalized
-            # logarithmic-derivative pair even when lower orders were ordinary.
-            Jn_k1a, dJn_k1a = if use_internal_pairs
-                @inbounds internal_pairs[n + 1]
-            elseif n >= 1 && n > abs(k1a) + 32
-                _mie2d_internal_pair_at_order(material_root, k0a, n)
-            else
-                value = besselj(n, k1a)
-                previous = besselj(n - 1, k1a)
-                value, previous - (n / k1a) * value
-            end
-
-            # Divide the boundary-condition numerator and denominator by k0.
-            # The dimensionless material root and size parameters stay finite
-            # when k0 and a are individually at opposite Float64 extremes.
-            num = -(material_root * dJn_k1a * Jn_k0a -
-                    Jn_k1a * dJn_k0a)
-            den =  (material_root * dJn_k1a * Hn_k0a -
-                    Jn_k1a * dHn_k0a)
-            coefficient = num / den
-            if !isfinite(coefficient)
-                _mie2d_fill_high_order_tail_big!(
-                    c, center, n, N, k0a, eps_r)
-                exact_tail_filled = true
-                break
-            end
-            c[center + n] = coefficient
-            c[center - n] = coefficient
-        end
+        c[center + n] = coefficient
+        c[center - n] = coefficient
     end
 
     if explicit_high_order_tail && !exact_tail_filled

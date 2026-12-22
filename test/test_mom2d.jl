@@ -934,6 +934,39 @@ end
         catch
         end) < 4_096
 
+        # The two parts of the boundary condition of a small cylinder agree to
+        # about (k0*a)^2.  Every order keeps its digits all the same.
+        for size_parameter in (1e-2, 1e-5, 1e-8, 1e-20), epsr in (4.0, 0.25)
+            small, small_N = mie_coefficients_2d(
+                1.0, size_parameter, epsr; nmax=3)
+            reference = setprecision(BigFloat, 512) do
+                x, m = BigFloat(size_parameter), sqrt(BigFloat(epsr))
+                slope(f, n, z) = n == 0 ? -f(1, z) : (f(n - 1, z) - f(n + 1, z)) / 2
+                map(0:3) do n
+                    inside = besselj(n, m * x)
+                    inside_slope = m * slope(besselj, n, m * x)
+                    j = inside_slope * besselj(n, x) - inside * slope(besselj, n, x)
+                    y = inside_slope * bessely(n, x) - inside * slope(bessely, n, x)
+                    ComplexF64(-j / complex(j, -y))
+                end
+            end
+            @test all(isapprox.(
+                small[small_N .+ (1:4)], reference; rtol=1e-14))
+        end
+        # Leading term -i pi (eps_r - 1) (k0 a/2)^(2n+2) / (n! (n+1)!)
+        for size_parameter in (1e-3, 1e-6, 1e-9), epsr in (0.0, -3.0), n in 0:2
+            small, small_N = mie_coefficients_2d(
+                1.0, size_parameter, epsr; nmax=2)
+            leading = -im * π * (epsr - 1) * (size_parameter / 2)^(2n + 2) /
+                      (factorial(n) * factorial(n + 1))
+            @test small[small_N + 1 + n] ≈ leading rtol=
+                20 * size_parameter^2 * abs(log(size_parameter)) + 1e-14
+        end
+        # Orders beyond the range of a Float64 Hankel function are requested
+        long_tail, long_N = mie_coefficients_2d(1.0, 1e-20, 4.0; nmax=20)
+        @test long_tail[long_N + 1] ≈ -im * π * 3 * 0.25e-40 rtol=1e-14
+        @test all(isfinite, long_tail)
+
         exceptional_point = [Vec2(1e308, 1e308)]
         exceptional_pec = mie_scattered_field_2d(
             2.0, 0.5, 1.0, exceptional_point;
@@ -943,8 +976,8 @@ end
         exceptional_dielectric = mie_scattered_field_2d(
             2.0, 0.5, 4.0, exceptional_point;
             phi_inc=0.2, nmax=1)
-        @test exceptional_dielectric == ComplexF64[
-            8.560495527615164e-156 - 8.048017980335233e-155im]
+        @test only(exceptional_dielectric) ≈
+              8.560495527615174e-156 - 8.04801798033523e-155im rtol=4eps()
         @test_throws ArgumentError mie_scattered_field_2d(
             1.0, 1.0, 1.0,
             fill(Vec2(1e100, 0.0), 1_000);
