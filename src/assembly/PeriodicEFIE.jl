@@ -641,10 +641,12 @@ function _correct_close_images!(
     centers = [triangle_center(mesh, t) for t in 1:Nt]
     radii = [_panel_radius(
         ntuple(i -> _mesh_vertex(mesh, mesh.tri[i, t]), 3), centers[t]) for t in 1:Nt]
-    lower = reduce((a, b) -> min.(a, b), (centers[t] .- radii[t] for t in active))
-    upper = reduce((a, b) -> max.(a, b), (centers[t] .+ radii[t] for t in active))
-    reaches(t, shift) = all(centers[t] .+ shift .+ radii[t] .>= lower) &&
-                        all(centers[t] .+ shift .- radii[t] .<= upper)
+    # Boxes around the spheres, with the margin of the sphere test.
+    reach = _CLOSE_PAIR_MARGIN .* radii
+    lower = reduce((a, b) -> min.(a, b), (centers[t] .- reach[t] for t in active))
+    upper = reduce((a, b) -> max.(a, b), (centers[t] .+ reach[t] for t in active))
+    reaches(t, shift) = all(centers[t] .+ shift .+ reach[t] .>= lower) &&
+                        all(centers[t] .+ shift .- reach[t] .<= upper)
 
     # Pairs (observation, source) whose bounding spheres meet once the source
     # triangle is moved by `shift`.
@@ -684,12 +686,8 @@ function _correct_close_images!(
                 symmetric && m > n && continue
                 fn, fn_hi = _rwg_vals(c, n, itn), _rwg_vals_hi(c, n, itn)
                 div_n = c.div_vals[itn, n]
-                # If only half of the matrix is computed, the smaller triangle
-                # number comes first, as in `_efie_entry`, so that every pair of
-                # triangles has one value for all basis functions.
-                accurate = tm <= tn || !symmetric ?
-                    _close_cell(c, tm, tn, fm_hi, fn_hi, div_m, div_n, shift) :
-                    _close_cell(c, tn, tm, fn_hi, fm_hi, div_n, div_m, -shift)
+                accurate = _close_cell(
+                    c, tm, tn, fm_hi, fn_hi, div_m, div_n, shift)
                 charge = conj(div_m) * div_n * c.inv_k2
                 product = zero(ComplexF64)
                 @inbounds for j in 1:c.Nq, i in 1:c.Nq

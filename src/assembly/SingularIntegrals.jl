@@ -449,11 +449,12 @@ end
 
 Compute the EFIE integral for two triangles that touch or lie close together.
 
-The static kernel `1/(4πR)` is integrated over the source `tn` in closed form,
-for the constant and the affine part of the RWG function. The outer rule covers
-`tm`, cut along the projected edges of `tn`. The smooth rest of the Green
-function uses the product rule. Both parts use the high rule. This is the rule
-of `assemble_Z_efie`.
+The static kernel `1/(4πR)` is integrated over one triangle in closed form, for
+the constant and the affine part of the RWG function. The outer rule covers the
+other triangle, cut along the projected edges of the first. The result is the
+weighted mean of both orders, in which the outer rule on the smaller triangle has
+the larger weight. The smooth rest of the Green function uses the product rule.
+Both parts use the high rule. This is the rule of `assemble_Z_efie`.
 
 Returns `(vec_part - scl_part)` before multiplication by `-iωμ₀`.
 """
@@ -474,7 +475,7 @@ function adjacent_cell_contribution(
     b = ntuple(i -> _mesh_vertex(mesh, mesh.tri[i, tn]), 3)
     fm = [eval_rwg(rwg, m_test, r, tm) for r in quad_pts_tm_hi]
     fn = [eval_rwg(rwg, n_src, r, tn) for r in quad_pts_tn_hi]
-    return _close_cell(a, b, triangle_normal(mesh, tn),
+    return _close_cell(a, b, triangle_normal(mesh, tm), triangle_normal(mesh, tn),
                        quad_pts_tm_hi, quad_pts_tn_hi, fm, fn,
                        div_m, div_n, Am, An, wq_hi, k, inv(k^2))
 end
@@ -486,11 +487,15 @@ end
                norm(vertices[3] - center))
 end
 
-# Many meshes contain pairs whose spheres touch exactly. The margin puts them on
-# the same side of the test whatever the rounding errors are.
+# Many meshes contain pairs whose spheres touch exactly. The margin of 5 % in the
+# distance puts them on the same side of the test whatever the rounding errors
+# are. It also covers the copy of such a pair across a thin gap between two
+# sheets, or between a sheet and its mirror image. The field in the gap is the
+# small difference of the two integrals, so both must use the same rule.
+const _CLOSE_PAIR_MARGIN = 1.05
 @inline function _panel_bounds_overlap(c1, r1, c2, r2)
     d = c1 - c2
-    return dot(d, d) <= (1 + 1e-9) * (r1 + r2)^2
+    return dot(d, d) <= (_CLOSE_PAIR_MARGIN * (r1 + r2))^2
 end
 
 # Integrate a convex polygon as a fan about its vertex mean.
@@ -572,14 +577,21 @@ const _CLOSE_CELL_RULES = map(tri_quad_rule, (7, 28, 112))
 # ∫∫ [conj(f_m)·f_n - conj(∇·f_m) (∇·f_n)/k²] G for two flat triangles that
 # coincide, touch or lie close together. `a` and `b` are their vertices, `test`
 # and `src` quadrature points with the weights `w`, and `fm` and `fn` the values
-# of the basis functions there.
+# of the basis functions there. `shift` moves the source triangle, for its image
+# in a periodic cell.
 #
-# RWG functions are affine, so the static source integral is exact with the
-# scalar integral and the first moment of 1/R. The outer rule covers the test
-# triangle cut along the projected source edges, where the potential bends when
-# the triangles almost coincide. The smooth rest of G keeps the product rule.
-# `shift` moves the source triangle, for its image in a periodic cell.
-function _close_cell(a, b, normal, test, src, fm, fn, div_m, div_n,
+# The static part is exact in one triangle and numerical in the other. It is the
+# weighted mean of both orders, for two reasons.
+#   * Each pair needs one value for all basis functions on it. Otherwise the
+#     charge terms of a closed current loop do not cancel, and the quadrature
+#     error that remains grows as 1/k².
+#   * A pair on one sheet and its copy across a thin gap must have the same
+#     error, whatever the numbers of the triangles are. It then cancels in their
+#     small difference, which is the field in the gap.
+# The potential of a small triangle varies rapidly over a large one. The squared
+# areas as weights leave the numerical integral to the smaller triangle if the
+# sizes differ much. The smooth rest of G keeps the product rule.
+function _close_cell(a, b, normal_a, normal_b, test, src, fm, fn, div_m, div_n,
                      area_m, area_n, w, k, inv_k2, shift::Vec3=zero(Vec3))
     divprod = conj(div_m) * div_n * inv_k2
     init = zero(complex(float(divprod)))
@@ -594,22 +606,39 @@ function _close_cell(a, b, normal, test, src, fm, fn, div_m, div_n,
         smooth += inner * w[i]
     end
 
-    nodes, weights = _CLOSE_CELL_RULES[
-        length(w) <= 7 ? 1 : length(w) <= 28 ? 2 : 3]
+    rule = _CLOSE_CELL_RULES[length(w) <= 7 ? 1 : length(w) <= 28 ? 2 : 3]
     base = test[1] - shift
-    static = _sum_close_panels(init, a, b, normal) do p, q, center, jac
+    share = inv(1 + (area_m / area_n)^2)
+    # `dot` conjugates the function on the triangle of the outer rule. In the
+    # exchanged order that is f_n, so both functions enter as their conjugates.
+    static = share * _close_static(
+                 init, a, b, normal_b, rule, base, src[1],
+                 fm[1], fn[1], div_m, div_n, divprod) +
+             (1 - share) * _close_static(
+                 init, b, a, normal_a, rule, src[1], base,
+                 conj(fn[1]), conj(fm[1]), conj(div_n), conj(div_m), divprod)
+    return static / (4π) + smooth * (4 * area_m * area_n)
+end
+
+# ∫∫ [conj(f)·g - divprod] / R with the outer rule on the triangle `a` and the
+# exact integral over `b`. RWG functions are affine, so the scalar integral and
+# the first moment of 1/R suffice. The outer rule covers `a`, cut along the
+# projected edges of `b`, where the potential bends when the triangles almost
+# coincide. `f` is `fa` at the point `ra` on `a`, and `g` is `gb` at `rb` on `b`.
+@inline function _close_static(init, a, b, normal, (nodes, weights), ra, rb,
+                               fa, gb, div_f, div_g, divprod)
+    return _sum_close_panels(init, a, b, normal) do p, q, center, jac
         panel = init
         @inbounds for i in eachindex(weights)
             u, v = nodes[i]
             r = p + u * (q - p) + v * (center - p)
-            f = fm[1] + (div_m / 2) * (r - base)
+            f = fa + (div_f / 2) * (r - ra)
             S, moment, height = _analytical_integral_1overR_unchecked(
                 zero(Vec3), b[1] - r, b[2] - r, b[3] - r, Val(true))
-            projected = fn[1] + (div_n / 2) * ((r - src[1]) - height)
-            source = S * projected + (div_n / 2) * moment
+            projected = gb + (div_g / 2) * ((r - rb) - height)
+            source = S * projected + (div_g / 2) * moment
             panel += (dot(f, source) - divprod * S) * weights[i]
         end
         return panel * jac
     end
-    return static / (4π) + smooth * (4 * area_m * area_n)
 end

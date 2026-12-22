@@ -470,15 +470,8 @@ end
             fn_vals_hi = _rwg_vals_hi(cache, n, itn)
 
             if _near_panels(cache, tm, tn)
-                # The close rule treats its two triangles differently, so each
-                # pair of triangles needs one order for all basis functions on
-                # it. Otherwise the charge terms of a closed current loop do not
-                # cancel, and the quadrature error that remains grows as 1/k².
-                # Real functions may trade places. Bloch functions are never
-                # exchanged above, and the test triangle comes first for them.
-                val += tm <= tn || cache.rwg.has_periodic_bloch ?
-                    _close_cell(cache, tm, tn, fm_vals_hi, fn_vals_hi, dvm, dvn) :
-                    _close_cell(cache, tn, tm, fn_vals_hi, fm_vals_hi, dvn, dvm)
+                val += _close_cell(
+                    cache, tm, tn, fm_vals_hi, fn_vals_hi, dvm, dvn)
             else
                 # Standard product quadrature
                 greens = isnothing(lookup) ? nothing : lookup(tm, tn)
@@ -527,7 +520,7 @@ function _close_cell(c::EFIEApplyCache, tm::Int, tn::Int, fm_hi, fn_hi,
                      div_m, div_n, shift::Vec3=zero(Vec3))
     a = ntuple(i -> _mesh_vertex(c.mesh, c.mesh.tri[i, tm]) - shift, 3)
     b = ntuple(i -> _mesh_vertex(c.mesh, c.mesh.tri[i, tn]), 3)
-    return _close_cell(a, b, triangle_normal(c.mesh, tn),
+    return _close_cell(a, b, triangle_normal(c.mesh, tm), triangle_normal(c.mesh, tn),
                        c.quad_pts_hi[tm], c.quad_pts_hi[tn], fm_hi, fn_hi,
                        div_m, div_n, c.areas[tm], c.areas[tn],
                        c.wq_hi, c.k, c.inv_k2, shift)
@@ -545,9 +538,9 @@ end
 
 Assemble the dense EFIE matrix `Z_efie ∈ C^{N×N}`. For triangles that coincide,
 touch or have overlapping centroid spheres, the static source integral uses the
-closed-form scalar and first moments of `1/R`. Each such pair is integrated in
-one order for all basis functions, so that the charge terms of a closed current
-loop cancel at every wavenumber.
+closed-form scalar and first moments of `1/R`. Each such pair has one value for
+all basis functions, so that the charge terms of a closed current loop cancel at
+every wavenumber. Two conductors may be much closer than one triangle size.
 `k` is the wavenumber (can be complex for complex-step).
 """
 function assemble_Z_efie(mesh::TriMesh, rwg::RWGData, k;

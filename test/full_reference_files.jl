@@ -311,4 +311,5 @@ const FULL_REFERENCE_AFTER_CORE = [
     "test_periodic_close_images.jl",
     "test_edge_diffraction.jl",
     "test_loop_currents.jl",
+    "test_thin_gaps.jl",
 ]

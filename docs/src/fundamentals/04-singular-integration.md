@@ -161,7 +161,7 @@ along the source normal, cut the test triangle into polygons. Each polygon is
 covered with a fan of triangles about its vertex mean, and each of these gets a
 rule with 7 points, or 28 and 112 points for a higher `quad_order`.
 
-### 4.4 One Order for Each Pair
+### 4.4 One Value for Each Pair
 
 The rule treats the two triangles differently, so exchanging them changes the
 result by the quadrature error. This error must not depend on the basis
@@ -170,10 +170,9 @@ triangle, and its charge terms have to cancel. They do so only if each pair of
 triangles has one value for all basis functions. Any remainder is divided by
 `k²` and dominates at low frequency.
 
-`_efie_entry` therefore always integrates numerically over the triangle with the
-smaller number. Bloch functions carry phases and cannot trade places. For them
-the test triangle always takes the numerical rule, which gives the same
-cancellation.
+`_close_cell` therefore returns the mean of both orders, weighted in favor of the
+numerical integral over the smaller triangle. A pair and its copy across a thin
+gap then also have the same error, which cancels in the field of the gap.
 
 ---
 
@@ -279,7 +278,7 @@ julia --project=. -e 'using Pkg; Pkg.test()'
 - [ ] Derive the first moment of `1/R` from the divergence theorem.
 - [ ] Explain why the outer rule cuts the test triangle along the source edges.
 - [ ] Locate the rules in `_efie_entry` and the sphere test in `_near_panels`.
-- [ ] Explain why each pair of triangles needs one order for all basis functions.
+- [ ] Explain why each pair of triangles needs one value for all basis functions.
 
 ---
 
