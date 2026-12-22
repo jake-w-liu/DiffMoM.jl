@@ -390,7 +390,13 @@ physical Kurokawa output through [`planar_calibration_apply`](@ref).
 The conventional TRL output basis is the line's characteristic impedance.
 Without independent line-impedance information this basis is intrinsically
 ambiguous. Use a line shorter than half a wavelength in every calibration
-step, or provide its electrical-length `phase_hint` [rad] for continuation."""
+step, or provide its electrical-length `phase_hint` [rad] for continuation.
+
+`tol` bounds the errors of the measured standards. A line loss above
+`100tol` neper identifies the forward wave. A smaller loss can be an error
+of the standards; the forward wave is then the one nearest to `phase_hint`,
+or the one with a positive phase constant. A line whose length is a multiple
+of half a wavelength within `tol` cannot calibrate and is rejected."""
 function planar_line_calibrate(thru::AbstractMatrix,line::AbstractMatrix;
         delta_length::Real,reflect_standard::AbstractMatrix,
         reflection::Union{Nothing,Number}=nothing,reflect_sign::Real=1,
@@ -417,11 +423,19 @@ function planar_line_calibrate(thru::AbstractMatrix,line::AbstractMatrix;
         abs(S[1,2]-S[2,1]) <= tol*max(abs(S[1,2]),abs(S[2,1]),1e-30) ||
             throw(ArgumentError("$label standard is not reciprocal"))
     end
+    phase_hint === nothing || isfinite(phase_hint) || throw(ArgumentError("phase_hint must be finite"))
     Tt,Tl = planar_s_to_t(thru),planar_s_to_t(line)
     eigenvalues,W = eigen(Tl/Tt)
-    # Forward attenuation has |lambda|<1; lossless ties choose beta>0.
-    forward = sortperm(1:2;by=k -> (round(abs(eigenvalues[k]);digits=10),
-        imag(log(eigenvalues[k]))))[1]
+    abs(eigenvalues[1]-eigenvalues[2]) > tol || throw(ArgumentError(
+        "line and thru standards cannot be told apart: the line is a multiple of half a wavelength long"))
+    # The forward wave loses power. A loss within the errors of the standards
+    # says nothing: then its phase decides, by the hint or by beta>0. Both
+    # numbers are positive if the first wave is the forward one.
+    loss = log(abs(eigenvalues[2]/eigenvalues[1]))/2
+    phase = -imag(log(eigenvalues[1]))
+    lead = phase_hint === nothing ? sin(phase) :
+        abs(rem(phase+phase_hint,2pi,RoundNearest))-abs(rem(phase-phase_hint,2pi,RoundNearest))
+    forward = (abs(loss) > min(100tol,abs(lead)) ? loss : lead) > 0 ? 1 : 2
     order = [forward,3-forward]
     W = W[:,order]
     Q = W\Tt
@@ -445,10 +459,7 @@ function planar_line_calibrate(thru::AbstractMatrix,line::AbstractMatrix;
     Y = X\Tt
     left,right = planar_t_to_s(X),planar_t_to_s(Y)
     gam = -log(eigenvalues[forward])
-    if phase_hint !== nothing
-        isfinite(phase_hint) || throw(ArgumentError("phase_hint must be finite"))
-        gam += 2pi*1im*round((phase_hint-imag(gam))/(2pi))
-    end
+    phase_hint === nothing || (gam += 2pi*1im*round((phase_hint-imag(gam))/(2pi)))
     L = Diagonal(ComplexF64[exp(-gam),exp(gam)])
     reflected_right = right[[2,1],[2,1]]
     residual = max(maximum(abs,planar_t_to_s(X*Y)-thru),

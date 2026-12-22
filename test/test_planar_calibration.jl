@@ -30,6 +30,48 @@ using Test,LinearAlgebra,DiffMoM,CSV,DataFrames
         reflect_standard=ones(2,2))
 end
 
+@testset "planar calibration: forward wave of lines with little or no loss" begin
+    # Lossless reciprocal launches: a phase section and a series reactance.
+    launch(phase,x) = planar_y_to_s(DiffMoM._y_of_abcd(planar_line_abcd(50,1im*phase)*
+        ComplexF64[1 1im*x;0 1]*planar_line_abcd(50,0.2im)),[50.0,50.0])
+    left,right = launch(0.3,12.0),launch(0.5,-7.0)
+    line_s(gl) = ComplexF64[0 exp(-gl);exp(-gl) 0]
+    load = cis(-0.4)
+    reflect_one(S) = S[1,1]+S[1,2]*S[2,1]*load/(1-S[2,2]*load)
+    reflect = Diagonal(ComplexF64[reflect_one(left),reflect_one(right[[2,1],[2,1]])])
+    dut = ComplexF64[0.2+0.1im 0.6-0.15im;0.6-0.15im -0.1+0.05im]
+    measured = planar_embed_2port(dut,left,right)
+    thru = planar_embed_2port(ComplexF64[0 1;1 0],left,right)
+    calibrate(gl,error;kwargs...) = begin
+        line = planar_embed_2port(line_s(gl),left,right)
+        line[1,2] *= 1+error;line[2,1] *= 1+error
+        planar_line_calibrate(thru,line;delta_length=1.0,reflect_standard=reflect,kwargs...)
+    end
+    # Errors far below the tolerance make either wave the slightly weaker one.
+    # Exchanging the waves would still reproduce the standards, not the device.
+    for degrees in (5,60,175),error in (0.0,1e-8,-1e-8)
+        calibration = calibrate(1im*deg2rad(degrees),error)
+        @test calibration.gamma ≈ 1im*deg2rad(degrees) atol=1e-6
+        @test planar_calibration_apply(measured,calibration) ≈ dut atol=1e-5
+    end
+    for (degrees,hint) in ((200,190),(380,370),(200,215)),error in (0.0,1e-8,-1e-8)
+        calibration = calibrate(1im*deg2rad(degrees),error;phase_hint=deg2rad(hint))
+        @test calibration.gamma ≈ 1im*deg2rad(degrees) atol=1e-6
+        @test planar_calibration_apply(measured,calibration) ≈ dut atol=1e-5
+    end
+    # A loss above the errors decides, also without any phase.
+    for gl in (0.02+1im*deg2rad(200),2e-5+0im,1e-5+1e-5im)
+        calibration = calibrate(gl,0.0)
+        @test exp(-calibration.gamma) ≈ exp(-gl) rtol=1e-10
+        @test planar_calibration_apply(measured,calibration) ≈ dut rtol=1e-8
+    end
+    # Half a wavelength equals a thru with exchanged sign.
+    for error in (0.0,1e-9)
+        @test_throws ArgumentError calibrate(1im*pi,error)
+    end
+    @test_throws ArgumentError calibrate(1.0im,0.0;phase_hint=Inf)
+end
+
 @testset "planar calibration: physical planes and sister standards" begin
     grid = CellGrid(4e-3,5e-3,8,10)
     stack = PlanarStackup([PlanarLayer(1,1,0.5e-3),PlanarLayer(1,1,0.5e-3)],
