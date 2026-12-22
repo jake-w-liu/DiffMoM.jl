@@ -51,9 +51,11 @@ E = \max\!\left(\sqrt{\frac{\pi}{dx\,dy}}, \frac{k}{2\sqrt{\alpha_{\max}}}\right
 
 The lower bound prevents catastrophic cancellation in the Ewald decomposition (large nearly-canceling spatial/spectral terms).
 
-### 1.3 Spectral Truncation Auto-Expansion
+### 1.3 Automatic Truncation
 
-`N_spectral` is auto-expanded (never reduced) using the code's evanescent-margin rule (`M=5`):
+Both truncation orders are enlarged when needed and never reduced. With the margin
+$M=5.5$, for which $\operatorname{erfc}(M)\approx 7\times10^{-15}$, the spectral sum
+needs the orders
 
 ```math
 N_{f,x} = \left\lceil \frac{dx}{2\pi}\sqrt{k^2 + 4E^2 M^2} \right\rceil, \qquad
@@ -63,8 +65,20 @@ N_{f,y} = \left\lceil \frac{dy}{2\pi}\sqrt{k^2 + 4E^2 M^2} \right\rceil,
 and the stored truncation is:
 
 ```math
-N_f = \max(N_{\text{spectral,input}}, N_{f,x}, N_{f,y}).
+N_{\text{spectral}} = \max(N_{\text{spectral,input}}, N_{f,x}, N_{f,y}).
 ```
+
+The spatial kernel decays as $\exp(k^2/4E^2-E^2R^2)$ with the distance $R$ to an
+image. $E$ follows from the area of the cell. In an elongated cell, the images along
+the short period therefore lie closer together than $1/E$, and more of them are
+needed:
+
+```math
+N_{\text{spatial}} = \max\!\left(N_{\text{spatial,input}},
+\left\lfloor 1+\frac{\sqrt{k^2/4E^2+M^2}}{E\,\min(dx,dy)}\right\rfloor\right).
+```
+
+A square cell keeps the default of 4. A cell ten times as long as wide needs 10.
 
 ---
 
@@ -136,21 +150,34 @@ Z_{mn}^{\text{corr}} = -i\omega\mu_0 \left[
 
 with `omega_mu0 = k * eta0` in implementation.
 
-The correction assembler evaluates one `Nq × Nq` Green-function slab at a time
-and scatters it into a single dense result. Each worker keeps only the rows for
-the RWGs incident on its current source triangle. Its scratch memory is therefore
-`O(nthreads * (Nq^2 + dmax * N))`, in addition to the required `O(N^2)` result,
-rather than one `N × N` accumulator per worker. At normal incidence with real
-RWG coefficients, reciprocity also permits a half triangle-pair sweep; oblique
-Bloch phase or complex coefficients select the full sweep.
+`greens_periodic_correction` evaluates $\Delta G$ for one pair of points. The
+assembler needs the same two Ewald sums for all pairs of quadrature points and uses
+their structure:
 
-The assembler also computes the lattice-only spatial shifts, Bloch phases, and
-spectral longitudinal wavenumbers once. Workers share those immutable tables,
-so a Wood-anomaly longitudinal-wavenumber fallback is not repeated for every
-quadrature-point pair. `max_work_bytes` bounds dense matrices;
-`max_cache_bytes` bounds auxiliary geometry, adjacency, Ewald tables, locks,
-and task scratch; `max_adjacency_pairs` bounds free-space adjacency records;
-and `max_green_terms` bounds the complete Ewald-series traversal.
+- **Spatial sum.** Its terms depend only on the distance $R$ to an image. The wave
+  number and the splitting parameter are the same for the whole matrix, so the
+  numerator $\Re[e^{-ikR}\operatorname{erfc}(ER-ik/2E)]$ is tabulated once, as
+  polynomials of degree 9 on short intervals. The table is exact to rounding, and one
+  value costs a few nanoseconds. Images beyond the reach of the kernel are skipped.
+- **Floquet sum.** Every order is a function of $\mathbf r$ times a function of
+  $\mathbf r'$. Its share of the matrix is a product of the transforms
+  $\mathbf a_n$ of Section 3.3 and of the corresponding transforms of the charge.
+  The assembler computes these transforms once per triangle and adds the orders as a
+  matrix product.
+
+The spatial part streams one `Nq × Nq` slab at a time into the dense result. Each
+worker keeps only the rows for the RWGs incident on its current source triangle. Its
+scratch memory is therefore `O(nthreads * (Nq^2 + dmax * N))`, in addition to the
+required `O(N^2)` result, rather than one `N × N` accumulator per worker. The Floquet
+part holds two matrices with three rows for each of at most 64 orders. At normal
+incidence with real RWG coefficients, reciprocity permits a half triangle-pair sweep.
+Oblique Bloch phase or complex coefficients select the full sweep.
+
+`max_work_bytes` bounds dense matrices; `max_cache_bytes` bounds auxiliary geometry,
+adjacency, the lists of images and orders, their transforms, locks, and task scratch;
+`max_adjacency_pairs` bounds free-space adjacency records; and `max_green_terms`
+bounds the work of the Ewald sums. One term is one image for one pair of quadrature
+points, or one order at one quadrature point.
 
 ### 3.3 Orders Close to Grazing
 
@@ -214,6 +241,10 @@ Each `FloquetMode` stores `(m,n,kx,ky,kz,propagating,theta_r,phi_r)` where angle
 ```math
 R_{mn} = -\frac{\eta_0 k}{2\,k_{z,mn}\,E_0}\,(\hat{\mathbf e}_{mn} \cdot \tilde{\mathbf{J}}_{mn}).
 ```
+
+$\tilde{\mathbf J}_{mn}$ is the Fourier coefficient of the current with the phase of
+the incident wave taken in the plane of the metal. All amplitudes hold at this plane.
+They do not change when the cell is moved, neither along the plane nor away from it.
 
 The keyword `pol` is the polarization $\mathbf p$ of the incident wave, for
 example the one given to `make_plane_wave`. The co-polar vector of the incident
@@ -295,8 +326,11 @@ P_{\text{resid}} = P_{\text{inc}} - P_{\text{refl}} - P_{\text{abs}} - P_{\text{
 
 ```math
 \theta_{\text{spec}} = \arcsin\!\left(\frac{\sqrt{k_x^2 + k_y^2}}{k}\right), \qquad
-\phi_{\text{spec}} = \operatorname{atan2}(k_y, k_x) + \pi.
+\phi_{\text{spec}} = \operatorname{atan2}(k_y, k_x).
 ```
+
+The reflected wave keeps the component of the wave vector along the plane, so its
+azimuth is the azimuth of the Bloch vector.
 
 Then:
 
@@ -358,7 +392,9 @@ these named sections:
 - `PeriodicMetrics`: `floquet_modes`, `power_balance`, and transmission modes.
 
 The same file checks that boundary-touching periodic meshes use Bloch-paired
-RWG data from `build_rwg_periodic`.
+RWG data from `build_rwg_periodic`. `test/test_periodic_cells.jl` compares the
+assembled image interaction with direct sums of `greens_periodic_correction`, moves
+cells along and away from their plane, and checks elongated cells.
 
 ---
 
@@ -370,7 +406,7 @@ RWG data from `build_rwg_periodic`.
 | Periodic Green correction | `src/basis/PeriodicGreens.jl` | `greens_periodic_correction` |
 | Periodic EFIE matrix assembly | `src/assembly/PeriodicEFIE.jl` | `assemble_Z_efie_periodic` |
 | Floquet mode struct/enumeration | `src/postprocessing/PeriodicMetrics.jl` | `FloquetMode`, `floquet_modes` |
-| Orders close to grazing | `src/assembly/PeriodicEFIE.jl` | `_add_grazing_orders!` |
+| Spatial and Floquet parts of the matrix | `src/assembly/PeriodicEFIE.jl` | `_add_periodic_images!`, `_add_periodic_orders!` |
 | Reflection amplitudes | `src/postprocessing/PeriodicMetrics.jl` | `reflection_coefficients`, `reflection_coefficient_vectors` |
 | Transmission amplitudes | `src/postprocessing/PeriodicMetrics.jl` | `transmission_coefficients`, `transmission_coefficient_vectors` |
 | Power accounting | `src/postprocessing/PeriodicMetrics.jl` | `power_balance` |

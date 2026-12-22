@@ -64,20 +64,11 @@ in **both** the $\mathbf{f}\cdot\mathbf{f}$ and $(\nabla\cdot\mathbf{f})(\nabla\
 
 ### 2.2 Why No Singularity Extraction
 
-The direct term $G_{\text{per}}(\Delta\rho, 0)$ contains the usual $1/R$ singularity when source and test overlap, and is handled by the existing periodic-EFIE singularity treatment. The **image** term $G_{\text{per}}(\Delta\rho, 2h)$ is evaluated at vertical separation $2h > 0$. Real and image points are therefore **never coincident** ($R \ge 2h$), so the image block uses the full periodic Green's function with no singularity extraction. In code this is `_gper_full`, which simply adds the free-space $G_0$ and the Ewald periodic correction:
+The direct term $G_{\text{per}}(\Delta\rho, 0)$ contains the usual $1/R$ singularity when source and test overlap, and is handled by the existing periodic-EFIE singularity treatment. The **image** term $G_{\text{per}}(\Delta\rho, 2h)$ is evaluated at vertical separation $2h > 0$. Real and image points are therefore **never coincident** ($R \ge 2h$), so the image block uses the full periodic Green's function and needs no singularity extraction.
 
-```julia
-@inline function _gper_full(r, rp, k, lattice)
-    R  = norm(r - rp)
-    g0 = exp(-im * k * R) / (4π * R)        # exp(+iωt), G0 = exp(-ikR)/(4πR)
-    return g0 + greens_periodic_correction(r, rp, k, lattice)
-end
-```
+`_assemble_periodic_block(mesh, rwg, k, lattice, depth)` serves both terms. For `depth = 0` it evaluates $\Delta G = G_{\text{per}}-G_0$, and for `depth > 0` the complete $G_{\text{per}}$ at this distance. In the image block, the source itself is one more image, moved straight down by $2h$.
 
-The image source quadrature points are the real ones shifted straight down by $2h$: `shift = SVector(0, 0, two_h)`.
-
-!!! warning "Do not reuse `_gper_full` for self-interactions"
-    `_gper_full` is valid only because the real and image points are separated by $2h > 0$. It performs **no** singularity extraction and must not be used for coincident or self-interaction terms.
+If the layer lies closer to its mirror layer than about one triangle size, $G_{\text{per}}(\Delta\rho, 2h)$ varies strongly across a pair of opposite triangles. `_correct_close_images!` then replaces the product quadrature of these pairs by the integrals that the free-space assembly uses for neighboring triangles.
 
 ---
 
@@ -103,7 +94,7 @@ function assemble_Z_efie_grounded(mesh, rwg, k, lattice;
                                   max_work_bytes=Sys.free_memory(),
                                   max_cache_bytes=Sys.free_memory(),
                                   max_adjacency_pairs=20_000_000,
-                                  max_green_terms=500_000_000)
+                                  max_green_terms=20_000_000_000)
     height > 0 || throw(ArgumentError("ground-plane height must be positive (got $height)"))
     Z_direct = assemble_Z_efie_periodic(mesh, rwg, k, lattice; quad_order, eta0)
     Z_image  = _assemble_periodic_image_block(mesh, rwg, k, lattice, 2 * Float64(height); quad_order, eta0)
@@ -131,15 +122,16 @@ In the implementation $\omega\mu_0 = k\,\eta_0$ (with default $\eta_0 = 376.7303
 
     `max_work_bytes` bounds the three simultaneously resident dense matrices.
     `max_cache_bytes` independently bounds each sequential auxiliary cache,
-    including the read-only Ewald lattice-term tables shared by worker tasks.
-    `max_green_terms` charges the aggregate direct-plus-image Ewald series work,
-    and `max_adjacency_pairs` bounds free-space triangle adjacency construction.
+    including the lists of images and Floquet orders and their transforms.
+    `max_green_terms` bounds the work of the Ewald sums for the direct and the image
+    part together, and `max_adjacency_pairs` bounds free-space triangle adjacency
+    construction.
 
 ---
 
 ## 4. Convention and the Image Phase
 
-`DiffMoM.jl` uses the $e^{+i\omega t}$ time convention with $G_0 = e^{-ikR}/(4\pi R)$. This is stated explicitly in `src/basis/PeriodicGreens.jl` ("`Convention: exp(+iωt), G_0 = exp(-ikR)/(4πR)`") and used in `_gper_full` (`g0 = exp(-im*k*R)/(4π*R)`).
+`DiffMoM.jl` uses the $e^{+i\omega t}$ time convention with $G_0 = e^{-ikR}/(4\pi R)$. This is stated explicitly in `src/basis/PeriodicGreens.jl` ("`Convention: exp(+iωt), G_0 = exp(-ikR)/(4πR)`").
 
 A consequence threads through everything below: a wave that travels the extra round-trip distance $2h$ down to the ground and back picks up a phase delay $e^{-2i k_z h}$ with a **minus** sign. This same factor appears in three places, always with the minus sign:
 
@@ -241,7 +233,7 @@ R_{00} = -e^{-2i k_{z,\text{inc}} h}, \qquad |R_{00}| = 1.
 
 At normal incidence with $h = \lambda/4$ this is $-e^{-2i k \lambda/4} = -e^{-i\pi} = +1$. A bare ground reflects all power; the sign/phase tracks the round-trip delay.
 
-**(b) Full PEC sheet at $z = 0$.** A solid conductor on the ground reflects everything regardless of height:
+**(b) Full PEC sheet.** A solid conductor above the ground reflects everything, and the amplitude at its own plane does not depend on the height:
 
 ```math
 R_{00} = -1 \quad \text{for any } h.
@@ -394,9 +386,8 @@ It is **not** applicable to: non-planar or finite-extent grounds; dielectric or 
 **Pitfalls to avoid:**
 
 - **Positive height required.** `assemble_Z_efie_grounded` throws `ArgumentError` for `height <= 0`.
-- **Coplanar mesh.** The mesh must lie at $z = \text{const}$ (the internal `assemble_Z_efie_periodic` and the reflection routines assert max z-spread $\le 10^{-12}$). The mesh sits at $z = 0$; the ground/image height is supplied via the `height` keyword, **not** by moving the mesh.
+- **Coplanar mesh.** The mesh must lie at $z = \text{const}$ (the internal `assemble_Z_efie_periodic` and the reflection routines assert max z-spread $\le 10^{-12}$). The height above the ground is supplied via the `height` keyword, **not** by moving the mesh. The value of $z$ does not matter, because all amplitudes hold at the plane of the metal.
 - **Bloch-paired RWG for boundary-touching cells.** If conductor edges lie on the unit-cell boundary, the RWG must be built with `build_rwg_periodic` (the demo uses `allow_boundary=true, require_closed=false`).
-- **No self-interaction via `_gper_full`.** The image block's full Green's function is valid only because real and image points are separated by $2h > 0$.
 - **Evanescent phase uses `real(kz)`.** Mirror this in any hand-rolled post-processing to avoid `NaN`.
 - **Bare-ground background is $(0,0)$-only.** Higher Floquet orders get only the image-current factor.
 
@@ -410,7 +401,7 @@ It is **not** applicable to: non-planar or finite-extent grounds; dielectric or 
 | Grounded excitation $(1 - e^{-2i k_{z,\text{inc}} h})\,\mathbf{v}_{\text{inc}}$ | `assemble_excitation_grounded` | `src/assembly/GroundedEFIE.jl` |
 | Scalar grounded reflection coefficient | `reflection_coefficients_grounded` | `src/assembly/GroundedEFIE.jl` |
 | Vector grounded reflection (energy budget) | `reflection_coefficient_vectors_grounded` | `src/assembly/GroundedEFIE.jl` |
-| Image block (internal) | `_assemble_periodic_image_block`, `_gper_full`, `_kz_inc` | `src/assembly/GroundedEFIE.jl` |
+| Image block (internal) | `_assemble_periodic_image_block`, `_assemble_periodic_block`, `_kz_inc` | `src/assembly/GroundedEFIE.jl`, `src/assembly/PeriodicEFIE.jl` |
 | Free-standing periodic EFIE ($Z_{\text{direct}}$) | `assemble_Z_efie_periodic` | `src/assembly/PeriodicEFIE.jl` |
 | Periodic Green's function / lattice | `greens_periodic_correction`, `PeriodicLattice` | `src/basis/PeriodicGreens.jl` |
 | Free-standing Floquet reflection | `reflection_coefficients`, `reflection_coefficient_vectors` | `src/postprocessing/PeriodicMetrics.jl` |

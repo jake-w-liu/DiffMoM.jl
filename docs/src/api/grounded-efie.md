@@ -39,14 +39,16 @@ at a different frequency.
 
 ---
 
-### `assemble_Z_efie_grounded(mesh, rwg, k, lattice; height, quad_order=3, eta0=376.730313668, max_work_bytes=Sys.free_memory(), max_cache_bytes=Sys.free_memory(), max_adjacency_pairs=20_000_000, max_green_terms=500_000_000)`
+### `assemble_Z_efie_grounded(mesh, rwg, k, lattice; height, quad_order=3, eta0=376.730313668, max_work_bytes=Sys.free_memory(), max_cache_bytes=Sys.free_memory(), max_adjacency_pairs=20_000_000, max_green_terms=20_000_000_000)`
 
 Assemble the periodic EFIE impedance matrix for a coplanar metasurface a distance
 `height` (h) above an infinite PEC ground plane, via image theory. Internally it
 assembles the free-standing periodic EFIE `Z_direct` with
 `assemble_Z_efie_periodic` and subtracts the image-current block `Z_image`
-evaluated with the full periodic Green's function at vertical separation `2*height`
-(smooth, no singularity extraction).
+evaluated with the full periodic Green's function at vertical separation `2*height`.
+If the mirror layer is closer than about one triangle size, the pairs that nearly touch
+use the integrals of neighboring triangles in one mesh. The `z` coordinate of the mesh
+does not matter. Only `height` sets the distance to the ground.
 
 **Parameters:**
 
@@ -60,9 +62,9 @@ evaluated with the full periodic Green's function at vertical separation `2*heig
 | `quad_order` | `Int` | `3` | Triangle quadrature order. |
 | `eta0` | `Float64` | `376.730313668` | Free-space impedance (Ohm). |
 | `max_work_bytes` | `Integer` | `Sys.free_memory()` | Maximum combined raw payload of the three simultaneously resident dense matrices, checked before assembly. |
-| `max_cache_bytes` | `Integer` | `Sys.free_memory()` | Estimated peak ceiling for each sequential direct/image auxiliary cache, including quadrature geometry, Ewald lattice terms, incidence storage, row locks, and task scratch. |
+| `max_cache_bytes` | `Integer` | `Sys.free_memory()` | Estimated peak ceiling for each sequential direct/image auxiliary cache, including quadrature geometry, the lists of images and Floquet orders with their transforms, incidence storage, row locks, and task scratch. |
 | `max_adjacency_pairs` | `Integer` | `20_000_000` | Maximum edge-derived triangle-pair records in the free-space EFIE cache. |
-| `max_green_terms` | `Integer` | `500_000_000` | Aggregate ceiling for spatial/spectral Ewald-series terms across both the direct periodic correction and the image block. |
+| `max_green_terms` | `Integer` | `20_000_000_000` | Maximum work of the Ewald sums for the direct periodic correction and the image block together, counted as in `assemble_Z_efie_periodic`. |
 
 **Returns:** Dense `Matrix{ComplexF64}` `Z_grounded = Z_direct - Z_image` of size `N x N`.
 
@@ -128,8 +130,9 @@ R_mn^grounded = R_mn^cur * (1 - exp(-2i kz_mn h)) - delta_{mn,(0,0)} * exp(-2i k
 The image phase delay uses `real(m.kz)`: evanescent orders store `kz = i*beta`, for
 which `exp(-2i kz h)` would overflow, so only the real vertical wavenumber drives
 the image phase. Limiting behavior: an empty cell gives the bare-ground
-`R_00 = -exp(-2i kz_inc h)` (`|R| = 1`); a full PEC sheet at `z = 0` gives
-`R_00 = -1` for any `h`. Both hold for every angle and both polarizations. The
+`R_00 = -exp(-2i kz_inc h)` (`|R| = 1`); a full PEC sheet gives `R_00 = -1` for any
+`h`, because the amplitudes hold at the plane of the metal. Both limits hold for every
+angle and both polarizations. The
 keyword `pol` is the polarization of the incident wave, as in
 `reflection_coefficients`.
 

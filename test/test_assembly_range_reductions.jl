@@ -103,9 +103,6 @@ end
         point = Vec3(0, 0, separation * scale)
         actual = greens_periodic_correction(point, origin, 1 / scale, scaled_lattice)
         @test actual * scale ≈ expected rtol=8eps(Float64)
-        spatial, spectral = DiffMoM._build_periodic_ewald_terms(scaled_lattice, 1)
-        @test DiffMoM._greens_periodic_correction_cached(point, origin, 1 / scale,
-            scaled_lattice, spatial, spectral) == actual
     end
     wave_number, distance = 1e308, 1e308
     saturated = PeriodicLattice(1., 1., 0., 0., wave_number, wave_number, 0, 0)

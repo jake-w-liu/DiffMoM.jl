@@ -22,155 +22,21 @@ export reflection_coefficients_grounded, reflection_coefficient_vectors_grounded
 @inline _validated_ground_height(height::Real) =
     _positive_periodic_parameter("ground-plane height", height)
 
-# Full periodic Green's function G_per = G_0 + ΔG between two points (no singularity
-# extraction; valid only for non-coincident points, which holds for the image block).
-@inline function _gper_full(r::SVector{3}, rp::SVector{3}, k, lattice::PeriodicLattice)
-    kw = _validated_lattice_wavenumber(k, lattice)
-    displacement = r - rp
-    R = hypot(hypot(displacement[1], displacement[2]), displacement[3])
-    g0 = (_periodic_rwg_bloch_phase(kw, R) / (4π)) / R
-    return g0 + greens_periodic_correction(r, rp, kw, lattice)
-end
-
-@inline function _gper_full_cached(
-        r::SVector{3},
-        rp::SVector{3},
-        k::Float64,
-        lattice::PeriodicLattice,
-        spatial_terms::Vector{_PeriodicSpatialEwaldTerm},
-        spectral_terms::Vector{_PeriodicSpectralEwaldTerm})
-    displacement = r - rp
-    R = hypot(hypot(displacement[1], displacement[2]), displacement[3])
-    g0 = (_periodic_rwg_bloch_phase(k, R) / (4π)) / R
-    return g0 + _greens_periodic_correction_cached(
-        r, rp, k, lattice, spatial_terms, spectral_terms)
-end
-
-# Mixed-potential EFIE block between the real layer (mesh, z = z0) and its mirror
-# image at z = z0 - two_h, using the full periodic Green's function at Δz = two_h.
-function _assemble_periodic_image_block(mesh::TriMesh, rwg::RWGData, k,
-                                        lattice::PeriodicLattice, two_h::Float64;
-                                        quad_order::Int=3,
-                                        eta0::Float64=376.730313668,
-                                        max_cache_bytes::Integer=
-                                            _DEFAULT_MAX_PERIODIC_EFIE_CACHE_BYTES,
-                                        max_green_terms::Integer=
-                                            _DEFAULT_MAX_PERIODIC_GREEN_TERMS)
-    kw = _validated_lattice_wavenumber(k, lattice)
-    _positive_periodic_parameter("twice the ground-plane height", two_h)
-    N = rwg.nedges
-    Nt = ntriangles(mesh)
-    _, inv_k2, omega_mu0 = _validated_efie_prefactors(kw, eta0)
-    cache, _, _ = _build_periodic_efie_geometry_cache(
-        mesh, rwg, lattice;
-        quad_order=quad_order,
-        point_cache_count=2,
-        image_block=true,
-        max_cache_bytes=max_cache_bytes,
-        max_green_terms=max_green_terms)
-    wq = cache.wq
-    Nq = cache.Nq
-    quad_pts = cache.quad_pts
-    areas = cache.areas
-    div_vals = cache.div_vals
-    rwg_vals = cache.rwg_vals
-    incidence = cache.incidence
-
-    # Image source quadrature points: same in-plane geometry, shifted down by 2h.
-    shift = SVector(0.0, 0.0, two_h)
-    quad_pts_img = [[quad_pts[t][q] - shift for q in 1:Nq] for t in 1:Nt]
-
-    CT = ComplexF64
-    symmetric = _periodic_correction_is_symmetric(rwg, lattice)
-
-    # Stream one source/image triangle-pair block at a time. The global result is
-    # protected row-wise, while each task retains only one Nq×Nq Green-function
-    # slab and the rows incident on its current source triangle. This removes the
-    # former O(Nq²·Nt²) resident Green-function cache.
-    ntasks = cache.ntasks
-    max_incident = incidence.max_incident
-    Z_img = zeros(CT, N, N)
-    row_locks = [Threads.SpinLock() for _ in 1:N]
-
-    @sync for c in 1:ntasks
-        Threads.@spawn begin
-            slab = Matrix{CT}(undef, Nq, Nq)
-            row_buffer = zeros(CT, max_incident, N)
-            for ts in c:ntasks:Nt
-                incident_s = _periodic_incidence_range(incidence, ts)
-                isempty(incident_s) && continue
-                fill!(row_buffer, zero(CT))
-                Am = areas[ts]
-
-                tn_start = symmetric ? ts : 1
-                @inbounds for tn in tn_start:Nt
-                    incident_t = _periodic_incidence_range(incidence, tn)
-                    isempty(incident_t) && continue
-                    An = areas[tn]
-
-                    for qn in 1:Nq, qm in 1:Nq
-                        slab[qm, qn] =
-                            _gper_full_cached(
-                                quad_pts[ts][qm], quad_pts_img[tn][qn], kw,
-                                lattice, cache.spatial_terms,
-                                cache.spectral_terms)
-                    end
-
-                    wAA = (2 * Am) * (2 * An)
-                    for (source_slot, source_idx) in enumerate(incident_s)
-                        m_idx, itm = incidence.entries[source_idx]
-                        dvm = div_vals[itm, m_idx]
-                        fm_vals = itm == 1 ? rwg_vals[m_idx][1] : rwg_vals[m_idx][2]
-                        conj_dvm_ik2 = conj(dvm) * inv_k2
-
-                        for target_idx in incident_t
-                            n_idx, itn = incidence.entries[target_idx]
-                            dvn = div_vals[itn, n_idx]
-                            fn_vals = itn == 1 ? rwg_vals[n_idx][1] : rwg_vals[n_idx][2]
-                            dvmn_inv_k2 = conj_dvm_ik2 * dvn
-
-                            val = zero(CT)
-                            for qm in 1:Nq
-                                fm = fm_vals[qm]
-                                wqm = wq[qm]
-                                for qn in 1:Nq
-                                    fn = fn_vals[qn]
-                                    G = slab[qm, qn]
-                                    val += (dot(fm, fn) * G - dvmn_inv_k2 * G) *
-                                           (wqm * wq[qn])
-                                end
-                            end
-                            val *= wAA
-
-                            if symmetric && tn == ts
-                                val *= 0.5
-                            end
-                            row_buffer[source_slot, n_idx] += val
-                        end
-                    end
-                end
-                _merge_periodic_triangle_rows!(
-                    Z_img, row_locks, row_buffer, incidence, incident_s)
-            end
-        end
-    end
-
-    symmetric && _complete_periodic_triangle_symmetry!(Z_img)
-    Z_img .*= -1im * omega_mu0
-    _add_grazing_orders!(Z_img, cache, rwg, lattice, kw, omega_mu0)
-    all(isfinite, Z_img) ||
-        throw(OverflowError(
-            "periodic EFIE image block contains entries outside the " *
-            "representable ComplexF64 range"))
-    return Z_img
-end
+# Mixed-potential EFIE block between the real layer and its mirror image at the
+# distance `two_h`, with the full periodic Green's function.
+_assemble_periodic_image_block(mesh::TriMesh, rwg::RWGData, k,
+                               lattice::PeriodicLattice, two_h::Float64; options...) =
+    _assemble_periodic_block(
+        mesh, rwg, k, lattice,
+        _positive_periodic_parameter("twice the ground-plane height", two_h);
+        options...)
 
 """
     assemble_Z_efie_grounded(mesh, rwg, k, lattice; height, quad_order=3,
                              max_work_bytes=Sys.free_memory(),
                              max_cache_bytes=Sys.free_memory(),
                              max_adjacency_pairs=20_000_000,
-                             max_green_terms=500_000_000)
+                             max_green_terms=20_000_000_000)
 
 Periodic EFIE impedance matrix for a coplanar metasurface a distance `height` (h) above
 an infinite PEC ground plane, via image theory:
@@ -191,7 +57,7 @@ function assemble_Z_efie_grounded(mesh::TriMesh, rwg::RWGData, k,
                                   quad_order::Int=3, eta0::Float64=376.730313668,
                                   max_work_bytes::Integer=_default_max_dense_payload_bytes(),
                                   max_cache_bytes::Integer=
-                                      _DEFAULT_MAX_PERIODIC_EFIE_CACHE_BYTES,
+                                      _default_max_dense_payload_bytes(),
                                   max_adjacency_pairs::Integer=
                                       _DEFAULT_MAX_EFIE_ADJACENCY_PAIRS,
                                   max_green_terms::Integer=
@@ -217,44 +83,33 @@ function assemble_Z_efie_grounded(mesh::TriMesh, rwg::RWGData, k,
     h = _validated_ground_height(height)
     two_h = _positive_periodic_parameter("twice the ground-plane height", 2 * h)
 
-    # Both the direct correction and image block traverse the periodic Green
-    # series. Charge their aggregate work before either dense matrix is built.
+    # The direct correction and the image block share the limit of the Ewald work.
+    # Check both before either dense matrix is built.
     _, periodic_weights = tri_quad_rule(quad_order)
     Nq = length(periodic_weights)
     Nt = ntriangles(mesh)
     Tcoef = promote_type(eltype(rwg.coeff_plus), eltype(rwg.coeff_minus))
     TVec = SVector{3,Tcoef}
     ntasks = max(1, min(Threads.nthreads(), Nt))
-    minimum_cache_bytes = _periodic_efie_cache_bytes(
-        rwg.nedges, Nt, Nq, ntasks, 0, Tcoef, TVec;
-        point_cache_count=2)
-    _enforce_periodic_efie_cache_limit(minimum_cache_bytes, cache_limit)
+    _enforce_periodic_efie_cache_limit(_periodic_efie_cache_bytes(
+        rwg.nedges, Nt, Nq, ntasks, 0, Tcoef, TVec), cache_limit)
     incidence = _build_periodic_triangle_incidence(rwg, Nt)
-    spatial_term_count = iszero(incidence.active_triangles) ?
-        0 : _periodic_term_count(lattice.N_spatial) - 1
-    spectral_term_count = iszero(incidence.active_triangles) ?
-        0 : _periodic_term_count(lattice.N_spectral)
-    cache_bytes = _periodic_efie_cache_bytes(
-        rwg.nedges, Nt, Nq, ntasks, incidence.max_incident, Tcoef, TVec;
-        point_cache_count=2,
-        spatial_term_count=spatial_term_count,
-        spectral_term_count=spectral_term_count)
-    _enforce_periodic_efie_cache_limit(cache_bytes, cache_limit)
     symmetric = _periodic_correction_is_symmetric(rwg, lattice)
-    direct_terms = _periodic_efie_green_terms(
-        incidence.active_triangles, Nq, lattice, symmetric)
-    image_terms = _periodic_efie_green_terms(
-        incidence.active_triangles, Nq, lattice, symmetric;
-        image_block=true)
-    total_green_terms_big = BigInt(direct_terms) + image_terms
-    total_green_terms_big <= typemax(Int) ||
-        throw(ArgumentError(
-            "grounded EFIE Green-series work estimate overflows Int"))
-    total_green_terms = Int(total_green_terms_big)
-    total_green_terms <= green_limit ||
-        throw(ArgumentError(
-            "grounded EFIE assembly requires $total_green_terms Green-series " *
-            "terms, exceeding max_green_terms=$green_limit"))
+    if incidence.active_triangles > 0
+        green_terms = sum((0.0, two_h)) do depth
+            images, orders = _periodic_images_and_orders(mesh, lattice, depth)
+            _enforce_periodic_efie_cache_limit(_periodic_efie_cache_bytes(
+                rwg.nedges, Nt, Nq, ntasks, incidence.max_incident, Tcoef, TVec;
+                image_count=length(images), order_count=length(orders)), cache_limit)
+            BigInt(_periodic_efie_green_terms(
+                incidence.active_triangles, Nq, length(images), length(orders),
+                symmetric))
+        end
+        green_terms <= green_limit ||
+            throw(ArgumentError(
+                "grounded EFIE assembly requires $green_terms Green-series " *
+                "terms, exceeding max_green_terms=$green_limit"))
+    end
 
     Z_direct = assemble_Z_efie_periodic(
         mesh, rwg, kw, lattice;

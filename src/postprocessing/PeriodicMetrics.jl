@@ -1101,7 +1101,23 @@ end
 end
 
 
+# Fourier coefficients of the current for every order. They refer to the phase of the
+# incident wave in the plane of the metal, so all amplitudes hold at this plane and do
+# not depend on its height.
 function _floquet_current_fourier_coefficients(mesh::TriMesh, rwg::RWGData,
+                                               I_coeffs::Vector{<:Number},
+                                               k::Real, lattice::PeriodicLattice;
+                                               options...)
+    modes, J_tildes = _floquet_current_integrals(
+        mesh, rwg, I_coeffs, k, lattice; options...)
+    height = mesh.xyz[3, mesh.tri[1, 1]]
+    iszero(height) && return modes, J_tildes
+    kw = _validated_lattice_wavenumber(k, lattice)
+    phase = _periodic_rwg_bloch_phase(_kz_inc(kw, lattice), height)
+    return modes, [phase * J for J in J_tildes]
+end
+
+function _floquet_current_integrals(mesh::TriMesh, rwg::RWGData,
                                                I_coeffs::Vector{<:Number},
                                                k::Real, lattice::PeriodicLattice;
                                                quad_order::Int=3,

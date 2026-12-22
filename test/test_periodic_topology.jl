@@ -160,7 +160,7 @@ println("\n── Test 37: PeriodicGreens (Helmholtz-Ewald) ──")
 
         # A relative threshold formed as `1e-6*k` underflows at the bottom of
         # the Float64 range.  Exact grazing incidence must still omit the
-        # singular Wood mode in both the public and cached Ewald paths.
+        # singular Wood mode.
         minimum_positive = nextfloat(0.0)
         tiny_wood_lattice = PeriodicLattice(
             1.0, 1.0, minimum_positive, 0.0,
@@ -170,20 +170,12 @@ println("\n── Test 37: PeriodicGreens (Helmholtz-Ewald) ──")
         @test iszero(tiny_wood_kz)
         @test DiffMoM._periodic_is_wood_anomaly(
             tiny_wood_kz, minimum_positive)
-        tiny_wood_spatial, tiny_wood_spectral =
-            DiffMoM._build_periodic_ewald_terms(tiny_wood_lattice, 1)
-        @test isempty(tiny_wood_spatial)
-        @test isempty(tiny_wood_spectral)
         tiny_wood_r = Vec3(0.125, -0.25, 0.0)
         tiny_wood_rp = Vec3(0.0, 0.0, 0.0)
         tiny_wood_value = greens_periodic_correction(
             tiny_wood_r, tiny_wood_rp,
             minimum_positive, tiny_wood_lattice)
         @test isfinite(tiny_wood_value)
-        @test DiffMoM._greens_periodic_correction_cached(
-            tiny_wood_r, tiny_wood_rp,
-            minimum_positive, tiny_wood_lattice,
-            tiny_wood_spatial, tiny_wood_spectral) == tiny_wood_value
 
         # Evanescent: kt = 2k → kz² = k²-4k² = -3k²
         # kz = sqrt(-3k²) = ik√3 → negate to get Im(kz) ≤ 0 → kz = -ik√3
@@ -269,17 +261,6 @@ println("\n── Test 37: PeriodicGreens (Helmholtz-Ewald) ──")
         phase_reference = self_reference + spatial_reference +
                           spectral_reference
         @test phase_value ≈ phase_reference rtol=8eps(Float64) atol=0.0
-
-        spatial_terms, spectral_terms = DiffMoM._build_periodic_ewald_terms(
-            phase_lattice, 1)
-        @test DiffMoM._greens_periodic_correction_cached(
-            phase_point,
-            phase_point,
-            phase_lattice.k,
-            phase_lattice,
-            spatial_terms,
-            spectral_terms,
-        ) == phase_value
     end
 
     @testset "B3: Stable vertical Floquet phase" begin
@@ -330,7 +311,8 @@ println("\n── Test 37: PeriodicGreens (Helmholtz-Ewald) ──")
 
         errors = Float64[]
         for N in [1, 2, 3, 4]
-            lat_N = PeriodicLattice(dx, dy, 0.0, 0.0, k; N_spatial=N, N_spectral=N)
+            # The constructor with all fields keeps the truncation as given.
+            lat_N = PeriodicLattice(dx, dy, 0.0, 0.0, k, lat_ref.E, N, N)
             dG_N = greens_periodic_correction(r, rp, k, lat_N)
             push!(errors, abs(dG_N - dG_ref))
         end
@@ -436,9 +418,8 @@ println("\n── Test 37: PeriodicGreens (Helmholtz-Ewald) ──")
             floatmax(Float64), 1.0, 0.0, 0.0,
             1.0, 1.0, 2, 0)
         overflow_image_point = Vec3(0.0, 0.0, 0.0)
-        # Independent finite Ewald decomposition after zero-kernel images are
-        # retained in the cache but omitted from the evaluated sum; the m=±2
-        # x shifts lie beyond the Float64 coordinate range.
+        # Independent finite Ewald decomposition; the m=±2 x shifts lie beyond
+        # the Float64 coordinate range, where the kernel is zero.
         overflow_image_reference =
             -0.03648908496552651 + 0.07957747154594767im
         @test greens_periodic_correction(
@@ -446,19 +427,6 @@ println("\n── Test 37: PeriodicGreens (Helmholtz-Ewald) ──")
             overflow_image_point,
             1.0,
             overflow_image_lattice,
-        ) == overflow_image_reference
-        overflow_spatial_terms, overflow_spectral_terms =
-            DiffMoM._build_periodic_ewald_terms(
-                overflow_image_lattice, 1)
-        @test length(overflow_spatial_terms) ==
-              DiffMoM._periodic_term_count(2) - 1
-        @test DiffMoM._greens_periodic_correction_cached(
-            overflow_image_point,
-            overflow_image_point,
-            1.0,
-            overflow_image_lattice,
-            overflow_spatial_terms,
-            overflow_spectral_terms,
         ) == overflow_image_reference
         @test DiffMoM._periodic_transverse_phase(
             0.0, 0.0, Inf, -Inf) == 1.0 + 0im
@@ -489,14 +457,6 @@ println("\n── Test 37: PeriodicGreens (Helmholtz-Ewald) ──")
             2,
             0,
         )
-        finite_terms, finite_spectral =
-            DiffMoM._build_periodic_ewald_terms(
-                finite_overflow_lattice, 1)
-        scaled_terms, scaled_spectral =
-            DiffMoM._build_periodic_ewald_terms(
-                scaled_overflow_lattice, 1)
-        @test length(finite_terms) == length(scaled_terms) ==
-              DiffMoM._periodic_term_count(2) - 1
         finite_public = greens_periodic_correction(
             image_point,
             image_point,
@@ -509,27 +469,8 @@ println("\n── Test 37: PeriodicGreens (Helmholtz-Ewald) ──")
             scaled_overflow_lattice.k,
             scaled_overflow_lattice,
         ) / image_scale
-        finite_cached = DiffMoM._greens_periodic_correction_cached(
-            image_point,
-            image_point,
-            finite_overflow_lattice.k,
-            finite_overflow_lattice,
-            finite_terms,
-            finite_spectral,
-        )
-        scaled_cached = DiffMoM._greens_periodic_correction_cached(
-            image_point,
-            image_point,
-            scaled_overflow_lattice.k,
-            scaled_overflow_lattice,
-            scaled_terms,
-            scaled_spectral,
-        ) / image_scale
-        @test finite_public == finite_cached
         @test abs(real(finite_public - scaled_public)) <= nextfloat(0.0)
         @test imag(finite_public) == imag(scaled_public)
-        @test abs(real(finite_cached - scaled_cached)) <= nextfloat(0.0)
-        @test imag(finite_cached) == imag(scaled_cached)
     end
 
     # ── E: Call-site wavenumber must agree with the lattice ──
@@ -1474,19 +1415,15 @@ println("\n── Test 41: PeriodicEFIE ──")
         Tcoef = promote_type(
             eltype(rwg_pe.coeff_plus), eltype(rwg_pe.coeff_minus))
         TVec = SVector{3,Tcoef}
-        spatial_term_count = DiffMoM._periodic_term_count(
-            lat_pe.N_spatial) - 1
-        spectral_term_count = DiffMoM._periodic_term_count(
-            lat_pe.N_spectral)
+        images, orders = DiffMoM._periodic_images_and_orders(mesh_pe, lat_pe, 0.0)
         periodic_cache_bytes = DiffMoM._periodic_efie_cache_bytes(
             rwg_pe.nedges, ntriangles(mesh_pe), length(periodic_weights),
             max(1, min(Threads.nthreads(), ntriangles(mesh_pe))),
             incidence.max_incident, Tcoef, TVec;
-            point_cache_count=1,
-            spatial_term_count=spatial_term_count,
-            spectral_term_count=spectral_term_count)
+            image_count=length(images), order_count=length(orders))
         periodic_green_terms = DiffMoM._periodic_efie_green_terms(
-            incidence.active_triangles, length(periodic_weights), lat_pe,
+            incidence.active_triangles, length(periodic_weights),
+            length(images), length(orders),
             DiffMoM._periodic_correction_is_symmetric(rwg_pe, lat_pe))
         @test_throws ArgumentError DiffMoM._assemble_periodic_correction(
             mesh_pe, rwg_pe, k_pe, lat_pe;
@@ -1501,9 +1438,8 @@ println("\n── Test 41: PeriodicEFIE ──")
             max_green_terms=periodic_green_terms)
         @test all(isfinite, Z_corr_limited)
 
-        # Lattice-dependent Ewald data are cached once. At a Wood-mode lattice,
-        # this avoids thousands of repeated BigFloat longitudinal-wavevector
-        # fallbacks inside the triangle-pair loop.
+        # The kernel table and the lists of images and orders are built once per
+        # matrix, so the loop over triangle pairs does not allocate.
         DiffMoM._assemble_periodic_correction(
             mesh_pe, rwg_pe, k_pe, lat_pe;
             max_cache_bytes=periodic_cache_bytes,
@@ -1513,15 +1449,6 @@ println("\n── Test 41: PeriodicEFIE ──")
             max_cache_bytes=periodic_cache_bytes,
             max_green_terms=periodic_green_terms)
         @test periodic_alloc <= 1_000_000
-
-        spatial_terms, spectral_terms =
-            DiffMoM._build_periodic_ewald_terms(lat_pe, 1)
-        rp_cache = Vec3(0.11dx_pe, -0.07dy_pe, 0.0)
-        r_cache = Vec3(-0.13dx_pe, 0.09dy_pe, 0.0)
-        @test DiffMoM._greens_periodic_correction_cached(
-            r_cache, rp_cache, k_pe, lat_pe,
-            spatial_terms, spectral_terms) ==
-            greens_periodic_correction(r_cache, rp_cache, k_pe, lat_pe)
     end
 
     @testset "A: Auxiliary cache rejects before mesh-sized allocation" begin
@@ -1548,8 +1475,7 @@ println("\n── Test 41: PeriodicEFIE ──")
         empty_cache_bytes = DiffMoM._periodic_efie_cache_bytes(
             0, empty_triangle_count, 1,
             max(1, min(Threads.nthreads(), empty_triangle_count)),
-            empty_incidence.max_incident, Float64, Vec3;
-            point_cache_count=1)
+            empty_incidence.max_incident, Float64, Vec3)
         @test size(DiffMoM._assemble_periodic_correction(
             empty_mesh, empty_rwg, k_pe, empty_lattice;
             quad_order=1,
@@ -2939,14 +2865,12 @@ println("\n── Test 42: PeriodicMetrics ──")
             rwg_g, ntriangles(mesh_g))
         grounded_symmetric = DiffMoM._periodic_correction_is_symmetric(
             rwg_g, lat_g)
-        grounded_direct_terms = DiffMoM._periodic_efie_green_terms(
-            grounded_incidence.active_triangles, length(grounded_weights),
-            lat_g, grounded_symmetric)
-        grounded_image_terms = DiffMoM._periodic_efie_green_terms(
-            grounded_incidence.active_triangles, length(grounded_weights),
-            lat_g, grounded_symmetric; image_block=true)
-        grounded_green_terms =
-            grounded_direct_terms + grounded_image_terms
+        grounded_green_terms = sum((0.0, lam_g / 4)) do depth
+            images, orders = DiffMoM._periodic_images_and_orders(mesh_g, lat_g, depth)
+            DiffMoM._periodic_efie_green_terms(
+                grounded_incidence.active_triangles, length(grounded_weights),
+                length(images), length(orders), grounded_symmetric)
+        end
         @test_throws ArgumentError assemble_Z_efie_grounded(
             mesh_g, rwg_g, kg, lat_g;
             height=lam_g / 8,

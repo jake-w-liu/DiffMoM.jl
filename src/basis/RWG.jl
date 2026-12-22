@@ -234,22 +234,35 @@ end
            Rational{BigInt}(tolerance)
 end
 
+# Positions of the two cell edges along one axis. Metal continues into the next cell
+# only if it extends over the whole period, so the mesh itself shows where the cell
+# lies. For narrower metal no two edges can meet, and the result is `nothing`.
+function _periodic_cell_edges(mesh::TriMesh, axis::Int, period::Float64,
+                              tolerance::Float64)
+    low, high = extrema(vertex -> mesh.xyz[axis, vertex], mesh.tri; init=(Inf, -Inf))
+    extent = high - low
+    isfinite(extent) || return nothing
+    _periodic_boundary_coordinate_within(extent, period, 2tolerance) || return nothing
+    center = low / 2 + high / 2
+    abs(center) <= tolerance && (center = 0.0)
+    return center - 0.5 * period, center + 0.5 * period
+end
+
+@inline _on_cell_edges(first::Float64, second::Float64, ::Nothing, ::Float64) =
+    (false, false)
+@inline _on_cell_edges(first::Float64, second::Float64,
+                       edges::NTuple{2,Float64}, tolerance::Float64) =
+    map(edge -> _periodic_boundary_coordinate_within(first, edge, tolerance) &&
+                _periodic_boundary_coordinate_within(second, edge, tolerance), edges)
+
 @inline function _boundary_side_flags(mesh::TriMesh, v1::Int, v2::Int,
-                                      xmin::Float64, xmax::Float64,
-                                      ymin::Float64, ymax::Float64,
+                                      x_edges, y_edges,
                                       tol_x::Float64, tol_y::Float64)
-    x1 = mesh.xyz[1, v1]; x2 = mesh.xyz[1, v2]
-    y1 = mesh.xyz[2, v1]; y2 = mesh.xyz[2, v2]
-    return (
-        on_xmin = _periodic_boundary_coordinate_within(x1, xmin, tol_x) &&
-                  _periodic_boundary_coordinate_within(x2, xmin, tol_x),
-        on_xmax = _periodic_boundary_coordinate_within(x1, xmax, tol_x) &&
-                  _periodic_boundary_coordinate_within(x2, xmax, tol_x),
-        on_ymin = _periodic_boundary_coordinate_within(y1, ymin, tol_y) &&
-                  _periodic_boundary_coordinate_within(y2, ymin, tol_y),
-        on_ymax = _periodic_boundary_coordinate_within(y1, ymax, tol_y) &&
-                  _periodic_boundary_coordinate_within(y2, ymax, tol_y),
-    )
+    on_xmin, on_xmax = _on_cell_edges(
+        mesh.xyz[1, v1], mesh.xyz[1, v2], x_edges, tol_x)
+    on_ymin, on_ymax = _on_cell_edges(
+        mesh.xyz[2, v1], mesh.xyz[2, v2], y_edges, tol_y)
+    return (; on_xmin, on_xmax, on_ymin, on_ymax)
 end
 
 @inline _periodic_pair_zero(value::Float64) = iszero(value) ? 0.0 : value
@@ -598,6 +611,12 @@ Interior edges are included as standard RWG functions. Boundary edges lying on
 `xmin/xmax` and `ymin/ymax` are paired into additional RWG functions whose
 `T-` side is multiplied by the Bloch phase.
 
+The cell may lie anywhere, for example at `0:dx` or centered at the origin. Metal
+that extends over a whole period marks the two cell edges itself. Metal that is
+narrower than the period along an axis has no edges to pair along it. If its width
+misses the period by less than `1e-5` of it, a warning asks for a larger tolerance,
+because rounded coordinates are then more likely than a gap.
+
 `lattice` must provide finite fields `dx`, `dy`, `kx_bloch`, and `ky_bloch`,
 with positive periods. Numeric `boundary_atol_abs` values and
 `boundary_atol_rel` are finite, nonnegative coordinate tolerances. The relative tolerance is applied separately
@@ -650,14 +669,10 @@ function build_rwg_periodic(mesh::TriMesh, lattice;
                            area_tol_rel, allow_junctions)
     end
 
-    xmin = -0.5 * dx
-    xmax = 0.5 * dx
-    ymin = -0.5 * dy
-    ymax = 0.5 * dy
-    xmin < xmax ||
+    -0.5 * dx < 0.5 * dx ||
         throw(ArgumentError(
             "lattice.dx=$dx is too small to form distinct Float64 boundaries."))
-    ymin < ymax ||
+    -0.5 * dy < 0.5 * dy ||
         throw(ArgumentError(
             "lattice.dy=$dy is too small to form distinct Float64 boundaries."))
 
@@ -672,6 +687,17 @@ function build_rwg_periodic(mesh::TriMesh, lattice;
     tol_y < 0.5 * dy ||
         throw(ArgumentError(
             "y-boundary tolerance $tol_y must be less than half dy=$dy."))
+    x_edges = _periodic_cell_edges(mesh, 1, dx, tol_x)
+    y_edges = _periodic_cell_edges(mesh, 2, dy, tol_y)
+    for (axis, name, period, edges) in ((1, "x", dx, x_edges), (2, "y", dy, y_edges))
+        isnothing(edges) || continue
+        low, high = extrema(vertex -> mesh.xyz[axis, vertex], mesh.tri; init=(Inf, -Inf))
+        gap = period - (high - low)
+        abs(gap) <= 1e-5 * period &&
+            @warn "The metal misses the period along $name by $gap, so its edges there " *
+                  "stay unconnected. If the coordinates are rounded, set " *
+                  "boundary_atol_abs to connect them."
+    end
 
     edge_tris = _build_edge_triangle_map(mesh)
 
@@ -709,8 +735,7 @@ function build_rwg_periodic(mesh::TriMesh, lattice;
         (t, le) = tlist[1]
         v1 = mesh.tri[le, t]
         v2 = mesh.tri[mod1(le + 1, 3), t]
-        flags = _boundary_side_flags(
-            mesh, v1, v2, xmin, xmax, ymin, ymax, tol_x, tol_y)
+        flags = _boundary_side_flags(mesh, v1, v2, x_edges, y_edges, tol_x, tol_y)
         side_count = Int(flags.on_xmin) + Int(flags.on_xmax) + Int(flags.on_ymin) + Int(flags.on_ymax)
         side_count == 0 && continue
         side_count == 1 ||

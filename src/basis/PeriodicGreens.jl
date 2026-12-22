@@ -18,7 +18,9 @@
 # This keeps k²/(4E²) ≤ 2, avoiding catastrophic cancellation between spatial
 # and spectral sums (which individually grow as exp(k²/(4E²))).
 # For large periods, N_spectral is automatically enlarged to include all
-# propagating Floquet modes plus evanescent convergence margin.
+# propagating Floquet modes plus evanescent convergence margin. For elongated
+# cells, N_spatial is enlarged, because E follows the area of the cell and the
+# images along the short period then lie closer together than 1/E.
 #
 # Convention: exp(+iωt), G_0 = exp(-ikR)/(4πR)
 #
@@ -148,7 +150,8 @@ Construct a PeriodicLattice with Ewald splitting from physical parameters.
 - `theta_inc`, `phi_inc`: incident angles (radians)
 - `k`: free-space wavenumber
 - `N_spatial`, `N_spectral`: truncation orders (minimum values;
-   automatically increased for large periods to maintain convergence)
+   automatically increased for elongated cells and large periods to maintain
+   convergence)
 
 Periods and `k` must be finite and positive, angles must be finite, and
 truncation orders must be between zero and `_MAX_PERIODIC_TRUNCATION` (499),
@@ -156,7 +159,9 @@ inclusive. Invalid inputs throw `ArgumentError`.
 
 For periods d >> λ, the splitting parameter E is increased above sqrt(π/A)
 to maintain numerical stability, and N_spectral is enlarged to include all
-propagating Floquet modes.
+propagating Floquet modes. If one period is much shorter than the other,
+N_spatial is enlarged until the first image that is left out has decayed below
+1e-13, wherever the two points lie in the cell.
 """
 function PeriodicLattice(dx::Real, dy::Real, theta_inc::Real, phi_inc::Real, k::Real;
                          N_spatial::Int=4, N_spectral::Int=4)
@@ -165,7 +170,7 @@ function PeriodicLattice(dx::Real, dy::Real, theta_inc::Real, phi_inc::Real, k::
     theta_f = _finite_periodic_parameter("theta_inc", theta_inc)
     phi_f = _finite_periodic_parameter("phi_inc", phi_inc)
     kf = _positive_periodic_parameter("k", k)
-    Ns = _periodic_truncation_order("N_spatial", N_spatial)
+    Ns_input = _periodic_truncation_order("N_spatial", N_spatial)
     Nf_input = _periodic_truncation_order("N_spectral", N_spectral)
 
     kx = kf * sin(theta_f) * cos(phi_f)
@@ -186,14 +191,21 @@ function PeriodicLattice(dx::Real, dy::Real, theta_inc::Real, phi_inc::Real, k::
 
     E = max(E_opt, E_min)
 
+    # Auto-compute N_spatial. Two points of a cell are at most one period apart along
+    # each axis, so the first image left out along the short period d lies at least
+    # at the distance R = N_spatial * d. The spatial kernel decays as
+    # exp(k²/(4E²) - E²R²), which this bound keeps below exp(-M²).
+    M_erfc = 5.5
+    spatial_radius = hypot((kf / E) / 2, M_erfc)
+    Ns = max(Ns_input, _auto_periodic_truncation(
+        "N_spatial", floor(1 + spatial_radius / (E * min(dxf, dyf)))))
+
     # Auto-compute N_spectral: must include ALL propagating Floquet modes
     # (which have erfc values of order exp(kz²/(4E²))) plus evanescent margin.
     # Propagating modes: |p| ≤ k*dx/(2π), |q| ≤ k*dy/(2π)
-    # Evanescent convergence: need |kz|/(2E) > M where erfc(M) < eps.
-    #   M ≈ 5 gives erfc(5) ≈ 1.5e-12.
+    # Evanescent convergence: need |kz|/(2E) > M, where erfc(5.5) ≈ 7e-15.
     #   |kz| > 2E*M → κ_t > sqrt(k² + 4E²M²)
     #   N_spectral > d * sqrt(k² + 4E²M²) / (2π)
-    M_erfc = 5.0  # erfc(5) ≈ 1.5e-12
     spectral_radius = hypot(kf, (2 * M_erfc) * E)
     Nf_x = _auto_periodic_truncation(
         "N_spectral", (dxf / (2π)) * spectral_radius
@@ -833,8 +845,12 @@ function greens_periodic_correction(r::SVector{3,<:Real},
     val += _ewald_self_correction(R_self, kw, E)
 
     # ── 2. Spatial images: (m,n) ≠ (0,0) with Ewald damping ──
-    @inbounds for m in -Ns:Ns
-        for n in -Ns:Ns
+    # Images beyond `reach` have decayed by exp(-45).
+    reach = hypot((kw / E) / 2, sqrt(45)) / E
+    Mx = floor(Int, min((abs(drho_x) + reach) / dx, Float64(Ns)))
+    My = floor(Int, min((abs(drho_y) + reach) / dy, Float64(Ns)))
+    @inbounds for m in -Mx:Mx
+        for n in -My:My
             (m == 0 && n == 0) && continue
 
             # Image displacement

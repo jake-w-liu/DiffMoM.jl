@@ -56,6 +56,13 @@ Constructs Bloch-periodic RWG data. Interior edges produce ordinary RWGs;
 opposite `xmin/xmax` and `ymin/ymax` boundary edges are paired one-to-one, with
 the `T-` coefficient multiplied by the corresponding Bloch phase.
 
+The cell may lie anywhere, for example at `0:dx` or centered at the origin. Metal that
+extends over a whole period marks the two cell edges itself. Metal that is narrower than
+the period along an axis has no edges to pair along it, because it does not meet its own
+image. If the width of the metal misses the period by less than `1e-5` of it, a warning
+suggests a larger tolerance. Coordinates from a file in single precision are the usual
+reason.
+
 | Parameter | Default | Description |
 |-----------|---------|-------------|
 | `precheck` | `true` | Run the same mesh-quality check as `build_rwg`. |

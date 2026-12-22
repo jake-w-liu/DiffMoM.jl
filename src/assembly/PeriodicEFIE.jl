@@ -4,15 +4,20 @@
 #   Z_free      = standard free-space EFIE (existing code, handles singularity)
 #   Z_correction = contribution from periodic images (m,n) ≠ (0,0)
 #
-# greens_periodic_correction() has no singularity inside the cell, so product
-# quadrature serves almost all entries. Metal that reaches the cell edge touches
-# its own images there. _correct_close_images! integrates those pairs as
-# neighboring triangles of one mesh.
+# The kernel of the correction, ΔG = G_per - G_0, has no singularity inside the
+# cell, so product quadrature serves almost all entries. Metal that reaches the
+# cell edge touches its own images there. _correct_close_images! integrates those
+# pairs as neighboring triangles of one mesh.
+#
+# `greens_periodic_correction` evaluates ΔG for one pair of points. The assembly
+# needs the same sums for all pairs and uses their structure. The spatial part
+# depends on the distance alone and is read from a table. Every Floquet order is
+# a function of r times a function of r', so the spectral part of the matrix is a
+# product of two small matrices.
 
 export assemble_Z_efie_periodic
 
-const _DEFAULT_MAX_PERIODIC_EFIE_CACHE_BYTES = 2_000_000_000
-const _DEFAULT_MAX_PERIODIC_GREEN_TERMS = 500_000_000
+const _DEFAULT_MAX_PERIODIC_GREEN_TERMS = 20_000_000_000
 
 function _enforce_periodic_efie_cache_limit(
         estimated_bytes::Int,
@@ -33,20 +38,36 @@ struct _PeriodicTriangleIncidence
     active_triangles::Int
 end
 
-struct _PeriodicSpatialEwaldTerm
-    m::Int
-    n::Int
+# One periodic image of the metal, moved by (sx, sy), with its Bloch phase.
+struct _PeriodicImage
     sx::Float64
     sy::Float64
     phase::ComplexF64
 end
 
-struct _PeriodicSpectralEwaldTerm
+# One Floquet order. `weight` is its factor in the Ewald sum, per cell area. An
+# order close to grazing has the part `singular`, which is 1/(2i kz) per cell area,
+# taken out of `weight`. The matrix receives this part in another form.
+struct _PeriodicOrder
     kappa_x::Float64
     kappa_y::Float64
     kz::ComplexF64
-    zk::ComplexF64
-    singular::ComplexF64    # part of the kernel that is left out, or zero
+    weight::ComplexF64
+    singular::ComplexF64
+end
+
+# The spatial kernel of the Ewald sum with s = ER and q = k/(2E) is
+#     Re[exp(-ikR) erfc(s - iq)] / (4πR),
+# and q is the same for the whole matrix. `cells` holds polynomials of the
+# numerator on intervals of s of width 1/16, up to `reach`, the distance at which it
+# has decayed by exp(-40). `origin` holds a polynomial in 8s² - 1 for
+# [numerator - cos(kR)]/s up to s = 1/2, where the subtraction would lose digits.
+struct _EwaldKernelTable
+    k::Float64
+    E::Float64
+    reach::Float64
+    cells::Vector{NTuple{10,Float64}}
+    origin::NTuple{12,Float64}
 end
 
 struct _PeriodicEFIEGeometryCache{TD,TV}
@@ -57,10 +78,18 @@ struct _PeriodicEFIEGeometryCache{TD,TV}
     div_vals::Matrix{TD}
     rwg_vals::Vector{NTuple{2,Vector{TV}}}
     incidence::_PeriodicTriangleIncidence
-    spatial_terms::Vector{_PeriodicSpatialEwaldTerm}
-    spectral_terms::Vector{_PeriodicSpectralEwaldTerm}
+    images::Vector{_PeriodicImage}
+    orders::Vector{_PeriodicOrder}
     ntasks::Int
 end
+
+# Number of Floquet orders whose transforms are in memory at the same time.
+const _PERIODIC_ORDER_BATCH = 64
+const _EWALD_TABLE_CELLS_PER_UNIT = 16
+# exp(q²) measures the cancellation between the two parts of the Ewald sum. Beyond
+# this q fewer than six digits would remain. The constructor that takes the angles
+# keeps q² ≤ _EWALD_MAX_EXP_ARG.
+const _EWALD_MAX_PHASE_RATIO = 5.0
 
 function _periodic_efie_cache_bytes(
         N::Int,
@@ -70,20 +99,13 @@ function _periodic_efie_cache_bytes(
         max_incident::Int,
         ::Type{Tcoef},
         ::Type{TVec};
-        point_cache_count::Int=1,
-        spatial_term_count::Int=0,
-        spectral_term_count::Int=0) where {Tcoef,TVec}
-    all(>=(0), (N, Nt, Nq, ntasks, max_incident)) ||
+        image_count::Int=0,
+        order_count::Int=0) where {Tcoef,TVec}
+    all(>=(0), (N, Nt, Nq, ntasks, max_incident, image_count, order_count)) ||
         throw(ArgumentError(
             "periodic EFIE cache dimensions must be nonnegative"))
-    point_cache_count >= 1 ||
-        throw(ArgumentError("point_cache_count must be positive"))
-    spatial_term_count >= 0 ||
-        throw(ArgumentError("spatial term count must be nonnegative"))
-    spectral_term_count >= 0 ||
-        throw(ArgumentError("spectral term count must be nonnegative"))
 
-    point_payload = BigInt(point_cache_count) * Nt * (
+    point_payload = BigInt(Nt) * (
         sizeof(Vector{Vec3}) + _EFIE_EMPTY_VECTOR_BYTES +
         BigInt(Nq) * sizeof(Vec3))
     basis_payload = BigInt(N) * (
@@ -101,10 +123,12 @@ function _periodic_efie_cache_bytes(
         BigInt(Nq) * Nq * sizeof(ComplexF64) +
         BigInt(max_incident) * N * sizeof(ComplexF64))
     lock_payload = BigInt(N) * sizeof(Threads.SpinLock)
+    batch = BigInt(min(order_count, _PERIODIC_ORDER_BATCH))
     ewald_payload =
         2 * _EFIE_EMPTY_VECTOR_BYTES +
-        BigInt(spatial_term_count) * sizeof(_PeriodicSpatialEwaldTerm) +
-        BigInt(spectral_term_count) * sizeof(_PeriodicSpectralEwaldTerm)
+        BigInt(image_count) * sizeof(_PeriodicImage) +
+        BigInt(order_count) * sizeof(_PeriodicOrder) +
+        batch * (6BigInt(N) + 1) * sizeof(ComplexF64)
     raw_bytes = point_payload + BigInt(Nt) * sizeof(Float64) +
                 basis_payload + incidence_payload + quadrature_payload +
                 task_payload + lock_payload + ewald_payload
@@ -115,125 +139,141 @@ function _periodic_efie_cache_bytes(
     return Int(estimated)
 end
 
-# Orders whose |kz| is below this multiple of k are treated by
-# `_add_grazing_orders!`.
-const _PERIODIC_NEAR_GRAZING = 0.1
+# Distance beyond which the spatial kernel has decayed by exp(-40).
+_ewald_reach(lattice::PeriodicLattice) =
+    sqrt((lattice.k / lattice.E / 2)^2 + 40) / lattice.E
 
-# With `split_grazing`, the terms of orders close to grazing lose their part
-# 1/(2i kz), which `_add_grazing_orders!` adds in another form. An order at
-# grazing is moved to the evanescent side by the grazing limit. This changes the
-# solution by the same small relative amount.
-function _build_periodic_ewald_terms(
-        lattice::PeriodicLattice,
-        active_triangles::Int;
-        split_grazing::Bool=false)
-    if iszero(active_triangles)
-        return _PeriodicSpatialEwaldTerm[], _PeriodicSpectralEwaldTerm[]
-    end
-
-    Ns = lattice.N_spatial
-    Nf = lattice.N_spectral
-    spatial_count = _periodic_term_count(Ns) - 1
-    spectral_capacity = _periodic_term_count(Nf)
-    spatial_terms = Vector{_PeriodicSpatialEwaldTerm}(undef, spatial_count)
-    spectral_terms = Vector{_PeriodicSpectralEwaldTerm}(undef, spectral_capacity)
-
-    spatial_idx = 1
-    @inbounds for m in -Ns:Ns, n in -Ns:Ns
-        iszero(m) && iszero(n) && continue
-        sx = m * lattice.dx
-        sy = n * lattice.dy
-        phase = _periodic_spatial_image_phase(
-            lattice, m, n, sx, sy)
-        spatial_terms[spatial_idx] =
-            _PeriodicSpatialEwaldTerm(m, n, sx, sy, phase)
-        spatial_idx += 1
-    end
-    resize!(spatial_terms, spatial_idx - 1)
-
-    spectral_idx = 1
-    @inbounds for p in -Nf:Nf, q in -Nf:Nf
-        kappa_x = lattice.kx_bloch + 2π * p / lattice.dx
-        kappa_y = lattice.ky_bloch + 2π * q / lattice.dy
-        kz = _spectral_kz(lattice.k, kappa_x, kappa_y)
-        if _periodic_is_wood_anomaly(kz, lattice.k)
-            split_grazing || continue
-            kz = ComplexF64(0.0, -_PERIODIC_GRAZING_LIMIT * lattice.k)
-        end
-        zk = (im * kz / lattice.E) / 2
-        singular = split_grazing && abs(kz) < _PERIODIC_NEAR_GRAZING * lattice.k ?
-            inv(2im * kz) : zero(ComplexF64)
-        spectral_terms[spectral_idx] =
-            _PeriodicSpectralEwaldTerm(
-                kappa_x, kappa_y, kz, zk, singular)
-        spectral_idx += 1
-    end
-    resize!(spectral_terms, spectral_idx - 1)
-    return spatial_terms, spectral_terms
+# Coefficients of the polynomial of degree `count` - 1 on [-1, 1] that agrees with
+# `f` at the Chebyshev points.
+function _chebyshev_fit(f, count::Int)
+    points = [cospi((j - 0.5) / count) for j in 1:count]
+    return [t^n for t in points, n in 0:(count - 1)] \ map(f, points)
 end
 
-function _greens_periodic_correction_cached(
-        r::SVector{3,<:Real},
-        rp::SVector{3,<:Real},
-        k::Float64,
-        lattice::PeriodicLattice,
-        spatial_terms::Vector{_PeriodicSpatialEwaldTerm},
-        spectral_terms::Vector{_PeriodicSpectralEwaldTerm})
-    rx = _finite_periodic_parameter("r[1]", r[1])
-    ry = _finite_periodic_parameter("r[2]", r[2])
-    rz = _finite_periodic_parameter("r[3]", r[3])
-    rpx = _finite_periodic_parameter("rp[1]", rp[1])
-    rpy = _finite_periodic_parameter("rp[2]", rp[2])
-    rpz = _finite_periodic_parameter("rp[3]", rp[3])
-    drho_x = rx - rpx
-    drho_y = ry - rpy
-    drho_z = rz - rpz
-    (isfinite(drho_x) && isfinite(drho_y) && isfinite(drho_z)) ||
+function _EwaldKernelTable(lattice::PeriodicLattice)
+    k, E = lattice.k, lattice.E
+    q = (k / E) / 2
+    q <= _EWALD_MAX_PHASE_RATIO ||
         throw(ArgumentError(
-            "r-rp is outside the supported Float64 coordinate range"))
-
-    R_self = hypot(hypot(drho_x, drho_y), drho_z)
-    value = ComplexF64(_ewald_self_correction(R_self, k, lattice.E))
-    @inbounds for term in spatial_terms
-        spatial_value = _periodic_spatial_image_kernel(
-            drho_x, drho_y, drho_z,
-            term.m, term.n, lattice, term.sx, term.sy)
-        iszero(spatial_value) && continue
-        value += term.phase * spatial_value
+            "lattice.E=$E is too small for lattice.k=$k: the two parts of the " *
+            "Ewald sum would cancel and leave no correct digits. Construct the " *
+            "lattice from the angles of incidence, which selects E."))
+    kernel(s) = exp(q^2 - s^2) * real(erfcx(complex(s, -q)))
+    cell_count = floor(Int, _EWALD_TABLE_CELLS_PER_UNIT * sqrt(q^2 + 40)) + 2
+    cells = map(1:cell_count) do cell
+        NTuple{10,Float64}(_chebyshev_fit(10) do t
+            kernel((cell - 0.5 + t / 2) / _EWALD_TABLE_CELLS_PER_UNIT)
+        end)
     end
+    origin = NTuple{12,Float64}(_chebyshev_fit(12) do t
+        s = sqrt((t + 1) / 8)
+        (kernel(s) - cos(2q * s)) / s
+    end)
+    return _EwaldKernelTable(k, E, _ewald_reach(lattice), cells, origin)
+end
 
-    @inbounds for term in spectral_terms
-        phase = _periodic_transverse_phase(
-            term.kappa_x, term.kappa_y, drho_x, drho_y)
-        spectral_value = _periodic_spectral_vertical_kernel(
-            term.kz, term.zk, lattice.E, drho_z) - term.singular
-        value += _periodic_scale_by_cell_area(
-            phase * spectral_value, lattice.dx, lattice.dy)
+@inline function _ewald_table_value(table::_EwaldKernelTable, distance::Float64)
+    position = _EWALD_TABLE_CELLS_PER_UNIT * (table.E * distance)
+    cell = unsafe_trunc(Int, position)
+    return evalpoly(2 * (position - cell) - 1, @inbounds table.cells[cell + 1])
+end
+
+# 4π times the spatial kernel minus the free-space function, for the distance R
+# to the source itself.
+@inline function _ewald_table_self(table::_EwaldKernelTable, R::Float64)
+    sine, cosine = sincos(table.k * R)
+    s = table.E * R
+    if s < 0.5
+        return complex(table.E * evalpoly(8 * s^2 - 1, table.origin),
+                       iszero(R) ? table.k : sine / R)
     end
-    isfinite(value) ||
-        throw(OverflowError(
-            "periodic Green correction is outside the representable " *
-            "ComplexF64 range"))
+    damped = R < table.reach ? _ewald_table_value(table, R) : 0.0
+    return complex(damped - cosine, sine) / R
+end
+
+# 4π times the spatial part of the Ewald sum for the horizontal displacement (x, y)
+# and the squared vertical separation `z2`. In one plane it includes the source
+# itself without its free-space function.
+@inline function _ewald_spatial_sum(
+        table::_EwaldKernelTable, images::Vector{_PeriodicImage},
+        x::Float64, y::Float64, z2::Float64)
+    reach2 = table.reach^2
+    value = iszero(z2) ? _ewald_table_self(table, sqrt(x^2 + y^2)) :
+            zero(ComplexF64)
+    @inbounds for image in images
+        distance2 = (x - image.sx)^2 + (y - image.sy)^2 + z2
+        distance2 < reach2 || continue
+        distance = sqrt(distance2)
+        value += image.phase * (_ewald_table_value(table, distance) / distance)
+    end
     return value
 end
 
+# Orders whose |kz| is below this multiple of k give up their part 1/(2i kz).
+const _PERIODIC_NEAR_GRAZING = 0.1
+# erfc(6) = 2e-17 bounds the weight of the orders that are left out.
+const _PERIODIC_ORDER_REACH = 6.0
+
+# Images and Floquet orders that matter for metal of the given extent at the
+# distance `depth` from its own plane. In one plane the source itself is no image.
+# An order at grazing is moved to the evanescent side by the grazing limit. This
+# changes the solution by the same small relative amount.
+function _periodic_images_and_orders(
+        mesh::TriMesh, lattice::PeriodicLattice, depth::Float64)
+    images = _PeriodicImage[]
+    width_x, width_y = ntuple(2) do axis
+        low, high = extrema(@view mesh.xyz[axis, :])
+        high - low
+    end
+    reach = _ewald_reach(lattice)
+    Ns, Nf = lattice.N_spatial, lattice.N_spectral
+    for m in -Ns:Ns, n in -Ns:Ns
+        iszero(m) && iszero(n) && iszero(depth) && continue
+        sx, sy = m * lattice.dx, n * lattice.dy
+        gap = hypot(max(abs(sx) - width_x, 0.0), max(abs(sy) - width_y, 0.0), depth)
+        gap < reach || continue
+        push!(images, _PeriodicImage(
+            sx, sy, _periodic_spatial_image_phase(lattice, m, n, sx, sy)))
+    end
+
+    orders = _PeriodicOrder[]
+    for p in -Nf:Nf, q in -Nf:Nf
+        kappa_x = lattice.kx_bloch + 2π * p / lattice.dx
+        kappa_y = lattice.ky_bloch + 2π * q / lattice.dy
+        kz = _spectral_kz(lattice.k, kappa_x, kappa_y)
+        -imag(kz) / (2 * lattice.E) > _PERIODIC_ORDER_REACH && continue
+        if _periodic_is_wood_anomaly(kz, lattice.k)
+            kz = ComplexF64(0.0, -_PERIODIC_GRAZING_LIMIT * lattice.k)
+        end
+        zk = (im * kz / lattice.E) / 2
+        singular = abs(kz) < _PERIODIC_NEAR_GRAZING * lattice.k ?
+            inv(2im * kz) : zero(ComplexF64)
+        weight = _periodic_spectral_vertical_kernel(
+            kz, zk, lattice.E, depth) - singular
+        push!(orders, _PeriodicOrder(
+            kappa_x, kappa_y, kz,
+            _periodic_scale_by_cell_area(weight, lattice.dx, lattice.dy),
+            _periodic_scale_by_cell_area(singular, lattice.dx, lattice.dy)))
+    end
+    return images, orders
+end
+
+# Work of the Ewald sums: the kernel of every image, and of the source itself, for
+# every pair of quadrature points, and every order at every quadrature point.
 function _periodic_efie_green_terms(
         active_triangles::Int,
         quadrature_count::Int,
-        lattice::PeriodicLattice,
-        symmetric::Bool;
-        image_block::Bool=false)
-    active_triangles >= 0 ||
-        throw(ArgumentError("active triangle count must be nonnegative"))
-    quadrature_count >= 0 ||
-        throw(ArgumentError("quadrature count must be nonnegative"))
+        image_count::Int,
+        order_count::Int,
+        symmetric::Bool)
+    all(>=(0), (active_triangles, quadrature_count, image_count, order_count)) ||
+        throw(ArgumentError(
+            "periodic EFIE work dimensions must be nonnegative"))
     triangle_pairs = symmetric ?
         BigInt(active_triangles) * (active_triangles + 1) ÷ 2 :
         BigInt(active_triangles)^2
-    terms_per_green = BigInt(_periodic_term_count(lattice.N_spatial)) +
-                      _periodic_term_count(lattice.N_spectral) +
-                      (image_block ? 1 : 0)
-    terms = triangle_pairs * quadrature_count^2 * terms_per_green
+    terms = triangle_pairs * quadrature_count^2 * (image_count + 1) +
+            BigInt(active_triangles) * quadrature_count * order_count
     terms <= typemax(Int) ||
         throw(ArgumentError(
             "periodic EFIE Green-series work estimate overflows Int"))
@@ -290,10 +330,9 @@ end
 function _build_periodic_efie_geometry_cache(
         mesh::TriMesh,
         rwg::RWGData,
-        lattice::PeriodicLattice;
+        lattice::PeriodicLattice,
+        depth::Float64;
         quad_order::Int,
-        point_cache_count::Int,
-        image_block::Bool,
         max_cache_bytes::Integer,
         max_green_terms::Integer)
     cache_limit = _validated_resource_limit(
@@ -310,32 +349,24 @@ function _build_periodic_efie_geometry_cache(
 
     # Reject from scalar dimensions before the first mesh-sized allocation.
     minimum_bytes = _periodic_efie_cache_bytes(
-        N, Nt, Nq, ntasks, 0, Tcoef, TVec;
-        point_cache_count=point_cache_count)
+        N, Nt, Nq, ntasks, 0, Tcoef, TVec)
     _enforce_periodic_efie_cache_limit(minimum_bytes, cache_limit)
 
     incidence = _build_periodic_triangle_incidence(rwg, Nt)
-    spatial_term_count = iszero(incidence.active_triangles) ?
-        0 : _periodic_term_count(lattice.N_spatial) - 1
-    spectral_term_count = iszero(incidence.active_triangles) ?
-        0 : _periodic_term_count(lattice.N_spectral)
+    images, orders = iszero(incidence.active_triangles) ?
+        (_PeriodicImage[], _PeriodicOrder[]) :
+        _periodic_images_and_orders(mesh, lattice, depth)
     cache_bytes = _periodic_efie_cache_bytes(
         N, Nt, Nq, ntasks, incidence.max_incident, Tcoef, TVec;
-        point_cache_count=point_cache_count,
-        spatial_term_count=spatial_term_count,
-        spectral_term_count=spectral_term_count)
+        image_count=length(images), order_count=length(orders))
     _enforce_periodic_efie_cache_limit(cache_bytes, cache_limit)
-    symmetric = _periodic_correction_is_symmetric(rwg, lattice)
     green_terms = _periodic_efie_green_terms(
-        incidence.active_triangles, Nq, lattice, symmetric;
-        image_block=image_block)
+        incidence.active_triangles, Nq, length(images), length(orders),
+        _periodic_correction_is_symmetric(rwg, lattice))
     green_terms <= term_limit ||
         throw(ArgumentError(
             "periodic EFIE assembly requires $green_terms Green-series " *
             "terms, exceeding max_green_terms=$term_limit"))
-
-    spatial_terms, spectral_terms = _build_periodic_ewald_terms(
-        lattice, incidence.active_triangles; split_grazing=true)
 
     quad_pts = Vector{Vector{Vec3}}(undef, Nt)
     areas = Vector{Float64}(undef, Nt)
@@ -358,8 +389,7 @@ function _build_periodic_efie_geometry_cache(
 
     return _PeriodicEFIEGeometryCache(
         wq, Nq, quad_pts, areas, div_vals, rwg_vals,
-        incidence, spatial_terms, spectral_terms, ntasks),
-        cache_bytes, green_terms
+        incidence, images, orders, ntasks)
 end
 
 function _assert_coplanar_periodic_mesh(mesh::TriMesh; atol::Float64=1e-12)
@@ -384,7 +414,7 @@ function _mesh_has_unitcell_boundary_edges(mesh::TriMesh, lattice::PeriodicLatti
                                            atol_abs::Float64=1e-12,
                                            atol_rel::Float64=1e-9,
                                            max_cache_bytes::Integer=
-                                               _DEFAULT_MAX_PERIODIC_EFIE_CACHE_BYTES)
+                                               _default_max_dense_payload_bytes())
     isfinite(atol_abs) && atol_abs >= 0.0 ||
         throw(ArgumentError(
             "atol_abs must be finite and nonnegative, got $atol_abs"))
@@ -395,10 +425,9 @@ function _mesh_has_unitcell_boundary_edges(mesh::TriMesh, lattice::PeriodicLatti
         atol_abs : 0.0
     tol_x = max(absolute_tolerance, atol_rel * lattice.dx)
     tol_y = max(absolute_tolerance, atol_rel * lattice.dy)
-    xmin = -0.5 * lattice.dx
-    xmax =  0.5 * lattice.dx
-    ymin = -0.5 * lattice.dy
-    ymax =  0.5 * lattice.dy
+    x_edges = _periodic_cell_edges(mesh, 1, lattice.dx, tol_x)
+    y_edges = _periodic_cell_edges(mesh, 2, lattice.dy, tol_y)
+    isnothing(x_edges) && isnothing(y_edges) && return false
 
     Nt = ntriangles(mesh)
     edge_record_count = Base.checked_mul(3, Nt)
@@ -436,25 +465,8 @@ function _mesh_has_unitcell_boundary_edges(mesh::TriMesh, lattice::PeriodicLatti
         end
 
         va, vb = edge_records[first_record]
-        xa = mesh.xyz[1, va]; xb = mesh.xyz[1, vb]
-        ya = mesh.xyz[2, va]; yb = mesh.xyz[2, vb]
-
-        on_xmin =
-            _periodic_boundary_coordinate_within(xa, xmin, tol_x) &&
-            _periodic_boundary_coordinate_within(xb, xmin, tol_x)
-        on_xmax =
-            _periodic_boundary_coordinate_within(xa, xmax, tol_x) &&
-            _periodic_boundary_coordinate_within(xb, xmax, tol_x)
-        on_ymin =
-            _periodic_boundary_coordinate_within(ya, ymin, tol_y) &&
-            _periodic_boundary_coordinate_within(yb, ymin, tol_y)
-        on_ymax =
-            _periodic_boundary_coordinate_within(ya, ymax, tol_y) &&
-            _periodic_boundary_coordinate_within(yb, ymax, tol_y)
-
-        if on_xmin || on_xmax || on_ymin || on_ymax
+        any(_boundary_side_flags(mesh, va, vb, x_edges, y_edges, tol_x, tol_y)) &&
             return true
-        end
         first_record = next_edge
     end
 
@@ -465,7 +477,7 @@ function _assert_boundary_touching_periodic_mesh_requires_bloch(mesh::TriMesh,
                                                                 lattice::PeriodicLattice,
                                                                 rwg::Union{Nothing,RWGData}=nothing;
                                                                 max_cache_bytes::Integer=
-                                                                    _DEFAULT_MAX_PERIODIC_EFIE_CACHE_BYTES)
+                                                                    _default_max_dense_payload_bytes())
     isnothing(rwg) && return
     rwg.has_periodic_bloch && return
     _mesh_has_unitcell_boundary_edges(
@@ -483,7 +495,7 @@ end
                              max_work_bytes=Sys.free_memory(),
                              max_cache_bytes=Sys.free_memory(),
                              max_adjacency_pairs=20_000_000,
-                             max_green_terms=500_000_000)
+                             max_green_terms=20_000_000_000)
 
 Assemble the dense periodic EFIE matrix `Z_per ∈ C^{N×N}` for a unit cell
 with 2D periodicity defined by `lattice::PeriodicLattice`.
@@ -501,9 +513,9 @@ Both use the mixed-potential form:
 `max_work_bytes` bounds the three dense matrices. `max_cache_bytes` bounds
 each sequential auxiliary cache and the boundary-edge validation workspace,
 while `max_adjacency_pairs` bounds free-space triangle adjacency records.
-`max_green_terms` bounds the complete Ewald-series work of the correction.
-Lattice-dependent Ewald terms are computed once and shared read-only by all
-triangle-pair tasks.
+`max_green_terms` bounds the work of the Ewald sums: one term is one periodic image
+for one pair of quadrature points, or one Floquet order at one quadrature point.
+Images and orders that are too weak to change a result are left out and not counted.
 """
 function assemble_Z_efie_periodic(mesh::TriMesh, rwg::RWGData, k,
                                   lattice::PeriodicLattice;
@@ -511,7 +523,7 @@ function assemble_Z_efie_periodic(mesh::TriMesh, rwg::RWGData, k,
                                   eta0::Float64=376.730313668,
                                   max_work_bytes::Integer=_default_max_dense_payload_bytes(),
                                   max_cache_bytes::Integer=
-                                      _DEFAULT_MAX_PERIODIC_EFIE_CACHE_BYTES,
+                                      _default_max_dense_payload_bytes(),
                                   max_adjacency_pairs::Integer=
                                       _DEFAULT_MAX_EFIE_ADJACENCY_PAIRS,
                                   max_green_terms::Integer=
@@ -719,185 +731,203 @@ function _correct_close_images!(
     return Z
 end
 
-# Add the parts 1/(2i kz) of the orders close to grazing. In the mixed-potential
-# form, their vector and scalar potentials cancel along the direction of travel
-# up to the factor (kz/k)². Product quadrature misses this cancellation slightly,
-# and 1/kz would magnify the difference. The transform of each basis function,
-#     a_n = ∫ f_n exp(iκ·r) dS,
-# gives the exact remainder: the component across the direction of travel, and
-# (kz/k)² times the component along it. The metal is horizontal, so the part is
-# the same for every distance between the layers.
-function _add_grazing_orders!(
-        Z::Matrix{ComplexF64}, cache::_PeriodicEFIEGeometryCache, rwg::RWGData,
-        lattice::PeriodicLattice, k::Float64, omega_mu0::Float64)
-    N = rwg.nedges
-    along = Vector{ComplexF64}(undef, N)
-    across = Vector{ComplexF64}(undef, N)
-    for term in cache.spectral_terms
-        iszero(term.singular) && continue
-        length_kappa = hypot(term.kappa_x, term.kappa_y)
-        ux, uy = term.kappa_x / length_kappa, term.kappa_y / length_kappa
-        @inbounds for n in 1:N
-            ax = ay = zero(ComplexF64)
-            for (side, t) in enumerate((rwg.tplus[n], rwg.tminus[n]))
-                values = cache.rwg_vals[n][side]
-                for q in 1:cache.Nq
-                    r = cache.quad_pts[t][q]
-                    weight = 2 * cache.areas[t] * cache.wq[q] * conj(
-                        _periodic_transverse_phase(
-                            term.kappa_x, term.kappa_y, r[1], r[2]))
-                    ax += weight * values[q][1]
-                    ay += weight * values[q][2]
+# Transforms of the basis functions for a batch of Floquet orders,
+#     a_n = ∫ f_n exp(iκ·r) dS   and   b_n = (1/k) ∫ ∇·f_n exp(iκ·r) dS,
+# with the quadrature of the spatial part. Order j has a_n in the rows 3j - 2 and
+# 3j - 1 and b_n in the row 3j.
+function _periodic_transforms!(
+        transforms, cache::_PeriodicEFIEGeometryCache, orders, k::Float64)
+    fill!(transforms, zero(ComplexF64))
+    phases = Vector{ComplexF64}(undef, length(orders))
+    @inbounds for t in eachindex(cache.areas)
+        incident = _periodic_incidence_range(cache.incidence, t)
+        isempty(incident) && continue
+        for q in 1:cache.Nq
+            r = cache.quad_pts[t][q]
+            weight = 2 * cache.areas[t] * cache.wq[q]
+            for (j, order) in enumerate(orders)
+                phases[j] = weight * conj(_periodic_transverse_phase(
+                    order.kappa_x, order.kappa_y, r[1], r[2]))
+            end
+            for entry in incident
+                n, side = cache.incidence.entries[entry]
+                f = cache.rwg_vals[n][side][q]
+                charge = cache.div_vals[side, n] / k
+                for j in eachindex(phases)
+                    transforms[3j - 2, n] += phases[j] * f[1]
+                    transforms[3j - 1, n] += phases[j] * f[2]
+                    transforms[3j, n] += phases[j] * charge
                 end
             end
-            along[n] = ux * ax + uy * ay
-            across[n] = ux * ay - uy * ax
         end
-        remainder = (term.kz / k)^2
-        factor = _periodic_scale_by_cell_area(
-            -1im * omega_mu0 * term.singular, lattice.dx, lattice.dy)
-        @inbounds for n in 1:N, m in 1:N
-            Z[m, n] += factor * (conj(across[m]) * across[n] +
-                                 remainder * conj(along[m]) * along[n])
+    end
+    return transforms
+end
+
+# Add `scale` times the spectral part of the Ewald sum. An order contributes
+#     weight (conj(a_m)·a_n - conj(b_m) b_n).
+#
+# The part 1/(2i kz) of an order close to grazing needs another form. Along the
+# direction of travel the vector and the scalar potential cancel up to the factor
+# (kz/k)². Product quadrature misses this cancellation slightly, and 1/kz would
+# magnify the difference. The transform gives the exact remainder: the component
+# across the direction of travel, and (kz/k)² times the component along it. The
+# metal is horizontal, so the part is the same for every distance of the layers.
+function _add_periodic_orders!(
+        Z::Matrix{ComplexF64}, cache::_PeriodicEFIEGeometryCache,
+        k::Float64, scale::Float64)
+    N = size(Z, 1)
+    orders = cache.orders
+    rows = 3 * min(length(orders), _PERIODIC_ORDER_BATCH)
+    transforms = Matrix{ComplexF64}(undef, rows, N)
+    weighted = Matrix{ComplexF64}(undef, rows, N)
+    for start in 1:_PERIODIC_ORDER_BATCH:length(orders)
+        batch = @view orders[start:min(start + _PERIODIC_ORDER_BATCH - 1, end)]
+        A = @view transforms[1:(3 * length(batch)), :]
+        W = @view weighted[1:(3 * length(batch)), :]
+        _periodic_transforms!(A, cache, batch, k)
+        for (j, order) in enumerate(batch)
+            kappa = hypot(order.kappa_x, order.kappa_y)
+            near_grazing = !iszero(order.singular)
+            ux, uy = near_grazing ?
+                (order.kappa_x / kappa, order.kappa_y / kappa) : (0.0, 0.0)
+            @inbounds for n in 1:N
+                ax, ay = A[3j - 2, n], A[3j - 1, n]
+                wx, wy = order.weight * ax, order.weight * ay
+                if near_grazing
+                    along = (order.kz / k)^2 * (ux * ax + uy * ay)
+                    across = ux * ay - uy * ax
+                    wx += order.singular * (ux * along - uy * across)
+                    wy += order.singular * (uy * along + ux * across)
+                end
+                W[3j - 2, n] = scale * wx
+                W[3j - 1, n] = scale * wy
+                W[3j, n] = -scale * order.weight * A[3j, n]
+            end
         end
+        mul!(Z, A', W, true, true)
     end
     return Z
 end
 
-"""
-Assemble the periodic correction matrix using ΔG = G_per - G_0.
-Product quadrature is used for all entries. `_correct_close_images!` later
-corrects the pairs whose images touch or nearly touch.
-
-Memory: each source/observation triangle pair `(ts, tn)` is streamed through a
-single reused `Nq×Nq` ΔG block (`O(Nq²)`, independent of `Nt`) and scattered into
-one global `N×N` result through per-task row buffers. The scratch is
-`O(nthreads·(Nq² + dmax·N))`, where `dmax` is the maximum number of RWGs incident
-on one triangle, rather than `O(nthreads·N²)`. Each ΔG triangle-pair block is still
-evaluated exactly once (Ewald sums are unchanged).
-
-The auxiliary-cache estimate includes quadrature geometry, compact
-triangle-to-RWG incidence, cached spatial/spectral Ewald terms, row locks, and
-all task slabs/row buffers. It excludes the dense result, which the public
-entry point charges to `max_work_bytes`.
-
-Symmetry: when `_periodic_correction_is_symmetric` holds, only target triangles
-`tn ≥ ts` are evaluated, halving the Ewald work. The missing triangle orientation
-is restored after the parallel sweep from reciprocity. Otherwise the full `tn`
-sweep is used.
-"""
-function _assemble_periodic_correction(mesh::TriMesh, rwg::RWGData, k,
-                                       lattice::PeriodicLattice;
-                                       quad_order::Int=3,
-                                       eta0::Float64=376.730313668,
-                                       max_cache_bytes::Integer=
-                                           _DEFAULT_MAX_PERIODIC_EFIE_CACHE_BYTES,
-                                       max_green_terms::Integer=
-                                           _DEFAULT_MAX_PERIODIC_GREEN_TERMS)
-    kw = _validated_lattice_wavenumber(k, lattice)
-    N = rwg.nedges
-    Nt = ntriangles(mesh)
-    _, inv_k2, omega_mu0 = _validated_efie_prefactors(kw, eta0)
-    cache, _, _ = _build_periodic_efie_geometry_cache(
-        mesh, rwg, lattice;
-        quad_order=quad_order,
-        point_cache_count=1,
-        image_block=false,
-        max_cache_bytes=max_cache_bytes,
-        max_green_terms=max_green_terms)
-    wq = cache.wq
+# Add the spatial part of the Ewald sum by product quadrature over all pairs of
+# triangles. With `symmetric`, only one orientation of every pair is added.
+function _add_periodic_images!(
+        Z::Matrix{ComplexF64}, cache::_PeriodicEFIEGeometryCache,
+        table::_EwaldKernelTable, depth::Float64, inv_k2::Float64, symmetric::Bool)
+    N = size(Z, 1)
+    Nt = length(cache.areas)
     Nq = cache.Nq
-    quad_pts = cache.quad_pts
-    areas = cache.areas
-    div_vals = cache.div_vals
-    rwg_vals = cache.rwg_vals
     incidence = cache.incidence
-
-    CT = ComplexF64
-    symmetric = _periodic_correction_is_symmetric(rwg, lattice)
+    images = cache.images
 
     # Partition source triangles across tasks. Each task owns only a small
     # `max_incident×N` row buffer and one quadrature slab; completed rows are
     # merged under per-output-row locks. `@spawn` tasks may migrate between
     # threads, so scratch is bound to chunk index `c`, not `threadid()`.
     # Interleaved chunks balance the triangular symmetric sweep.
-    ntasks = cache.ntasks
-    max_incident = incidence.max_incident
-    Z_corr = zeros(CT, N, N)
     row_locks = [Threads.SpinLock() for _ in 1:N]
-
-    @sync for c in 1:ntasks
+    @sync for c in 1:cache.ntasks
         Threads.@spawn begin
-            slab = Matrix{CT}(undef, Nq, Nq)
-            row_buffer = zeros(CT, max_incident, N)
-            for ts in c:ntasks:Nt
+            slab = Matrix{ComplexF64}(undef, Nq, Nq)
+            row_buffer = zeros(ComplexF64, incidence.max_incident, N)
+            for ts in c:cache.ntasks:Nt
                 incident_s = _periodic_incidence_range(incidence, ts)
                 isempty(incident_s) && continue
-                fill!(row_buffer, zero(CT))
-                Am = areas[ts]
+                fill!(row_buffer, zero(ComplexF64))
+                points_s = cache.quad_pts[ts]
 
-                tn_start = symmetric ? ts : 1
-                @inbounds for tn in tn_start:Nt
+                @inbounds for tn in (symmetric ? ts : 1):Nt
                     incident_t = _periodic_incidence_range(incidence, tn)
                     isempty(incident_t) && continue
-                    An = areas[tn]
+                    points_t = cache.quad_pts[tn]
+                    # The pair of a triangle with itself occurs in P and in
+                    # transpose(P) of the symmetry completion, so it counts half.
+                    area = (2 * cache.areas[ts]) * (2 * cache.areas[tn]) / 4π *
+                           (symmetric && tn == ts ? 0.5 : 1.0)
                     for qn in 1:Nq, qm in 1:Nq
-                        slab[qm, qn] =
-                            _greens_periodic_correction_cached(
-                                quad_pts[ts][qm], quad_pts[tn][qn], kw, lattice,
-                                cache.spatial_terms, cache.spectral_terms)
+                        displacement = points_s[qm] - points_t[qn]
+                        slab[qm, qn] = area * cache.wq[qm] * cache.wq[qn] *
+                            _ewald_spatial_sum(table, images,
+                                displacement[1], displacement[2], depth^2)
                     end
 
-                    wAA = (2 * Am) * (2 * An)
                     for (source_slot, source_idx) in enumerate(incident_s)
                         m_idx, itm = incidence.entries[source_idx]
-                        dvm = div_vals[itm, m_idx]
-                        fm_vals = itm == 1 ? rwg_vals[m_idx][1] : rwg_vals[m_idx][2]
-                        conj_dvm_ik2 = conj(dvm) * inv_k2
-
+                        fm = cache.rwg_vals[m_idx][itm]
+                        div_m = conj(cache.div_vals[itm, m_idx]) * inv_k2
                         for target_idx in incident_t
                             n_idx, itn = incidence.entries[target_idx]
-                            dvn = div_vals[itn, n_idx]
-                            fn_vals = itn == 1 ? rwg_vals[n_idx][1] : rwg_vals[n_idx][2]
-                            dvmn_inv_k2 = conj_dvm_ik2 * dvn
-
-                            val = zero(CT)
-                            for qm in 1:Nq
-                                fm = fm_vals[qm]
-                                wqm = wq[qm]
-                                for qn in 1:Nq
-                                    fn = fn_vals[qn]
-                                    dG = slab[qm, qn]
-                                    vec_part = dot(fm, fn) * dG
-                                    scl_part = dvmn_inv_k2 * dG
-                                    val += (vec_part - scl_part) * (wqm * wq[qn])
-                                end
+                            fn = cache.rwg_vals[n_idx][itn]
+                            charge = div_m * cache.div_vals[itn, n_idx]
+                            value = zero(ComplexF64)
+                            for qn in 1:Nq, qm in 1:Nq
+                                value += (dot(fm[qm], fn[qn]) - charge) * slab[qm, qn]
                             end
-                            val *= wAA
-
-                            # Same-triangle blocks occur in both P and transpose(P)
-                            # during symmetry completion, so store half here.
-                            if symmetric && tn == ts
-                                val *= 0.5
-                            end
-                            row_buffer[source_slot, n_idx] += val
+                            row_buffer[source_slot, n_idx] += value
                         end
                     end
                 end
                 _merge_periodic_triangle_rows!(
-                    Z_corr, row_locks, row_buffer, incidence, incident_s)
+                    Z, row_locks, row_buffer, incidence, incident_s)
             end
         end
     end
-
-    symmetric && _complete_periodic_triangle_symmetry!(Z_corr)
-    Z_corr .*= -1im * omega_mu0
-    _add_grazing_orders!(Z_corr, cache, rwg, lattice, kw, omega_mu0)
-
-    all(isfinite, Z_corr) ||
-        throw(OverflowError(
-            "periodic EFIE correction contains entries outside the " *
-            "representable ComplexF64 range"))
-
-    return Z_corr
+    return Z
 end
+
+"""
+Assemble the interaction of the metal with its periodic images as the matrix of the
+mixed-potential form. For `depth == 0` the kernel is ΔG = G_per - G_0, the correction to
+the free-space matrix. For `depth > 0` it is the complete G_per at this distance, the
+interaction with a mirror layer. Product quadrature serves all entries.
+`_correct_close_images!` later corrects the pairs whose images touch or nearly touch.
+
+Memory: each pair of triangles `(ts, tn)` is streamed through one `Nq×Nq` block and
+scattered into one global `N×N` result through per-task row buffers. The scratch is
+`O(nthreads·(Nq² + dmax·N))`, where `dmax` is the largest number of RWGs on one
+triangle, plus two matrices with three rows for each of the
+`_PERIODIC_ORDER_BATCH` Floquet orders in work.
+
+The auxiliary-cache estimate includes quadrature geometry, compact
+triangle-to-RWG incidence, the lists of images and orders, their transforms, row
+locks, and all task slabs/row buffers. It excludes the dense result, which the
+public entry point charges to `max_work_bytes`.
+
+Symmetry: when `_periodic_correction_is_symmetric` holds, only the triangles
+`tn ≥ ts` are evaluated. The other half follows from reciprocity after the
+parallel sweep.
+"""
+function _assemble_periodic_block(mesh::TriMesh, rwg::RWGData, k,
+                                  lattice::PeriodicLattice, depth::Float64;
+                                  quad_order::Int=3,
+                                  eta0::Float64=376.730313668,
+                                  max_cache_bytes::Integer=
+                                      _default_max_dense_payload_bytes(),
+                                  max_green_terms::Integer=
+                                      _DEFAULT_MAX_PERIODIC_GREEN_TERMS)
+    kw = _validated_lattice_wavenumber(k, lattice)
+    N = rwg.nedges
+    _, inv_k2, omega_mu0 = _validated_efie_prefactors(kw, eta0)
+    cache = _build_periodic_efie_geometry_cache(
+        mesh, rwg, lattice, depth;
+        quad_order=quad_order,
+        max_cache_bytes=max_cache_bytes,
+        max_green_terms=max_green_terms)
+    Z = zeros(ComplexF64, N, N)
+    iszero(cache.incidence.active_triangles) && return Z
+    symmetric = _periodic_correction_is_symmetric(rwg, lattice)
+    _add_periodic_images!(Z, cache, _EwaldKernelTable(lattice), depth, inv_k2, symmetric)
+    _add_periodic_orders!(Z, cache, kw, symmetric ? 0.5 : 1.0)
+    symmetric && _complete_periodic_triangle_symmetry!(Z)
+    Z .*= -1im * omega_mu0
+    all(isfinite, Z) ||
+        throw(OverflowError(
+            "periodic EFIE image interaction contains entries outside the " *
+            "representable ComplexF64 range"))
+    return Z
+end
+
+_assemble_periodic_correction(mesh::TriMesh, rwg::RWGData, k,
+                              lattice::PeriodicLattice; options...) =
+    _assemble_periodic_block(mesh, rwg, k, lattice, 0.0; options...)

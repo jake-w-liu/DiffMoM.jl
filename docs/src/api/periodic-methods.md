@@ -48,7 +48,10 @@ Inputs:
 Constructor behavior:
 - Computes Bloch transverse wavenumbers `kx_bloch`, `ky_bloch`.
 - Auto-selects Ewald splitting `E` for numerical stability.
-- Auto-enlarges spectral truncation when needed to include propagating Floquet modes.
+- Enlarges `N_spectral` when needed, so that it includes all propagating Floquet
+  modes and the evanescent ones that matter.
+- Enlarges `N_spatial` for elongated cells, whose images lie close together along the
+  short period.
 - Rejects invalid physical parameters before evaluating Ewald formulas. The full
   eight-field constructor enforces the same finite/positive/truncation invariants.
 
@@ -94,7 +97,7 @@ Supported scope:
 
 ## Periodic EFIE Assembly
 
-### `assemble_Z_efie_periodic(mesh, rwg, k, lattice; quad_order=3, eta0=376.730313668, max_work_bytes=Sys.free_memory(), max_cache_bytes=Sys.free_memory(), max_adjacency_pairs=20_000_000, max_green_terms=500_000_000)`
+### `assemble_Z_efie_periodic(mesh, rwg, k, lattice; quad_order=3, eta0=376.730313668, max_work_bytes=Sys.free_memory(), max_cache_bytes=Sys.free_memory(), max_adjacency_pairs=20_000_000, max_green_terms=20_000_000_000)`
 
 Assemble periodic EFIE matrix:
 
@@ -119,15 +122,15 @@ where:
 | `quad_order` | `Int` | `3` | Triangle quadrature order. |
 | `eta0` | `Float64` | `376.730313668` | Free-space impedance. |
 | `max_work_bytes` | `Integer` | `Sys.free_memory()` | Maximum combined raw payload of the free-space matrix, correction matrix, and returned sum, checked before assembly. |
-| `max_cache_bytes` | `Integer` | `Sys.free_memory()` | Estimated peak ceiling for boundary-edge validation, EFIE quadrature/adjacency data, cached Ewald lattice terms, periodic quadrature data, row locks, and per-task scratch. The dense matrices are governed separately by `max_work_bytes`. |
+| `max_cache_bytes` | `Integer` | `Sys.free_memory()` | Estimated peak ceiling for boundary-edge validation, EFIE quadrature/adjacency data, the lists of images and Floquet orders with their transforms, periodic quadrature data, row locks, and per-task scratch. The dense matrices are governed separately by `max_work_bytes`. |
 | `max_adjacency_pairs` | `Integer` | `20_000_000` | Maximum edge-derived triangle-pair records while constructing the free-space EFIE cache. |
-| `max_green_terms` | `Integer` | `500_000_000` | Maximum number of spatial/spectral Ewald-series terms across all triangle-quadrature Green-function evaluations. |
+| `max_green_terms` | `Integer` | `20_000_000_000` | Maximum work of the Ewald sums. One term is one periodic image for one pair of quadrature points, or one Floquet order at one quadrature point. |
 
-The periodic correction precomputes the lattice-dependent spatial shifts,
-Bloch phases, and spectral longitudinal wavenumbers once per assembly. These
-read-only arrays are shared by all worker tasks; they are included in
-`max_cache_bytes` and avoid repeated exact Wood-anomaly calculations inside
-the triangle-pair loop.
+The assembly uses the structure of the two Ewald sums. The spatial part depends on
+the distance to an image alone and is read from a table that is exact to rounding.
+The Floquet part is added as a product of small matrices. Images and orders that are
+too weak to change a result are left out. The
+[methods page](../methods/07-periodic-efie-and-floquet-metrics.md) explains both parts.
 
 **Returns:** Dense periodic matrix `Matrix{ComplexF64}`.
 
@@ -181,6 +184,8 @@ Enumerate modes `(m,n)` for `m,n in [-N_orders, N_orders]` and classify each as 
 Compute the co-polar reflection coefficient of each propagating Floquet mode from the Fourier coefficient of the current in the unit cell.
 
 `pol` is the polarization `p` of the incident wave, for example the one given to `make_plane_wave`. Only its part across the direction of incidence counts, and a vector along this direction raises an error. The co-polar vector of the incident order is the mirror image `(px, py, -pz)`. A perfectly conducting sheet therefore has `R_00 = -1` at every angle and for both polarizations. For the other orders, the co-polar vector is the part of the mirror image across their direction.
+
+All amplitudes on this page hold at the plane of the metal. They do not depend on where the cell lies, along the plane or away from it.
 
 **Parameters:**
 
