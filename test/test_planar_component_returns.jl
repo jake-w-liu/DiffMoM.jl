@@ -173,13 +173,19 @@ end
     Z=[3.0+0im 1 2;1 4 1;2 1 5]
     @test ground(Z,:z,[false,true,false],50)≈
         [3-1/4 2-1/4;2-1/4 5-1/4]
-    # S blocks terminate the port with its power-wave short. A perfect
-    # thru grounded at port 2 reflects with Γ=−z0*/z0: −1 for real
+    # S blocks terminate the port with V=(z0*·a+z0·b)/√Re(z0)=0. A perfect
+    # thru grounded at port 2 reflects with a/b=−z0/z0*: −1 for real
     # references and a unit-magnitude phase term for complex ones.
     thru=ComplexF64[0 1;1 0]
     @test ground(thru,:s,[false,true],50)≈fill(-1,1,1)
     z0c=50+10im
-    @test ground(thru,:s,[false,true],z0c)≈fill(-conj(z0c)/z0c,1,1)
+    @test ground(thru,:s,[false,true],z0c)≈fill(-z0c/conj(z0c),1,1)
+    # One device given by Y and by S must stay the same device when pin 3
+    # is grounded. The Y route only drops the row and column with V=0.
+    refs=ComplexF64[50+5im,40-8im,50+50im]
+    device=ComplexF64[.03+.01im -.01 -.004im;-.01 .02-.005im -.006;-.004im -.006 .015+.002im]
+    @test ground(planar_y_to_s(device,refs),:s,[false,false,true],refs)≈
+        planar_y_to_s(device[1:2,1:2],refs[1:2]) rtol=1e-12
     # Sequential per-port elimination agrees with the simultaneous
     # multi-port reduction S_uu+S_ugΓ(I−S_ggΓ)⁻¹S_gu.
     S=ComplexF64[.1 .2 .3;.2 .05 .1;.3 .1 .2]

@@ -101,8 +101,8 @@ end
 """Short the `grounded` ports of a component network response — the
 documented port-zero rule applied to model ports. `:y` blocks drop the
 rows/columns directly (V=0); `:z` reduces by a Schur complement; `:s`
-blocks terminate each grounded port with its power-wave short
-Γ=(0−z0*)/(0+z0)=−z0*/z0 in sequence. Callable responses wrap the
+blocks terminate each grounded port in sequence with the short V=0,
+which for power waves means a=−(z0/z0*)·b at that port. Callable responses wrap the
 provider. Reduced ports and their terminal entries are dropped together
 so node indices stay aligned."""
 function _sonnet_ground_network(response,format::Symbol,grounded::AbstractVector{Bool},
@@ -120,9 +120,9 @@ function _sonnet_ground_network(response,format::Symbol,grounded::AbstractVector
         refs=_planar_reference_values(z0,n;freq)
         s=Matrix{ComplexF64}(response);order=sort(findall(grounded);rev=true)
         for k in order
-            # Kurokawa power waves: a short (Z_L=0) reflects
-            # Γ=(0−z0*)/(0+z0), which equals −1 only for real references.
-            gamma=-conj(refs[k])/refs[k]
+            # The port voltage is (z0*·a+z0·b)/√Re(z0). It vanishes for
+            # a=−(z0/z0*)·b, which is −b only for real references.
+            gamma=-refs[k]/conj(refs[k])
             denominator=1-gamma*s[k,k]
             iszero(denominator) && throw(ArgumentError(
                 "grounded component pin has a singular port termination"))
