@@ -37,6 +37,11 @@ end
             mesh, frequency, source; physical..., solver..., method=:dense_gmres,
             gmres_memory=invalid, max_dense_matrix_bytes=1)
     end
+    for gmres_tol in (0.0, 1.0, 2.0, Inf, NaN)
+        @test_throws r"GMRES tol must be positive and below 1" solve_scattering(
+            mesh, frequency, source; physical..., solver..., method=:dense_gmres,
+            gmres_tol)
+    end
 
     retained = nothing
     for method in (:dense_gmres, :aca_gmres, :mlfma)

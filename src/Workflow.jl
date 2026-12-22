@@ -90,7 +90,7 @@ excitation vector is assembled for the same formulation, so a pre-assembled
 - `error_on_underresolved=false`: throw error instead of warning
 
 ## Solver settings
-- `gmres_tol=1e-6`: GMRES relative tolerance
+- `gmres_tol=1e-6`: GMRES relative tolerance, below 1
 - `gmres_maxiter=300`: maximum GMRES iterations
 - `gmres_memory=20`: restarted Krylov basis length; also retained for repeated solves
 - `check_gmres_convergence=true`: reject unconverged or non-finite GMRES results

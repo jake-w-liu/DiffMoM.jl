@@ -93,8 +93,9 @@ end
 
 @inline function _validate_gmres_options(tol::Float64, maxiter::Int,
                                          memory::Int, precond_side::Symbol)
-    (isfinite(tol) && tol > 0.0) ||
-        throw(ArgumentError("GMRES tol must be finite and positive, got $tol"))
+    # The zero vector already has the relative residual 1.
+    0.0 < tol < 1.0 ||
+        throw(ArgumentError("GMRES tol must be positive and below 1, got $tol"))
     maxiter >= 1 ||
         throw(ArgumentError("GMRES maxiter must be at least 1, got $maxiter"))
     memory >= 1 ||

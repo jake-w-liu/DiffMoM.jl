@@ -445,7 +445,7 @@ For `solver=:direct`, `Z` must be a dense `Matrix` (an error is raised otherwise
 | `solver` | `Symbol` | `:direct` | **`:direct`**: verified dense factorization with automatic equilibration and a high-precision fallback for exceptional ranges. **`:gmres`**: iterative GMRES for dense or matrix-free operators. Choose from measured memory, factorization cost, iteration count, and true residual on the target problem. |
 | `preconditioner` | `Nothing` or `AbstractPreconditionerData` | `nothing` | Near-field preconditioner for GMRES. Ignored when `solver=:direct`. Build with `build_nearfield_preconditioner`. |
 | `gmres_precond_side` | `Symbol` | `:left` | `:left` or `:right` preconditioner application side (forwarded to `solve_gmres` as `precond_side`). |
-| `gmres_tol` | `Float64` | `1e-8` | Relative convergence tolerance for GMRES. Select it from the required true residual and observable accuracy; a smaller value can require more iterations. |
+| `gmres_tol` | `Float64` | `1e-8` | Relative convergence tolerance for GMRES, positive and below 1. Select it from the required true residual and observable accuracy; a smaller value can require more iterations. |
 | `gmres_maxiter` | `Int` | `200` | Maximum GMRES iterations. Increase it only after inspecting convergence history, preconditioner quality, and the checked true residual. |
 | `gmres_memory` | `Int` | `20` | GMRES restart length / Krylov memory (forwarded to `solve_gmres` as `memory`). |
 | `verbose_gmres` | `Bool` | `false` | Print GMRES convergence information (iteration count, residual). |
