@@ -159,7 +159,7 @@ sigma_back_mie = mie_bistatic_rcs_pec(
 
 P_in = input_power(I, v)
 P_rad = radiated_power(E_ff, grid)
-energy_ratio = P_rad / P_in
+power_ratio = P_rad / P_in
 ```
 
 `backscatter_rcs` accepts the incident propagation direction and selects the
