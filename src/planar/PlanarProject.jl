@@ -192,6 +192,11 @@ function _project_schema(data)
             "direction","axial_subdivisions"],"metal $name")
         get(t,"type","lossless") in ("lossless","pec","surface_impedance","resistive","sheet","thick","bulk","volume") ||
             throw(ArgumentError("unsupported metal type"))
+        # Conductivity or thickness without a type that uses them would be
+        # dropped and leave a perfect conductor.
+        haskey(t,"type") || isempty(t) || throw(ArgumentError("metal $name needs a type"))
+        get(t,"type","") in ("surface_impedance","resistive") && !any(k->haskey(t,k),("rs","xs","ls")) &&
+            throw(ArgumentError("surface impedance metal $name needs rs, xs or ls"))
         for p in get(t,"plating",Any[])
             _project_keys(p,["conductivity","thickness","mu_r"],"plating");required(p,["conductivity","thickness"],"plating")
         end
@@ -215,6 +220,8 @@ function _project_schema(data)
         _project_keys(t,["name","from_level","to_level","via_type","vertices","center","diameter","segments","tech_layer"],"via")
         required(t,["name"],"via")
         haskey(t,"vertices") || required(t,["center","diameter"],"circular via")
+        haskey(t,"vertices") && any(k->haskey(t,k),("center","diameter","segments")) &&
+            throw(ArgumentError("via takes either vertices or center and diameter"))
         haskey(t,"tech_layer") || required(t,["from_level","to_level"],"via")
     end
     for t in data["ports"]
@@ -276,7 +283,9 @@ function _project_schema(data)
     end
     for cover in ("top_cover","bottom_cover")
         value=get(get(data,"box",Dict()),cover,"pec")
-        value isa AbstractDict && _project_keys(value,["type","metal","zs","eps_r","mu_r"],"box cover")
+        value isa AbstractDict || continue
+        _project_keys(value,["type","metal","zs","eps_r","mu_r"],"box cover")
+        haskey(value,"metal") && haskey(value,"zs") && throw(ArgumentError("box cover takes either metal or zs"))
     end
     function expressions(value)
         value isa AbstractDict && (foreach(expressions,values(value));return)

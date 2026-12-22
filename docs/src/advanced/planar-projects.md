@@ -100,7 +100,8 @@ dispersion models. Sources: [Rogers RO4003C](https://www.rogerscorp.com/advanced
 
 The metal `pec` always exists and is the default of a polygon.
 Metal types are `lossless`, `surface_impedance`, `sheet`, `thick`,
-`volume` and `bulk`. Declared surface impedance is `rs+i(xs+ωls)`. A bare sheet is
+`volume` and `bulk`. A metal table with fields names its `type`; a surface
+impedance declares at least one of `rs`, `xs` and `ls`. Declared surface impedance is `rs+i(xs+ωls)`. A bare sheet is
 `1/(σt)`; finite films/plating use the analytic conductor cascade, with
 Hammerstad or Huray roughness. Project `thick` inserts the two physical
 faces, splits the host dielectric stack and remaps every interface. Each

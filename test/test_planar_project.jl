@@ -112,6 +112,17 @@ end
     @test_throws ArgumentError planar_project_value(project,"=unknown+1")
     cycle=planar_project_dict(project);cycle["variables"]=Dict("a"=>"=b","b"=>"=a")
     @test_throws ArgumentError planar_project_from_dict(cycle)
+    # Fields that no type or second definition uses must not vanish silently.
+    for (table,name,value) in (("metals","copper",Dict("conductivity"=>"5.8e7 S/m","thickness"=>"1 um")),
+            ("metals","copper",Dict("type"=>"surface_impedance","conductivity"=>"5.8e7 S/m")),
+            ("box","top_cover",Dict("metal"=>"copper","zs"=>"50 ohm")))
+        ambiguous=planar_project_dict(project);ambiguous[table][name]=value
+        @test_throws ArgumentError planar_project_from_dict(ambiguous)
+    end
+    ambiguous=planar_project_dict(project)
+    ambiguous["vias"]=[Dict("name"=>"tie","from_level"=>1,"to_level"=>"gnd","center"=>[1.,1.],
+        "diameter"=>.5,"vertices"=>[[1.,.5],[1.5,.5],[1.5,1.],[1.,1.]])]
+    @test_throws ArgumentError planar_project_from_dict(ambiguous)
     # A misspelled override must not leave the nominal value in place.
     @test planar_project_value(project,"=w";variables=Dict("w"=>"2 mm"))==.002
     @test_throws ArgumentError planar_project_value(project,"=w";variables=Dict("W"=>"2 mm"))
