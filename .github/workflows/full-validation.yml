@@ -12,21 +12,21 @@ permissions:
 
 jobs:
   full:
-    name: Scientific and native reference validation (${{ matrix.shard }}/6)
+    name: Scientific and native reference validation (${{ matrix.shard }}/12)
     if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[full]')
     runs-on: ubuntu-latest
     timeout-minutes: 180
     strategy:
       fail-fast: false
-      max-parallel: 6
+      max-parallel: 12
       matrix:
-        shard: [1, 2, 3, 4, 5, 6]
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
     env:
       JULIA_NUM_THREADS: 4
       JULIA_NUM_PRECOMPILE_TASKS: 1
       OPENBLAS_NUM_THREADS: 1
       DIFFMOM_FULL_SHARD: ${{ matrix.shard }}
-      DIFFMOM_FULL_SHARDS: 6
+      DIFFMOM_FULL_SHARDS: 12
     steps:
       - uses: actions/checkout@v7
       - uses: julia-actions/setup-julia@v3
