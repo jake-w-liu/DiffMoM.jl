@@ -85,29 +85,45 @@ struct MulticonductorRLGC
     gammas::Vector{ComplexF64}
 end
 
-"""    planar_line_params(Y) -> NamedTuple(zc, gl)
+# Port data fix the phase of a line only up to whole turns.
+function _line_phase_near(gl, phase_hint)
+    phase_hint === nothing && return gl
+    isfinite(phase_hint) || throw(ArgumentError("phase_hint must be finite"))
+    return gl + 2pi * 1im * round((phase_hint - imag(gl)) / (2pi))
+end
+
+"""    planar_line_params(Y; phase_hint=nothing) -> NamedTuple(zc, gl)
 
 Extract the characteristic impedance `zc` [Ohm] and complex electrical
 length `gl = gamma*len` of a uniform line section from its 2x2
 port-admittance matrix `Y` (e.g. a de-embedded thru).  Fails closed if
-the section is not a symmetric transmission line."""
+the section is not a symmetric transmission line.  `Y` fixes the phase
+`imag(gl)` only up to whole turns: it is in `[-pi,pi]`, the phase of a
+section shorter than half a wavelength, or in the turn nearest to
+`phase_hint` [rad]."""
 function planar_line_params(Y::AbstractMatrix; phase_hint::Union{Nothing,Real}=nothing)
     _check_square(Y, 2, "planar_line_params")
     _check_finite(Y, "planar_line_params")
     zc, gl = _line_params_of_abcd(_abcd_of_y(Y))
-    if phase_hint !== nothing
-        isfinite(phase_hint) || throw(ArgumentError("phase_hint must be finite"))
-        gl += 2pi * 1im * round((phase_hint - imag(gl)) / (2pi))
-    end
-    return (zc=zc, gl=gl)
+    return (zc=zc, gl=_line_phase_near(gl, phase_hint))
 end
 
-"""    planar_rlgc(Y, len, f) -> RLGC
+# Beyond half a wavelength the phase in [-pi,pi] is negative, and so would
+# be the inductance and capacitance. The margin covers rounding errors of
+# sections whose phase is almost zero.
+_check_line_phase(gl, phase_hint) =
+    phase_hint !== nothing || imag(gl) >= -1e-6 || throw(ArgumentError(
+        "the line section has a negative phase; use a section shorter than " *
+        "half a wavelength or give its approximate phase as `phase_hint`"))
+
+"""    planar_rlgc(Y, len, f; phase_hint=nothing) -> RLGC
 
 Per-unit-length R, L, G, C of the uniform line section whose 2x2
 port-admittance matrix is `Y`, of physical length `len` [m], evaluated
-at frequency `f` [Hz].  `planar_rlgc(cal, f)` uses the line parameters
-of a `DoubleDelayCal` directly."""
+at frequency `f` [Hz].  `planar_rlgc(cal, f; phase_hint=nothing)` uses the
+line parameters of a `DoubleDelayCal` directly.  A section longer than
+half a wavelength needs its approximate phase `phase_hint` [rad]; without
+it a negative phase is an error."""
 function planar_rlgc(Y::AbstractMatrix, len::Real, f::Real;
         phase_hint::Union{Nothing,Real}=nothing,
         max_bytes::Integer=_default_max_dense_payload_bytes())
@@ -120,6 +136,7 @@ function planar_rlgc(Y::AbstractMatrix, len::Real, f::Real;
         return _planar_multiconductor_rlgc(Y, Float64(len), f; max_bytes=max_bytes)
     end
     zc, gl = planar_line_params(Y; phase_hint=phase_hint)
+    _check_line_phase(gl, phase_hint)
     return _rlgc_of(zc, gl / len, f)
 end
 
@@ -193,14 +210,19 @@ function planar_rlgc_sweep(Ys::AbstractVector{<:AbstractMatrix}, len::Real,
     for k in eachindex(Ys)
         hint = k == 1 ? previous_phase : previous_phase * freqs[k] / freqs[k-1]
         zc, gl = planar_line_params(Ys[k]; phase_hint=hint)
+        _check_line_phase(gl, hint)
         result[k] = _rlgc_of(zc, gl / len, freqs[k])
         previous_phase = imag(gl)
     end
     return result
 end
 
-planar_rlgc(cal::DoubleDelayCal, f::Real) =
-    _rlgc_of(cal.zc, cal.gamma_l / cal.len, f)
+function planar_rlgc(cal::DoubleDelayCal, f::Real;
+        phase_hint::Union{Nothing,Real}=nothing)
+    gl = _line_phase_near(cal.gamma_l, phase_hint)
+    _check_line_phase(gl, phase_hint)
+    return _rlgc_of(cal.zc, gl / cal.len, f)
+end
 
 function _rlgc_of(zc::Number, gam::Number, f::Real)
     (isfinite(f) && f > 0) || throw(ArgumentError(

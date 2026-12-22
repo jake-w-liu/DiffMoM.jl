@@ -52,3 +52,36 @@ using Test, LinearAlgebra, DiffMoM
     @test diag(multi.c) ≈ fill(expected_c, 2) rtol=1e-12 atol=nextfloat(0.)
     @test all(>(0), diag(multi.l)) && all(>(0), diag(multi.c))
 end
+
+@testset "planar extraction refuses an ambiguous line phase" begin
+    f, len, zc, loss = 9e9, .02, 50., .005
+    section(gl) = [coth(gl) -csch(gl); -csch(gl) coth(gl)] / zc
+    phase(turns) = complex(loss, 2pi * turns)
+    inductance(turns) = zc * turns / (len * f)
+    for turns in (1e-3, .24, .26, .49)
+        extracted = planar_rlgc(section(phase(turns)), len, f)
+        @test extracted.l ≈ inductance(turns) rtol=1e-10
+        @test extracted.c ≈ inductance(turns) / zc^2 rtol=1e-10
+        @test extracted.r ≈ zc * loss / len rtol=1e-10
+    end
+    # Between half a wavelength and a whole one the phase in [-pi,pi] is
+    # negative and would give a negative inductance and capacitance.
+    for turns in (.51, .75, .98)
+        Y, gl = section(phase(turns)), phase(turns)
+        calibration = DoubleDelayCal(0, zc, gl - 2pi * im, len, 0)
+        @test_throws r"phase_hint" planar_rlgc(Y, len, f)
+        @test_throws r"phase_hint" planar_rlgc(calibration, f)
+        @test_throws r"phase_hint" planar_rlgc_sweep([Y], len, [f])
+        phase_hint = 2pi * turns + 2
+        for extracted in (planar_rlgc(Y, len, f; phase_hint), planar_rlgc(calibration, f; phase_hint),
+                only(planar_rlgc_sweep([Y], len, [f]; phase_hint)))
+            @test extracted.l ≈ inductance(turns) rtol=1e-10
+            @test extracted.c ≈ inductance(turns) / zc^2 rtol=1e-10
+        end
+    end
+    # An explicit hint keeps lines with a backward wave, and rounding errors
+    # of an almost resistive section are no ambiguity.
+    @test planar_rlgc(section(complex(loss, -1)), len, f; phase_hint=-1).l < 0
+    @test isfinite(planar_rlgc(section(complex(.1, -1e-9)), len, f).l)
+    @test_throws ArgumentError planar_rlgc(section(phase(.2)), len, f; phase_hint=NaN)
+end

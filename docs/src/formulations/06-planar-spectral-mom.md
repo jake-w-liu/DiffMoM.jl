@@ -438,7 +438,8 @@ moving each reference plane `len` into the DUT — or just `Md` with
 Circuit extraction turns de-embedded port data into element values:
 `planar_line_params(Y)` recovers a uniform line's `zc` and `gamma*len`;
 `planar_rlgc(Y, len, f)` (or `planar_rlgc(cal, f)`) reports the
-per-unit-length `z = gamma*zc` and `y = gamma/zc` as R, L, G, C;
+per-unit-length `z = gamma*zc` and `y = gamma/zc` as R, L, G, C, with the
+approximate phase as `phase_hint` for sections beyond half a wavelength;
 `planar_pi_model(Y)` gives the pi-equivalent admittances of a 2-port; and
 `planar_inductor(Y, f)` reports the series-branch `r`, `l`, and
 `q = Im(Z)/Re(Z)` — for a 1x1 `Y` the branch is the port impedance, for a
