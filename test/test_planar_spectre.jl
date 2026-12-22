@@ -220,6 +220,25 @@ end
         @test ours==solve_planar_circuit(referencecircuit,f).s
         @test maximum(abs,ours-nexxim)<1e-5
     end
+    # Controlled sources in the simulator's own form are the same circuit.
+    mktempdir() do directory
+        text=read(joinpath(fixture,"ctrl.scs"),String);own=joinpath(directory,"own.scs")
+        for (compact,simulator) in ("Gm (m 0) vccs (a 0) vccs=0.01"=>"Gm (m 0 a 0) vccs gm=0.01",
+                "Ev (b 0) vcvs (m 0) vcvs=1.0"=>"Ev (b 0 m 0) vcvs gain=1.0",
+                "F1 (out 0) cccs probe=Vs cccs=0.5"=>"F1 (out 0) cccs gain=0.5 probe=Vs",
+                "H1 (n3 0) ccvs probe=Vs ccvs=10"=>"H1 (n3 0) ccvs probe=Vs rm={5*2}")
+            @test occursin(compact,text);text=replace(text,compact=>simulator)
+        end
+        write(own,text);model=planar_spice_model(planar_read_spectre(own),"top")
+        @test planar_spice_sparams(model,1e9;pin_pairs=[("in","0"),("out","0")]).s==solve_planar_circuit(circuit,1e9).s
+        for (body,form) in ("E1 (a 0 b 0) vcvs gm=2"=>"(p n ps ns) vcvs gain=","G1 (a 0 b) vccs gm=2"=>"(p n ps ns) vccs gm=",
+                "E1 (a 0 b 0) vcvs gain=2 vcvs=2"=>"vcvs gain=","F1 (a 0) cccs gain=2"=>"(p n) cccs probe=source gain=",
+                "H1 (a 0) ccvs probe=V1 gain=2"=>"ccvs probe=source rm=","F1 (a 0 b 0) cccs probe=V1 gain=2"=>"(p n) cccs")
+            write(own,"simulator lang=spectre\nsubckt x (a b)\n$body\nends\n")
+            error=try planar_read_spectre(own);"" catch e;sprint(showerror,e) end
+            @test occursin(realpath(own)*":3",error) && occursin(form,error)
+        end
+    end
     # tline lowering: identical electrical response as the SPICE T card.
     mktempdir() do directory
         tl=joinpath(directory,"tl.scs")

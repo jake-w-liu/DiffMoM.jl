@@ -45,6 +45,8 @@ end
 
 const _SPECTRE_MASTERS=("resistor","capacitor","inductor","mutual_inductor",
     "vcvs","vccs","cccs","ccvs","vsource","isource","tline","nport","transformer")
+# Name of the gain in the simulator; the compact form repeats the master.
+const _SPECTRE_GAINS=Dict("vcvs"=>"gain","vccs"=>"gm","cccs"=>"gain","ccvs"=>"rm")
 
 # Vendor/nonlinear masters name themselves explicitly in readable exports;
 # they reject with their own diagnostic rather than "undefined subckt".
@@ -104,21 +106,19 @@ function _spectre_component(card,fields,names,definitions)
             _spectre_identifier(props[findfirst(p->p.first=="ind2",props)].second),value("coupling")]
     elseif master in ("vcvs","vccs")
         kind=master=="vcvs" ? 'E' : 'G'
-        length(nodes)==2 && length(trailing)==2 ||
-            _spice_failure(card,"Spectre $master requires output and control node pairs")
-        length(props)==1 && only(props).first==master ||
-            _spice_failure(card,"Spectre $master requires $(master)= gain")
-        return [string(kind)*"_"*name,_spectre_identifier(nodes[1]),_spectre_identifier(nodes[2]),
-            _spectre_identifier(trailing[1]),_spectre_identifier(trailing[2]),value(master)]
+        gain=_SPECTRE_GAINS[master]
+        length(nodes)+length(trailing)==4 && length(nodes) in (2,4) &&
+            length(props)==1 && only(props).first in (gain,master) ||
+            _spice_failure(card,"Spectre $master requires the form name (p n ps ns) $master $gain=value")
+        return [string(kind)*"_"*name;[_spectre_identifier(n) for n in [nodes;trailing]];value(only(props).first)]
     elseif master in ("cccs","ccvs")
         kind=master=="cccs" ? 'F' : 'H'
-        length(nodes)==2 && isempty(trailing) ||
-            _spice_failure(card,"Spectre $master requires two output nodes and a probe")
-        Set(first.(props))==Set((master,"probe")) ||
-            _spice_failure(card,"Spectre $master requires probe= and $(master)= properties")
+        gain=_SPECTRE_GAINS[master];given=Set(first.(props))
+        length(nodes)==2 && isempty(trailing) && (given==Set((gain,"probe")) || given==Set((master,"probe"))) ||
+            _spice_failure(card,"Spectre $master requires the form name (p n) $master probe=source $gain=value")
         probe=_spectre_identifier(props[findfirst(p->p.first=="probe",props)].second)
         return [string(kind)*"_"*name,_spectre_identifier(nodes[1]),_spectre_identifier(nodes[2]),
-            "V_"*probe,value(master)]
+            "V_"*probe,value(gain in given ? gain : master)]
     elseif master in ("vsource","isource")
         kind=master=="vsource" ? 'V' : 'I'
         length(nodes)==2 && isempty(trailing) ||
@@ -165,8 +165,10 @@ Compile and attach with [`planar_spice_model`](@ref) and
 Supported grammar is one `simulator lang=spectre` declaration followed
 by `subckt`/`ends` definitions, literal scalar `resistor r=`, `capacitor
 c=`, `inductor l=` cards, named `mutual_inductor coupling= ind1= ind2=`,
-`vcvs`/`vccs` node-pair and `cccs`/`ccvs` `probe=` controlled sources,
-DC-only `vsource`/`isource` (`type=dc`), `tline` (`z0` plus `td` or
+controlled sources `name (p n ps ns) vcvs gain=`, `name (p n ps ns) vccs gm=`,
+`name (p n) cccs probe= gain=` and `name (p n) ccvs probe= rm=` with a
+`vsource` as probe (also `name (p n) vcvs (ps ns) vcvs=` with the control
+nodes behind the master and the gain named like the master), DC-only `vsource`/`isource` (`type=dc`), `tline` (`z0` plus `td` or
 `f`/`nl`), file-backed `nport file=` Touchstone databanks, ideal
 `transformer ratio=` sections, nested instances `name nodes... master
 [param=value]...` and `parameters` declarations at file or subckt
