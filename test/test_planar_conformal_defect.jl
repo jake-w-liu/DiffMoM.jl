@@ -385,3 +385,28 @@ end
         TERM_GND,TERM_GND,prob.stack.a,prob.stack.b)
     @test_throws ArgumentError solve_planar_conformal_defect(PlanarConformalProblem(anisotropic,prob.mesh,prob.ports),10e9;modes=8,nx=8)
 end
+
+@testset "conformal: default modes and corrections of the defect solve" begin
+    a=4e-3
+    stack=PlanarStackup([PlanarLayer(4.,1.,.5e-3),PlanarLayer(1.,1.,2e-3)],TERM_GND,TERM_GND,a,a)
+    function stub(length,width,size)
+        lo,hi=2e-3-width/2,2e-3+width/2
+        mesh=planar_conformal_mesh([0. length length 0.;lo lo hi hi];edge_size=size,interior_size=size)
+        PlanarConformalProblem(stack,mesh,[PlanarConformalPort(1,:west,(lo,hi))])
+    end
+    # Triangles of 0.05 mm in a box of 4 mm. With 128 modes the admittance comes
+    # out nearly six times as large.
+    fine=stub(.2e-3,.1e-3,.05e-3)
+    r=solve_planar_conformal_defect(fine,20e9);dense=solve_planar_conformal(fine,20e9)
+    @test r.y≈dense.y rtol=1e-9
+    @test r.currents≈dense.currents rtol=1e-9
+    # Just enough modes for the triangles take more than four corrections.
+    line=stub(2e-3,.3e-3,.2e-3)
+    r=solve_planar_conformal_defect(line,10e9;modes=77,nx=32);dense=solve_planar_conformal(line,10e9;mx=77,my=77)
+    @test length(only(r.diagnostics.correction_iterations))>4
+    @test r.s≈dense.s rtol=1e-10
+    # Errors name the keyword to raise.
+    @test_throws "max_outer=1" solve_planar_conformal_defect(line,10e9;modes=77,nx=32,max_outer=1)
+    @test_throws "max_modal_terms=16383" solve_planar_conformal_defect(line,10e9;max_modal_terms=16383)
+    @test_throws "max_pair_mode_products=1000" solve_planar_conformal_defect(line,10e9;modes=77,nx=32,max_pair_mode_products=1000)
+end

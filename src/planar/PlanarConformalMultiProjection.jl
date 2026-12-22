@@ -312,10 +312,10 @@ end
 
 
 function _planar_bounded_multi_charge_projection_fft(prob,frequency;
-        modes=128,nx=64,ny=nx,order=7,sigma=.5prob.stack.a/nx,radius=6sigma,block=512,
+        modes=max(128,_planar_conformal_mode_counts(prob)...),nx=64,ny=nx,order=7,sigma=.5prob.stack.a/nx,radius=6sigma,block=512,
         max_pairs=2_000_000,max_references=8_000_000,max_visits=80_000_000,
         max_patch_visits=8_000_000,max_stencil_entries=5_000_000,
-        max_modal_terms=4_000_000,max_pair_mode_products=5_000_000_000,max_bytes=512_000_000)
+        max_modal_terms=4_000_000,max_pair_mode_products=20_000_000_000,max_bytes=512_000_000)
     frequency=_planar_projection_frequency(frequency)
     _planar_projection_sheet_scope(prob)
     all(x->x isa Integer && 1<=x<=typemax(Int),(modes,nx,ny,block)) || throw(ArgumentError("positive representable mode/grid/block counts required"))
@@ -325,7 +325,7 @@ function _planar_bounded_multi_charge_projection_fft(prob,frequency;
     all(x->x isa Integer && x>=0,(max_pairs,max_references,max_visits,max_patch_visits,max_stencil_entries,
             max_modal_terms,max_pair_mode_products,max_bytes)) ||
         throw(ArgumentError("nonnegative integer constructor limits required"))
-    BigInt(modes)^2<=max_modal_terms || throw(ArgumentError("modal terms exceed max_modal_terms"))
+    BigInt(modes)^2<=max_modal_terms || throw(ArgumentError("$(BigInt(modes)^2) modal terms exceed max_modal_terms=$max_modal_terms"))
     modes,nx,ny,block=Int(modes),Int(nx),Int(ny),Int(block)
     sigma,radius=Float64(sigma),Float64(radius)
     # Validate scope and reserve analytic blocks and FFT grids before projection allocation.
@@ -355,7 +355,7 @@ function _planar_bounded_multi_charge_projection_fft(prob,frequency;
         max_pairs=max_pairs-length(vpairs.row),max_references=max_references-vpairs.references,
         max_visits=max_visits-vpairs.visits,max_bytes=available-_planar_projection_pair_bytes(vpairs))
     nb=length(prob.basis.width);nt=length(prob.mesh.interfaces);paircount=length(vpairs.row)+length(cpairs.row)
-    BigInt(paircount)*w.nmode<=max_pair_mode_products || throw(ArgumentError("local pair modal work exceeds max_pair_mode_products"))
+    BigInt(paircount)*w.nmode<=max_pair_mode_products || throw(ArgumentError("$(BigInt(paircount)*w.nmode) products of local pairs and modes exceed max_pair_mode_products=$max_pair_mode_products"))
     # Values+compensations, symmetric sparse conversion triplets and its CSC,
     # unit-column FFT buffers, and both pair lists coexist during construction.
     localpayload=_checked_payload_sum("local correction constructor",

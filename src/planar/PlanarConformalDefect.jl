@@ -205,20 +205,24 @@ function _planar_projection_compensated_update!(out,delta,scale,carry)
 end
 
 """
-    solve_planar_conformal_defect(prob, freq; modes=128, nx=64, ny=nx, ...)
+    solve_planar_conformal_defect(prob, freq; modes, nx=64, ny=nx, ...)
 
 Solve a genuine nonuniform triangular sheet using a bounded projected
 FFT preconditioner and outer defect corrections. Every returned column must
 satisfy the independently streamed **original analytic modal** voltage
 equation at `rtol`; a small projected residual alone never accepts a result.
-`modes` sets the original square modal truncation. `nx,ny` set the projection
+`modes` sets the original square modal truncation. By default it is the larger
+of the two numbers of modes that the dense solve takes for this mesh, see
+[`assemble_planar_conformal_z`](@ref), and at least 128. `nx,ny` set the projection
 lattice and do not rasterize or change the triangles or RWG unknowns.
 
 The current scope is interior sheets, isotropic layers, PEC box
 covers/sidewalls, real positive frequency and box-wall ports. Projection
 `order` is 3:9, `sigma` defaults to half an x cell, and `radius=6sigma`.
 Construction bounds pairs, bin references/visits, projection patches/stencils
-and pair×mode work using their `max_*` keywords. `max_bytes` bounds the
+and pair×mode work using their `max_*` keywords. The default
+`max_pair_mode_products` allows a few minutes of this work; raise it for
+large sheets of small triangles. `max_bytes` bounds the
 aggregate numeric array payload of construction, Krylov work, physical
 sources/results and original action; opaque FFT plans are outside that
 array-payload convention. No dense Galerkin matrix or complete modal
@@ -227,7 +231,7 @@ O((triangles + unknowns) × modal terms × source columns × sheet interfaces); 
 bounded storage solver, without a general fast-exact-PFFT claim.
 
 `memory` bounds restarted GMRES, `maxiter` bounds each inner solve, and
-`max_outer` (0:8) bounds corrections. Failure of the original equation
+`max_outer` (0:8, by default 8) bounds corrections. Failure of the original equation
 throws. `diagnostics` keeps initial original/projected residuals, correction
 iterations, action times and array payload reservations separately.
 
@@ -245,14 +249,14 @@ the multilevel preconditioner retains three FFT kernels per ordered interface
 pair and streams all original interface-pair modal kernels in bounded blocks.
 """
 function solve_planar_conformal_defect(prob::PlanarConformalProblem,freq::Number;
-        modes::Integer=128,nx::Integer=64,ny::Integer=nx,order::Integer=7,
+        modes::Integer=max(128,_planar_conformal_mode_counts(prob)...),nx::Integer=64,ny::Integer=nx,order::Integer=7,
         sigma=.5prob.stack.a/nx,radius=6sigma,block::Integer=512,
-        memory::Integer=200,maxiter::Integer=10000,max_outer::Integer=4,
+        memory::Integer=200,maxiter::Integer=10000,max_outer::Integer=8,
         rtol::Real=1e-10,surface_zs=0.,max_bytes::Integer=_default_max_dense_payload_bytes(),
         max_pairs::Integer=2_000_000,max_references::Integer=8_000_000,
         max_visits::Integer=80_000_000,max_patch_visits::Integer=8_000_000,
         max_stencil_entries::Integer=5_000_000,max_modal_terms::Integer=4_000_000,
-        max_pair_mode_products::Integer=5_000_000_000)
+        max_pair_mode_products::Integer=20_000_000_000)
     f=_planar_projection_frequency(freq);_planar_projection_sheet_scope(prob)
     1<=memory<=typemax(Int) && 1<=maxiter<=typemax(Int) && 0<=max_outer<=8 ||
         throw(ArgumentError("conformal defect solve requires positive representable Krylov limits and max_outer in 0:8"))
@@ -349,7 +353,7 @@ function solve_planar_conformal_defect(prob::PlanarConformalProblem,freq::Number
             outer==0 && (initial_original[p]=residuals[p])
         end
         all(isfinite,residuals) && maximum(residuals)<=tol && break
-        outer==max_outer && error("conformal defect original modal voltage residual $(maximum(residuals)) exceeds $tol after $max_outer bounded corrections")
+        outer==max_outer && error("conformal defect original modal voltage residual $(maximum(residuals)) exceeds $tol after max_outer=$max_outer corrections")
         for p in 1:np
             residuals[p]<=tol && continue
             defect_rhs.=-view(R,:,p)

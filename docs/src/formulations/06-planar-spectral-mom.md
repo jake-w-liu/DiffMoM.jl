@@ -204,7 +204,9 @@ bounded restart storage and gates a freshly recomputed voltage residual.
 Coordinates outside the declared lattice reject instead of changing geometry.
 `solve_planar_conformal_defect(prob,f; modes,nx,ny,...)` also accepts genuine
 nonuniform triangles on multiple interior sheets in an isotropic stack with
-PEC covers/sidewalls and wall ports. A projected FFT operator supplies the
+PEC covers/sidewalls and wall ports. It sums `modes` by `modes` box modes, by
+default the larger of the two numbers that the dense solver takes for the
+mesh, and at least 128. A projected FFT operator supplies the
 inner solves; bounded outer corrections use independently streamed original
 analytic modal actions. A result is returned only when the original voltage
 equation passes `rtol`. `relative_residuals` and
@@ -225,7 +227,9 @@ entries without a dense oracle. Aggregate array reservations include
 construction, restarted Krylov work, physical source/result columns and
 original residual work before material/reference providers are evaluated. Explicit
 limits cover local pairs, bin references/visits, projection patches/stencils,
-modal terms and pair-times-mode work. Original actions still cost
+modal terms and pair-times-mode work, and an error names the limit that has
+to be raised. Large sheets of small triangles need a higher
+`max_pair_mode_products`. Original actions still cost
 O((triangles + unknowns) × modal terms × source columns × sheet interfaces);
 this path establishes bounded
 storage, without general fast exact nonuniform FFT acceptance. The optimized
