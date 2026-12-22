@@ -131,7 +131,7 @@ space, and let `β'` be its angle with the edge. With `κ = k sin β'` across th
 edge and `μ = cos α` set by the observation direction, the two strip integrals of
 a face are
 
-\[
+```math
 \int_0^\infty u_h\,e^{j\kappa\mu x}\,dx=
 \frac{-2j}{n\kappa\sin\alpha}\,
 \frac{\sin\frac{\pi-\alpha}{n}}{\cos\frac{\pi-\alpha}{n}-\cos\frac{\phi'}{n}},
@@ -139,7 +139,7 @@ a face are
 \int_0^\infty \partial_y u_s\,e^{j\kappa\mu x}\,dx=
 \frac{2}{n}\,
 \frac{\sin\frac{\phi'}{n}}{\cos\frac{\pi-\alpha}{n}-\cos\frac{\phi'}{n}}
-\]
+```
 
 for the magnetic and the electric field along the edge. On a lit face the PO
 values `2j/(κ(μ + cos φ'))` and `-2 sin φ'/(μ + cos φ')` are subtracted.

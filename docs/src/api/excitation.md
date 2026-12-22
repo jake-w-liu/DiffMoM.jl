@@ -4,11 +4,11 @@ Byte-budget defaults on this page query the process's OS-reported available memo
 
 Excitations produce the right-hand side in the MoM system
 
-\[
+```math
 \mathbf Z\mathbf I=\mathbf v,\qquad
 v_m=-\int_{S_m}\mathbf f_m(\mathbf r)\mathbin{\cdot}
 \mathbf E^{\mathrm{inc}}(\mathbf r)\,\mathrm dS.
-\]
+```
 
 Use a source constructor, then pass the source to `assemble_excitation`:
 
@@ -204,11 +204,11 @@ caller's `quad_order` and `min_quad_order`.
 Pattern feeds store complex `Ftheta` and `Fphi` coefficients on strictly
 increasing spherical grids. For the package convention,
 
-\[
+```math
 \mathbf E(\mathbf r)=\frac{e^{-ikR}}{R}
 \left(F_\theta\hat{\boldsymbol\theta}+
 F_\phi\hat{\boldsymbol\phi}\right).
-\]
+```
 
 The theta grid must lie in `[0, pi]`. The phi grid must span less than one full
 period and must not repeat the endpoint. Both grids need at least two points.

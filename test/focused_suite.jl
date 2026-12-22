@@ -1,6 +1,7 @@
 # Small independent solver checks and regressions for specific failure modes.
 # Large native corpora, mesh convergence, Monte Carlo and RSS probes run in full mode.
 include("test_quality.jl")
+include("test_manual.jl")
 
 include("test_focused_scientific_kernels.jl")
 include("test_pec_mfie_cfie.jl")

@@ -49,7 +49,7 @@ J(\boldsymbol{\theta}) = \frac{f(\boldsymbol{\theta})}{g(\boldsymbol{\theta})},
 \qquad
 f(\boldsymbol{\theta}) = \mathbf{I}^\dagger \mathbf{Q}_t \mathbf{I},\;
 g(\boldsymbol{\theta}) = \mathbf{I}^\dagger \mathbf{Q}_{\mathrm{tot}} \mathbf{I},
-\label{eq:ratio_obj}
+\tag{1}\label{eq:ratio_obj}
 ```
 
 where $\mathbf{Q}_t$ and $\mathbf{Q}_{\mathrm{tot}}$ are Hermitian positive‑semidefinite matrices that project onto the target region and the whole radiation sphere (or a selected polarization channel), respectively.
@@ -76,7 +76,7 @@ Let $\mathcal{D}_t \subset \mathbb{S}^2$ be the target angular region (e.g., a c
 \bigl[ \mathbf{p}^\dagger(\hat{\mathbf{r}}) \mathbf{g}_m(\hat{\mathbf{r}}) \bigr]^*
 \bigl[ \mathbf{p}^\dagger(\hat{\mathbf{r}}) \mathbf{g}_n(\hat{\mathbf{r}}) \bigr]
 \, d\Omega,
-\label{eq:Q_target}
+\tag{2}\label{eq:Q_target}
 ```
 
 where $\mathbf{g}_n$ are the radiation patterns of the RWG basis functions. The total‑power matrix $\mathbf{Q}_{\mathrm{tot}}$ is defined similarly but integrated over the entire sphere (or over a prescribed solid angle that defines the "total" channel, e.g., the forward hemisphere).
@@ -95,7 +95,7 @@ g \frac{\partial f}{\partial \theta_p}
 - f \frac{\partial g}{\partial \theta_p}
 }{g^2},
 \qquad p = 1,\dots,P.
-\label{eq:quotient_rule}
+\tag{3}\label{eq:quotient_rule}
 ```
 
 Both $f$ and $g$ are quadratic forms, so their derivatives follow the adjoint formula derived in Chapter 1:
@@ -120,7 +120,7 @@ Both $f$ and $g$ are quadratic forms, so their derivatives follow the adjoint fo
 \right)
 \mathbf{I}
 \right\},
-\label{eq:deriv_fg}
+\tag{4}\label{eq:deriv_fg}
 ```
 
 where $\boldsymbol{\lambda}_f$ and $\boldsymbol{\lambda}_g$ satisfy the respective adjoint equations
@@ -129,7 +129,7 @@ where $\boldsymbol{\lambda}_f$ and $\boldsymbol{\lambda}_g$ satisfy the respecti
 \mathbf{Z}^\dagger \boldsymbol{\lambda}_f = \mathbf{Q}_t \mathbf{I},
 \qquad
 \mathbf{Z}^\dagger \boldsymbol{\lambda}_g = \mathbf{Q}_{\mathrm{tot}} \mathbf{I}.
-\label{eq:adjoints_fg}
+\tag{5}\label{eq:adjoints_fg}
 ```
 
 Substituting $\eqref{eq:deriv_fg}$ into $\eqref{eq:quotient_rule}$ yields the complete ratio gradient.

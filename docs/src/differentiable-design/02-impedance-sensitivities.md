@@ -30,7 +30,7 @@ Consider a thin metasurface occupying a surface $\Gamma$. Its sheet impedance re
 
 ```math
 \mathbf{E}^{\mathrm{tot}}_t(\mathbf{r}) = Z_s(\mathbf{r};\boldsymbol{\theta}) \mathbf{J}(\mathbf{r}), \qquad \mathbf{r} \in \Gamma,
-\label{eq:IBC_continuous}
+\tag{1}\label{eq:IBC_continuous}
 ```
 
 where $Z_s(\mathbf{r};\boldsymbol{\theta})$ is the surface impedance (units: $\Omega$). In this package, the impedance is parameterized as a **piecewise‑constant** function over a partition of $\Gamma$ into $P$ patches $\{\Gamma_p\}_{p=1}^P$:
@@ -43,7 +43,7 @@ Z_s(\mathbf{r};\boldsymbol{\theta}) = \sum_{p=1}^P \theta_p \,\chi_{\Gamma_p}(\m
 1, & \mathbf{r} \in \Gamma_p,\\
 0, & \text{otherwise}.
 \end{cases}
-\label{eq:impedance_param}
+\tag{2}\label{eq:impedance_param}
 ```
 
 Here $\boldsymbol{\theta} \in \mathbb{R}^P$ are the design variables. Two physical interpretations are supported:
@@ -57,7 +57,7 @@ Substituting the IBC into the EFIE and applying Galerkin testing with RWG basis 
 
 ```math
 \mathbf{Z}(\boldsymbol{\theta}) = \mathbf{Z}_{\mathrm{EFIE}} + \mathbf{Z}_{\mathrm{imp}}(\boldsymbol{\theta}),
-\label{eq:Z_total}
+\tag{3}\label{eq:Z_total}
 ```
 
 where $\mathbf{Z}_{\mathrm{EFIE}}$ is the standard EFIE matrix (independent of $\boldsymbol{\theta}$) and $\mathbf{Z}_{\mathrm{imp}}$ is the impedance contribution. Using the piecewise‑constant expansion $\eqref{eq:impedance_param}$, the impedance matrix entries are
@@ -89,7 +89,7 @@ Thus,
 -\sum_{p=1}^P \theta_p \mathbf{M}_p
 \qquad \text{(resistive)}.
 }
-\label{eq:Zimp_resistive}
+\tag{4}\label{eq:Zimp_resistive}
 ```
 
 For reactive sheets, replace $\theta_p$ by $i\theta_p$:
@@ -101,7 +101,7 @@ For reactive sheets, replace $\theta_p$ by $i\theta_p$:
 -\sum_{p=1}^P i\theta_p \mathbf{M}_p
 \qquad \text{(reactive)}.
 }
-\label{eq:Zimp_reactive}
+\tag{5}\label{eq:Zimp_reactive}
 ```
 
 The matrices $\mathbf{M}_p \in \mathbb{C}^{N\times N}$ are the **patch mass matrices**—Gram matrices of the RWG basis functions restricted to patch $\Gamma_p$. They are Hermitian positive semidefinite and depend only on geometry, not on frequency or design variables.
@@ -121,7 +121,7 @@ Differentiating $\eqref{eq:Z_total}$ with respect to $\theta_p$ is straightforwa
 -\mathbf{M}_p
 \qquad \text{(resistive)},
 }
-\label{eq:dZ_dtheta_resistive}
+\tag{6}\label{eq:dZ_dtheta_resistive}
 ```
 
 ```math
@@ -131,7 +131,7 @@ Differentiating $\eqref{eq:Z_total}$ with respect to $\theta_p$ is straightforwa
 -i\mathbf{M}_p
 \qquad \text{(reactive)}.
 }
-\label{eq:dZ_dtheta_reactive}
+\tag{7}\label{eq:dZ_dtheta_reactive}
 ```
 
 These formulas are **exact** for the chosen discretization and patch parameterization. No numerical approximation or differentiation of singular kernels is required.
@@ -150,7 +150,7 @@ If basis functions $\mathbf{f}_m$ and $\mathbf{f}_n$ have no support on $\Gamma_
 
 ### 2.3 Connection to the Adjoint Gradient
 
-Substituting $\eqref{eq:dZ_dtheta_resistive}$ into the general adjoint gradient formula (Chapter 1, Eq. $\eqref{eq:adjoint_grad}$) gives
+Substituting $\eqref{eq:dZ_dtheta_resistive}$ into the general adjoint gradient formula (Chapter 1, Section 2.3) gives
 
 ```math
 \frac{\partial J}{\partial \theta_p}
@@ -162,7 +162,7 @@ Substituting $\eqref{eq:dZ_dtheta_resistive}$ into the general adjoint gradient 
 +2\,\Re\!\left\{
 \boldsymbol{\lambda}^\dagger \mathbf{M}_p \mathbf{I}
 \right\}.
-\label{eq:grad_resistive}
+\tag{8}\label{eq:grad_resistive}
 ```
 
 The algebraic steps are:
@@ -186,7 +186,7 @@ i\,\boldsymbol{\lambda}^\dagger \mathbf{M}_p \mathbf{I}
 -2\,\Im\!\left\{
 \boldsymbol{\lambda}^\dagger \mathbf{M}_p \mathbf{I}
 \right\}.
-\label{eq:grad_reactive}
+\tag{9}\label{eq:grad_reactive}
 ```
 
 The key step uses the identity $\Re\{i z\} = -\Im\{z\}$ for any complex number $z$. The full derivation:

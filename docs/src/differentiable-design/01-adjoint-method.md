@@ -42,7 +42,7 @@ Consider a metasurface described by a surface impedance $Z_s(\mathbf{r};\boldsym
 \qquad
 \mathbf{Z}(\boldsymbol{\theta}) \in \mathbb{C}^{N\times N},\;
 \mathbf{I},\mathbf{v} \in \mathbb{C}^{N},
-
+\tag{1}\label{eq:forward}
 ```
 
 where $\mathbf{Z}(\boldsymbol{\theta}) = \mathbf{Z}_{\mathrm{EFIE}} - \sum_{p=1}^P \theta_p \mathbf{M}_p$ for resistive sheets, or $\mathbf{Z}(\boldsymbol{\theta}) = \mathbf{Z}_{\mathrm{EFIE}} - \sum_{p=1}^P i\theta_p \mathbf{M}_p$ for reactive sheets. The right‑hand side $\mathbf{v}$ is the tested incident field, independent of $\boldsymbol{\theta}$.
@@ -70,7 +70,7 @@ To optimize $J$ with gradient‑based methods (e.g., L‑BFGS), we need $\partia
 \frac{\partial \Phi}{\partial \mathbf{I}^*} \cdot \frac{\partial \mathbf{I}}{\partial \theta_p}
 +
 \frac{\partial \Phi}{\partial \mathbf{I}} \cdot \frac{\partial \mathbf{I}^*}{\partial \theta_p}.
-
+\tag{2}\label{eq:chain_rule}
 ```
 
 For real‑valued $J$ and complex $\mathbf{I}$, the Wirtinger calculus gives $\partial \Phi/\partial \mathbf{I}^* = \mathbf{Q}\mathbf{I}$ and $\partial \Phi/\partial \mathbf{I} = (\mathbf{Q}\mathbf{I})^*$.
@@ -90,7 +90,7 @@ Differentiate $\eqref{eq:forward}$ with respect to $\theta_p$:
 \frac{\partial \mathbf{Z}}{\partial \theta_p} \mathbf{I},
 \qquad
 p=1,\dots,P.
-
+\tag{3}\label{eq:forward_deriv}
 ```
 
 This is a linear system for $\partial \mathbf{I}/\partial \theta_p$ with the same matrix $\mathbf{Z}$ but different right‑hand sides. A direct approach would require solving $\eqref{eq:forward_deriv}$ for each $p$, leading to $P$ forward solves—prohibitively expensive for large $P$.
@@ -105,7 +105,7 @@ The adjoint method circumvents this cost by introducing an auxiliary variable $\
 \frac{\partial \Phi}{\partial \mathbf{I}^*}
 =
 \mathbf{Q}\mathbf{I}.
-
+\tag{4}\label{eq:adjoint_eq}
 ```
 
 Physically, $\boldsymbol{\lambda}$ represents the sensitivity of the objective to perturbations in the right‑hand side $\mathbf{v}$. The adjoint equation is a single linear system with the Hermitian‑transposed operator $\mathbf{Z}^\dagger$; its solution cost is comparable to one forward solve.
@@ -183,6 +183,7 @@ Using the identity $z + z^* = 2\Re\{z\}$ for any complex number $z$, we obtain t
 \mathbf{I}
 \right\}},
 \qquad p=1,\dots,P.
+\tag{5}\label{eq:adjoint_grad}
 ```
 
 For impedance parameters, $\partial \mathbf{Z}/\partial \theta_p = -\mathbf{M}_p$ (resistive) or $-i\mathbf{M}_p$ (reactive), where $\mathbf{M}_p$ are the precomputed patch mass matrices (Chapter 2). Thus, once $\mathbf{I}$ and $\boldsymbol{\lambda}$ are known, each gradient component reduces to a cheap inner product involving $\mathbf{M}_p$.
