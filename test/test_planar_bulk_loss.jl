@@ -62,7 +62,7 @@ end
         @test iszero(real(impedance(plus))) && iszero(real(impedance(minus)))
         for sign in (1,-1)
             kw=material(sign*sigma)
-            dense=solve_planar(prob,1e9;mx,my,kw...)
+            dense=solve_planar(prob,1e9;method=:dense,mx,my,kw...)
             folded=solve_planar(prob,1e9;method=:dense_fft,mx,my,kw...)
             fft=solve_planar(prob,1e9;method=:ufft,mx,my,kw...,memory=100,rtol=1e-10)
             @test _planar_reactive_dense_residual(dense)<=1e-10
@@ -182,7 +182,7 @@ end
     # complex conductivity; it keeps positive real dissipation and matches
     # the exact FFT reaction without changing source/terminal conventions.
     complex_sigma=1e3/(1+2im)
-    dense_complex=solve_planar(prob,7e9;mx=12,my=12,
+    dense_complex=solve_planar(prob,7e9;method=:dense,mx=12,my=12,
         via_sigma=complex_sigma,volume_sigma=complex_sigma)
     fft_complex=solve_planar(prob,7e9;method=:ufft,mx=12,my=12,
         via_sigma=complex_sigma,volume_sigma=complex_sigma,memory=50,rtol=1e-10)

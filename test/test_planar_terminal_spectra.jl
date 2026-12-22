@@ -67,7 +67,7 @@ using DiffMoM, Test, LinearAlgebra, Random
         end
         @test loss≈quad rtol=1e-13 atol=1e-20
         kw=(;mx=33,my=29,surface_zs=[spatial])
-        dense=solve_planar(prob,7e9;kw...)
+        dense=solve_planar(prob,7e9;method=:dense,kw...)
         A=planar_ufft_operator(prob,7e9;kw...)
         x=randn(MersenneTwister(462),ComplexF64,nb)
         @test A*x≈dense.z_mom*x rtol=2e-12
@@ -79,7 +79,7 @@ using DiffMoM, Test, LinearAlgebra, Random
         # High modes select folded storage even with separate cosine/sine
         # channels for all four translated terminal-half orientations.
         highkw=merge(kw,(;mx=65,my=63))
-        high=solve_planar(prob,7e9;highkw...)
+        high=solve_planar(prob,7e9;method=:dense,highkw...)
         for block in (1,7,512,typemax(Int))
             images=planar_ufft_operator(prob,7e9;highkw...,block)
             # The oversized block may select retained storage; every

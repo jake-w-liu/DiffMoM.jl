@@ -19,7 +19,7 @@ end
     prob=build_planar_problem(stack,grid,[sheet],
         [PlanarPort(1,:west,2:3,50.),PlanarPort(1,:east,2:3,50.)])
     identity=Matrix{Float64}(I,2,2)
-    dense=solve_planar_contracted(prob,1e9,identity;mx=32,my=32,surface_zs=.2)
+    dense=solve_planar_contracted(prob,1e9,identity;method=:dense,mx=32,my=32,surface_zs=.2)
     weights=prob.basis.width
     # Independent physical wall sources: west is negative, east positive.
     B=zeros(ComplexF64,size(dense.currents))

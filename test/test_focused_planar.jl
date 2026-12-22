@@ -55,7 +55,7 @@ end
         problem = stripline(walls)
         # Above the grid Nyquist counts, so this also exercises mode folding.
         options = (; mx=7, my=6, surface_zs=.2 + .05im)
-        dense = solve_planar(problem, 8e9; options...)
+        dense = solve_planar(problem, 8e9; method=:dense, options...)
         fft = solve_planar(problem, 8e9; method=:dense_fft, options...)
         iterative = solve_planar_ufft(problem, 8e9;
             options..., rtol=1e-10, memory=40)

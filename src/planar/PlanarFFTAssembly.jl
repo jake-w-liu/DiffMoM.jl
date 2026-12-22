@@ -200,7 +200,8 @@ the modal/FFT workspace. Dense assembly omits the four mode-by-element
 matvec arrays needed by the iterative operator. At high mode counts it folds
 bounded modal blocks into family-pair lattices when that uses less storage;
 every modal contribution and its summation order are preserved. For factorization use
-`solve_planar(...;method=:dense_fft)`;
+`solve_planar(...;method=:dense_fft)`, which is the default for circuits of
+more than a few unknowns per element and direction;
 for storage without an Nb² matrix use `method=:ufft`."""
 function assemble_planar_z_ufft(prob::PlanarProblem,freq::Number;
         max_bytes::Integer=_default_max_dense_payload_bytes(),kw...)
@@ -213,4 +214,14 @@ function assemble_planar_z_ufft(prob::PlanarProblem,freq::Number;
     _planar_fft_dense_fill!(Z,A)
     all(isfinite,Z) || throw(ArgumentError("FFT dense matrix is nonfinite"))
     return Z
+end
+
+# Assembly for `method=:auto`. Both give the same matrix. The modal sum costs
+# operations for every pair of unknowns and mode, the lattice kernels for
+# every pair of groups and mode; measured times are equal at about 16
+# unknowns per group.
+function _planar_dense_method(prob::PlanarProblem,available::Integer;kw...)
+    layout=_planar_fft_layout(prob,true;_fold_dense=true,kw...)
+    return planar_basis_count(prob.basis)>16length(layout.group_keys) &&
+        layout.payload<=available ? :dense_fft : :dense
 end

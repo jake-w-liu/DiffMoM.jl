@@ -69,7 +69,7 @@ end
         [PlanarPort(1,:west,first(rows):last(rows),50.),
          PlanarPort(1,:east,first(rows):last(rows),75.)])
     kw = (; mx=20, my=18, surface_zs=.1+.1im)
-    dense = solve_planar(prob, 5e9; kw...)
+    dense = solve_planar(prob, 5e9; method=:dense, kw...)
     fast = G.solve_planar_ufft(prob, 5e9; rtol=1e-10, memory=100, kw...)
     @test fast.y ≈ dense.y rtol=1e-9
     @test fast.s ≈ dense.s rtol=1e-9
@@ -102,7 +102,7 @@ end
         rtol=1e-10, memory=1, maxiter=40, kw...)
     fast = G.solve_planar_ufft(prob, 5e9;
         rtol=1e-10, memory=1, max_memory=nb, maxiter=40, kw...)
-    dense = solve_planar(prob, 5e9; kw...)
+    dense = solve_planar(prob, 5e9; method=:dense, kw...)
     @test fast.y ≈ dense.y rtol=1e-9
     @test fast.s ≈ dense.s rtol=1e-9
     @test maximum(fast.relative_residuals) < 1e-10

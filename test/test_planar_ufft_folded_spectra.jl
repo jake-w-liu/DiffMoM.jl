@@ -198,7 +198,7 @@ end
     line=build_planar_problem(stack,grid,[sheet],[PlanarPort(1,:west,first(rows):last(rows),50.),
         PlanarPort(1,:east,first(rows):last(rows),75.)])
     linekw=(;mx=64,my=64,surface_zs=.1+.1im)
-    reference=solve_planar(line,5e9;linekw...)
+    reference=solve_planar(line,5e9;method=:dense,linekw...)
     result=solve_planar_ufft(line,5e9;linekw...,rtol=1e-10,memory=100)
     @test result.operator.folded!==nothing
     @test result.y≈reference.y rtol=1e-9

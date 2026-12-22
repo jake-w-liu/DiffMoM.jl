@@ -35,7 +35,7 @@ using DiffMoM,Test,LinearAlgebra
         @test current≈(result.y*[1.,-1.])[1] rtol=1e-13
     end
     @test imag(values[2])≈10imag(values[1]) rtol=5e-4
-    dense=solve_planar(prob,1e9;mx=24,my=20,volume_sigma=sigma)
+    dense=solve_planar(prob,1e9;method=:dense,mx=24,my=20,volume_sigma=sigma)
     fft=solve_planar(prob,1e9;method=:ufft,mx=24,my=20,volume_sigma=sigma,memory=80,rtol=1e-10)
     @test fft.y≈dense.y rtol=1e-9
     @test maximum(fft.relative_residuals)<=1e-10

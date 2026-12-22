@@ -41,7 +41,7 @@ end
 
 @testset "planar terminals: network/current invariants" begin
     prob=_terminal_test_problem()
-    dense=solve_planar(prob,3e9;mx=36,my=24,surface_zs=0.02+0.01im)
+    dense=solve_planar(prob,3e9;method=:dense,mx=36,my=24,surface_zs=0.02+0.01im)
     fft=solve_planar(prob,3e9;method=:ufft,mx=36,my=24,
         surface_zs=0.02+0.01im,rtol=1e-10,maxiter=400,memory=100)
     @test dense.y≈transpose(dense.y) rtol=1e-10

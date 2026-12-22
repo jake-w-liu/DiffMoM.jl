@@ -21,7 +21,7 @@ using DiffMoM,Test,LinearAlgebra
             fft=assemble_planar_z_ufft(prob,8e9;kw...)
             @test norm(fft-modal)/norm(modal)<2e-12
             @test fft≈transpose(fft) rtol=2e-12
-            direct=solve_planar(prob,8e9;kw...)
+            direct=solve_planar(prob,8e9;method=:dense,kw...)
             fast=solve_planar(prob,8e9;method=:dense_fft,kw...)
             @test fast.y≈direct.y rtol=2e-10
             @test fast.s≈direct.s rtol=2e-10
@@ -109,4 +109,29 @@ end
             end
         end
     end
+end
+
+@testset "the default assembly is the faster one that fits" begin
+    grid=CellGrid(2.4e-3,1.6e-3,24,16)
+    stack=PlanarStackup([PlanarLayer(4-.02im,1.,.2e-3),PlanarLayer(1.,1.,.6e-3)],TERM_GND,TERM_GND,grid.a,grid.b)
+    function line(rows)
+        sheet=sheet_level(1,24,16);sheet.mask[:,rows].=true
+        sheet.connect_west[rows].=true;sheet.connect_east[rows].=true
+        build_planar_problem(stack,grid,[sheet],[PlanarPort(1,:west,rows,50.),PlanarPort(1,:east,rows,50.)])
+    end
+    for (prob,method) in ((line(5:11),:dense_fft),(line(8:8),:dense))
+        default=solve_planar(prob,9e9;surface_zs=.1)
+        @test default.z_mom==solve_planar(prob,9e9;method,surface_zs=.1).z_mom
+        other=solve_planar(prob,9e9;method=method===:dense ? :dense_fft : :dense,surface_zs=.1)
+        @test default.z_mom!=other.z_mom
+        @test default.s≈other.s rtol=1e-10
+        contracted=solve_planar_contracted(prob,9e9,Matrix{Float64}(I,2,2);surface_zs=.1)
+        @test contracted.s≈other.s rtol=1e-10
+    end
+    # The lattice kernels need their own memory. With less the modal sum runs.
+    prob=line(5:11)
+    payload=DiffMoM._planar_fft_layout(prob,true;_fold_dense=true).payload
+    @test DiffMoM._planar_dense_method(prob,payload)===:dense_fft
+    @test DiffMoM._planar_dense_method(prob,payload-1)===:dense
+    @test_throws ArgumentError solve_planar(prob,9e9;method=:fft)
 end

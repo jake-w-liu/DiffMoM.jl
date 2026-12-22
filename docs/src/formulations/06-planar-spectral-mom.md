@@ -594,6 +594,10 @@ matrix with `retain_matrix=false`.
 
 `assemble_planar_z_ufft(prob,f)` and
 `solve_planar(prob,f;method=:dense_fft)` accelerate retained dense assembly.
+By default `solve_planar` and `solve_planar_contracted` choose this assembly
+for circuits with more than about 16 unknowns per element and current
+direction, if it fits `max_bytes`, and the modal sum for smaller ones. Both
+give the same matrix; `method=:dense` or `:dense_fft` fixes the choice.
 For each ordered subsection-family pair, four signed sum/difference
 lattice kernels retain the complete analytic modal spectra before folding.
 Inverse FFTs then supply every matrix entry by lookup. This uses the same

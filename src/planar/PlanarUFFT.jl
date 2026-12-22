@@ -216,28 +216,13 @@ matvecs then use lattice convolutions without mode-by-element work arrays.
 planar_ufft_operator(prob::PlanarProblem, freq::Number;kw...) =
     _planar_fft_workspace(prob,freq,Val(false);kw...)
 
-function _planar_fft_workspace(prob::PlanarProblem, freq::Number,::Val{dense};
+# Basis groups (one per element and kind) of the lattice kernels and the array
+# payload of their workspace, known before any kernel is allocated.
+function _planar_fft_layout(prob::PlanarProblem, dense::Bool;
         mx::Integer=2prob.grid.nx, my::Integer=2prob.grid.ny,
-        surface_zs=zero(ComplexF64), via_sigma=Inf, volume_sigma=Inf,
-        sheet_coupling_zs=nothing,
-        block::Integer=512,
-        max_bytes::Integer=_default_max_dense_payload_bytes(),
-        _fold_dense::Bool=false, _fold_iterative::Bool=true) where {dense}
-    planar_validate(prob.stack)
-    omega = 2pi * ComplexF64(freq)
-    isfinite(omega) && real(omega) > 0 ||
-        throw(ArgumentError("freq must be finite with Re > 0"))
-    mx >= 1 && my >= 1 || throw(ArgumentError("mode counts must be >= 1"))
-    block >= 1 || throw(ArgumentError("block must be >= 1"))
+        sheet_coupling_zs=nothing, block::Integer=512,
+        _fold_dense::Bool=false, _fold_iterative::Bool=true, _...)
     nb = planar_basis_count(prob.basis)
-    nb > 0 || throw(ArgumentError("FFT operator requires basis functions"))
-    # Discovery alone owns linear element/group/index arrays. Reject an
-    # insufficient budget before constructing those arrays; the complete
-    # estimate below still includes this same payload exactly once.
-    _enforce_payload_limit(_checked_array_payload_bytes(Int,8,nb),max_bytes,
-        "planar FFT discovery","max_bytes")
-    _validate_planar_surface_zs(surface_zs,length(prob.sheets),prob.grid)
-    _validate_planar_sheet_coupling(sheet_coupling_zs,length(prob.sheets),prob.grid)
     nmode = _checked_array_payload_bytes(UInt8, mx, my; label="FFT mode count")
     elements = [_basis_elem(prob.basis, p, prob.sheets, prob.vias, prob.vols,
         prob.bricks) for p in 1:nb]
@@ -266,8 +251,7 @@ function _planar_fft_workspace(prob::PlanarProblem, freq::Number,::Val{dense};
     folded_work_bytes=16BigInt(nf)*(2BigInt(prob.grid.nx))*(2BigInt(prob.grid.ny))
     fold_iterative=!dense && _fold_iterative &&
         iterative_folded_bytes+folded_work_bytes<full_kernel_bytes+modal_work_bytes
-    fold_kernels=fold_dense || fold_iterative
-    est = _checked_payload_sum("planar FFT",
+    payload = _checked_payload_sum("planar FFT",
         fold_dense ? dense_folded_bytes : fold_iterative ? iterative_folded_bytes : full_kernel_bytes,
         dense ? 0 : fold_iterative ? folded_work_bytes : modal_work_bytes,
         _checked_array_payload_bytes(ComplexF64, 2prob.grid.nx, 2prob.grid.ny),
@@ -286,7 +270,38 @@ function _planar_fft_workspace(prob::PlanarProblem, freq::Number,::Val{dense};
         _checked_array_payload_bytes(Int, 16, nb, 1+loss_links),
         # contrasts and rows of faces of the brick rooftops
         isempty(prob.bricks) ? 0 : _checked_array_payload_bytes(ComplexF64, 3, nb))
-    _enforce_payload_limit(est, max_bytes, "planar FFT", "max_bytes")
+    return (; elements, uniq, group_keys, nimages, nmode, kernel_block,
+        fold_dense, fold_iterative, payload)
+end
+
+function _planar_fft_workspace(prob::PlanarProblem, freq::Number,::Val{dense};
+        mx::Integer=2prob.grid.nx, my::Integer=2prob.grid.ny,
+        surface_zs=zero(ComplexF64), via_sigma=Inf, volume_sigma=Inf,
+        sheet_coupling_zs=nothing,
+        block::Integer=512,
+        max_bytes::Integer=_default_max_dense_payload_bytes(),
+        _fold_dense::Bool=false, _fold_iterative::Bool=true) where {dense}
+    planar_validate(prob.stack)
+    omega = 2pi * ComplexF64(freq)
+    isfinite(omega) && real(omega) > 0 ||
+        throw(ArgumentError("freq must be finite with Re > 0"))
+    mx >= 1 && my >= 1 || throw(ArgumentError("mode counts must be >= 1"))
+    block >= 1 || throw(ArgumentError("block must be >= 1"))
+    nb = planar_basis_count(prob.basis)
+    nb > 0 || throw(ArgumentError("FFT operator requires basis functions"))
+    # Discovery alone owns linear element/group/index arrays. Reject an
+    # insufficient budget before constructing those arrays; the complete
+    # estimate below still includes this same payload exactly once.
+    _enforce_payload_limit(_checked_array_payload_bytes(Int,8,nb),max_bytes,
+        "planar FFT discovery","max_bytes")
+    _validate_planar_surface_zs(surface_zs,length(prob.sheets),prob.grid)
+    _validate_planar_sheet_coupling(sheet_coupling_zs,length(prob.sheets),prob.grid)
+    (; elements, uniq, group_keys, nimages, nmode, kernel_block, fold_dense,
+        fold_iterative, payload) = _planar_fft_layout(prob, dense; mx, my,
+        sheet_coupling_zs, block, _fold_dense, _fold_iterative)
+    _enforce_payload_limit(payload, max_bytes, "planar FFT", "max_bytes")
+    nf, ne, L = length(group_keys), length(uniq), length(prob.stack.layers)
+    fold_kernels=fold_dense || fold_iterative
     # Material conversion must reject invalid or nonrepresentable values
     # before allocating and filling the modal kernel arrays.
     vr = _planar_bulk_resistivities(via_sigma, length(prob.vias), "via_sigma")

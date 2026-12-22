@@ -17,7 +17,7 @@ end
 @testset "planar: solver, currents, sweep and adjoint integration" begin
     prob = _planar_integration_fixture()
     kw = (; mx=20, my=18, block=48, surface_zs=.1+.1im)
-    dense = solve_planar(prob, 5e9; kw...)
+    dense = solve_planar(prob, 5e9; method=:dense, kw...)
     fast = solve_planar(prob, 5e9; method=:ufft, rtol=1e-11,
         memory=100, kw...)
     @test fast isa PlanarUFFTResult

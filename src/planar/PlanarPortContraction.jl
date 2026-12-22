@@ -258,7 +258,8 @@ The real, finite, independent columns of `C` define voltage contracts;
 terminal currents are the power-conjugate `transpose(C)*Iraw`.
 This avoids allocating or solving independently driven raw layer sources.
 Returns [`PlanarContractedResult`](@ref), whose `raw` source solution has
-the physical coefficient columns and complete EM geometry/factor.
+the physical coefficient columns and complete EM geometry/factor. `method`
+has the values of [`solve_planar`](@ref).
 
 Both solver paths equilibrate differing sheet-width and via-area measures.
 Dense uniform trace measures use unit scaling: global rescaling cannot
@@ -274,11 +275,11 @@ reuses its real and imaginary reaction accumulators for physical checks. Optiona
 preserves original physical port metadata. `max_bytes` preflights owned
 numeric payloads across assembly, factor/operator, Krylov work and results."""
 function solve_planar_contracted(prob::PlanarProblem,freq::Number,C::AbstractMatrix{<:Real};
-        z0=50.,problem::Union{Nothing,PlanarProblem}=nothing,method::Symbol=:dense,
+        z0=50.,problem::Union{Nothing,PlanarProblem}=nothing,method::Symbol=:auto,
         retain_matrix::Bool=true,rtol::Real=1e-9,maxiter::Integer=0,
         memory::Integer=50,restart::Bool=true,precondition::Bool=true,
         max_bytes::Integer=_default_max_dense_payload_bytes(),kw...)
-    method in (:dense,:dense_fft,:ufft) || throw(ArgumentError("method must be :dense, :dense_fft or :ufft"))
+    method in (:auto,:dense,:dense_fft,:ufft) || throw(ArgumentError("method must be :auto, :dense, :dense_fft or :ufft"))
     omega=2pi*ComplexF64(freq)
     isfinite(omega) && real(omega)>0 || throw(ArgumentError("frequency must be finite with Re>0"))
     nr,n=size(C);nb=planar_basis_count(prob.basis)
@@ -318,6 +319,8 @@ function solve_planar_contracted(prob::PlanarProblem,freq::Number,C::AbstractMat
     rhs=zeros(ComplexF64,nb);residual=similar(rhs)
     iterations=zeros(Int,n);voltage_residuals=Float64[];galerkin_residuals=Float64[]
     Z=nothing;F=nothing;A=nothing
+    method===:auto && (method=_planar_dense_method(prob,BigInt(max_bytes)-common-
+        _checked_array_payload_bytes(ComplexF64,nb,nb,2);kw...))
     if method!==:ufft
         compact_components=!retain_matrix && method===:dense
         assembly_reserve=_checked_payload_sum("contracted assembly reservation",common,

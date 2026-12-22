@@ -595,24 +595,27 @@ end
 Assemble the shielded planar MoM system at `freq` Hz, drive each port with
 a unit gap voltage, and extract the short-circuit admittance and
 S-parameters. The mode counts `mx`, `my` (default two per cell) must exceed
-the cell counts. Physical voltage residuals use the stored original matrix.
+the cell counts. `method=:dense` sums the modes for every pair of unknowns and
+`:dense_fft` evaluates the same sum with FFTs; the default `:auto` takes the
+faster of the two that fits `max_bytes`. `:ufft` solves without a stored
+matrix. Physical voltage residuals use the stored original matrix.
 Rare low-frequency recovery derives its initial precision from Float64
 significands, the system dimension and machine limb size, and retains the
 owned current precision while
 reusing the Float64 factorization. `retain_matrix=false` returns
-`z_mom=nothing`. The dense compact path factors in place and reuses the
-assembly's real and imaginary accumulators for exact residual checks,
-saving a matrix allocation. Checked solving needs two matrices at peak
+`z_mom=nothing`. The compact path of the modal sum factors in place and
+reuses the assembly's real and imaginary accumulators for exact residual
+checks, saving a matrix allocation. Checked solving needs two matrices at peak
 and retains only the factorization afterward. `max_bytes` bounds operation-owned raw array
 payloads and is checked before assembly.
 """
 function solve_planar(prob::PlanarProblem, freq::Number;
-        method::Symbol=:dense,
+        method::Symbol=:auto,
         retain_matrix::Bool=true,
         max_bytes::Integer=_default_max_dense_payload_bytes(), kw...)
     method === :ufft && return solve_planar_ufft(prob, freq;
         max_bytes=max_bytes, kw...)
-    method in (:dense,:dense_fft) || throw(ArgumentError("method must be :dense, :dense_fft or :ufft"))
+    method in (:auto,:dense,:dense_fft) || throw(ArgumentError("method must be :auto, :dense, :dense_fft or :ufft"))
     _planar_check_mode_counts(prob.grid; kw...)
     omega = 2pi * ComplexF64(freq)
     isfinite(omega) && real(omega) > 0 ||
@@ -639,6 +642,7 @@ function solve_planar(prob::PlanarProblem, freq::Number;
     # Validate reference impedances before an expensive assembly/solve.
     z0 = _planar_reference_values([p.z0 for p in prob.ports], nports;freq=real(freq))
 
+    method===:auto && (method=_planar_dense_method(prob,BigInt(max_bytes)-est;kw...))
     compact_components=!retain_matrix && method===:dense
     assembled = if method===:dense_fft
         matrix_bytes=_checked_array_payload_bytes(ComplexF64,nb,nb)
