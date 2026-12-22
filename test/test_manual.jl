@@ -60,6 +60,26 @@ end
     @test isempty(outdated)
 end
 
+@testset "Keywords in the headings of the manual" begin
+    # The mesh page describes its common limits once, and the check is internal.
+    left_out = [:max_vertices, :max_triangles, :max_raw_bytes, :exact_fallback_check]
+    keyword_name(shown) = shown isa Symbol ? shown : keyword_name(shown.args[1])
+    outdated = String[]
+    for (page, text) in manual_text,
+        heading in eachmatch(r"^#+ `(\w+!?\(.*;.*\))`"m, text)
+
+        occursin("...", heading[1]) && continue
+        call = Meta.parse(heading[1])
+        shown = map(keyword_name, call.args[2].args)
+        found = any(methods(getglobal(DiffMoM, call.args[1]))) do method
+            actual = Base.kwarg_decl(method)
+            shown ⊆ actual && setdiff(actual, shown) ⊆ left_out
+        end
+        found || push!(outdated, "$page: $(call.args[1])")
+    end
+    @test isempty(outdated)
+end
+
 # An example starts at a block that loads DiffMoM and goes on in the blocks
 # after it. It must also load LinearAlgebra before it calls norm or dot.
 @testset "Examples of the manual load LinearAlgebra" begin

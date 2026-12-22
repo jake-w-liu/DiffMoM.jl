@@ -182,9 +182,9 @@ println("GMRES iters: ", stats.niter)
 
 ---
 
-### `assemble_mlfma_nearfield(octree, mesh, rwg, k; quad_order=3, eta0=376.730313668, max_nearfield_entries=50_000_000, max_nearfield_bytes=Sys.free_memory(), max_cache_bytes=Sys.free_memory(), max_adjacency_pairs=20_000_000)`
+### `assemble_mlfma_nearfield(octree, mesh, rwg, k; quad_order=3, eta0=376.730313668, max_nearfield_entries=50_000_000, max_nearfield_bytes=Sys.free_memory(), max_cache_bytes=Sys.free_memory(), max_adjacency_pairs=20_000_000, formulation=:efie, cfie_alpha=0.5, near_quad_order=7, singular_quad_points=8)`
 
-Assemble the near-field (neighbor interaction) sparse matrix for MLFMA. Only computes EFIE entries `Z[m,n]` for BF pairs `(m, n)` that belong to neighboring leaf boxes in the octree. Returns a CSC sparse matrix in the original BF ordering.
+Assemble the near-field (neighbor interaction) sparse matrix for MLFMA. Only computes entries `Z[m,n]` for BF pairs `(m, n)` that belong to neighboring leaf boxes in the octree. Returns a CSC sparse matrix in the original BF ordering.
 
 **Parameters:**
 
@@ -194,12 +194,16 @@ Assemble the near-field (neighbor interaction) sparse matrix for MLFMA. Only com
 | `mesh` | `TriMesh` | -- | Triangle mesh. |
 | `rwg` | `RWGData` | -- | RWG basis data. |
 | `k` | `Float64` | -- | Wavenumber (rad/m). |
-| `quad_order` | `Int` | `3` | Quadrature order for EFIE entry evaluation. |
+| `quad_order` | `Int` | `3` | Quadrature order of the entries. |
 | `eta0` | `Float64` | `376.730313668` | Free-space impedance. |
 | `max_nearfield_entries` | `Int` | `50_000_000` | Maximum exact leaf-neighbor entry count. |
 | `max_nearfield_bytes` | `Int` | `Sys.free_memory()` | Maximum raw CSC-array payload. |
 | `max_cache_bytes` | `Integer` | `Sys.free_memory()` | Estimated EFIE quadrature/RWG/adjacency cache ceiling. |
 | `max_adjacency_pairs` | `Integer` | `20_000_000` | Maximum edge-derived triangle-pair records. |
+| `formulation` | `Symbol` | `:efie` | Integral equation: `:efie`, `:mfie`, or `:cfie`. |
+| `cfie_alpha` | `Real` | `0.5` | Weight of the EFIE in the CFIE. |
+| `near_quad_order` | `Int` | `7` | Inner rule for close triangles of the MFIE, as in `assemble_Z_mfie`. |
+| `singular_quad_points` | `Int` | `8` | Points per direction of the outer rule for close triangles of the MFIE, as in `assemble_Z_mfie`. |
 
 **Returns:** `SparseMatrixCSC{ComplexF64, Int}` of size `(N, N)`.
 

@@ -430,7 +430,7 @@ inputs and output require a temporary matrix.
 
 ## Linear Solves
 
-### `solve_forward(Z, v; solver=:direct, preconditioner=nothing, gmres_precond_side=:left, gmres_tol=1e-8, gmres_maxiter=200, gmres_memory=20, verbose_gmres=false, check_gmres_convergence=true, check_true_residual=true, true_residual_factor=100.0)`
+### `solve_forward(Z, v; solver=:direct, preconditioner=nothing, gmres_precond_side=:left, gmres_tol=1e-8, gmres_maxiter=200, gmres_memory=20, verbose_gmres=false, check_gmres_convergence=true, check_true_residual=true, true_residual_factor=100.0, max_true_residual_exact_terms=2_000_000)`
 
 Solve the MoM system `Z * I = v` for the surface current coefficients `I`. This is the central solve step: given the system matrix and excitation, compute the induced currents.
 
@@ -452,6 +452,7 @@ For `solver=:direct`, `Z` must be a dense `Matrix` (an error is raised otherwise
 | `check_gmres_convergence` | `Bool` | `true` | If `true`, throw a `GMRESConvergenceError` when GMRES returns an unconverged solve. |
 | `check_true_residual` | `Bool` | `true` | Verify the true relative residual without an absolute denominator floor. |
 | `true_residual_factor` | `Float64` | `100.0` | Allowed true-residual multiple of `gmres_tol` (only used when `check_true_residual=true`). |
+| `max_true_residual_exact_terms` | `Integer` | `2_000_000` | Work limit of one residual check: the number of matrix terms it may evaluate in extended precision. A higher limit does not relax the check. |
 
 **Returns:** `Vector{ComplexF64}` solution `I` (surface current coefficients).
 
@@ -467,7 +468,7 @@ For `solver=:direct`, `Z` must be a dense `Matrix` (an error is raised otherwise
 
 ---
 
-### `solve_system(Z, rhs; solver=:direct, preconditioner=nothing, gmres_precond_side=:left, gmres_tol=1e-8, gmres_maxiter=200, gmres_memory=20, check_gmres_convergence=true, check_true_residual=true, true_residual_factor=100.0)`
+### `solve_system(Z, rhs; solver=:direct, preconditioner=nothing, gmres_precond_side=:left, gmres_tol=1e-8, gmres_maxiter=200, gmres_memory=20, check_gmres_convergence=true, check_true_residual=true, true_residual_factor=100.0, max_true_residual_exact_terms=2_000_000)`
 
 General linear solve `Z * x = rhs` with the same solver dispatch as `solve_forward`. This is an alias that forwards to `solve_forward` (it accepts the same keyword arguments except `verbose_gmres`, which it does not forward).
 
@@ -477,7 +478,7 @@ General linear solve `Z * x = rhs` with the same solver dispatch as `solve_forwa
 
 These are the low-level GMRES interfaces using Krylov.jl. Most users should use `solve_forward(...; solver=:gmres)` instead, which wraps these.
 
-### `solve_gmres(Z, rhs; preconditioner=nothing, precond_side=:left, tol=1e-8, maxiter=200, memory=20, max_workspace_bytes=536_870_912, verbose=false, check_gmres_convergence=true, check_true_residual=true, true_residual_factor=100.0)`
+### `solve_gmres(Z, rhs; preconditioner=nothing, precond_side=:left, tol=1e-8, maxiter=200, memory=20, max_workspace_bytes=536_870_912, verbose=false, check_gmres_convergence=true, check_true_residual=true, true_residual_factor=100.0, max_true_residual_exact_terms=2_000_000)`
 
 Solve `Z * x = rhs` using GMRES from Krylov.jl, with optional near-field preconditioning.
 
@@ -497,6 +498,7 @@ Solve `Z * x = rhs` using GMRES from Krylov.jl, with optional near-field precond
 | `check_gmres_convergence` | `Bool` | `true` | Reject an unconverged, inconsistent, or non-finite result. Set to `false` only to inspect a partial iterate and its stats. |
 | `check_true_residual` | `Bool` | `true` | Verify `norm(Z*x-rhs)/norm(rhs)` against the unpreconditioned operator. Disable this as well as the convergence check only when deliberately retrieving a partial iterate. |
 | `true_residual_factor` | `Float64` | `100.0` | Maximum allowed true residual as a multiple of `tol` when `check_true_residual=true`. |
+| `max_true_residual_exact_terms` | `Integer` | `2_000_000` | Work limit of one residual check: the number of matrix terms it may evaluate in extended precision. A higher limit does not relax the check. |
 
 **Returns:** Tuple `(x, stats)` where `x` is the verified solution and `stats` is the Krylov.jl convergence info. Access iteration count with `stats.niter`.
 
@@ -510,7 +512,7 @@ gets its power of two from the first product when no preconditioner is used.
 
 ---
 
-### `solve_gmres_adjoint(Z, rhs; preconditioner=nothing, precond_side=:left, tol=1e-8, maxiter=200, memory=20, max_workspace_bytes=536_870_912, verbose=false, check_gmres_convergence=true, check_true_residual=true, true_residual_factor=100.0)`
+### `solve_gmres_adjoint(Z, rhs; preconditioner=nothing, precond_side=:left, tol=1e-8, maxiter=200, memory=20, max_workspace_bytes=536_870_912, verbose=false, check_gmres_convergence=true, check_true_residual=true, true_residual_factor=100.0, max_true_residual_exact_terms=2_000_000)`
 
 Solve the adjoint system `Z' * x = rhs` using GMRES with the adjoint preconditioner `Z_nf^{-H}` (inverse conjugate transpose of the near-field matrix). Used internally by `solve_adjoint` for sensitivity analysis.
 
@@ -793,7 +795,7 @@ The small diagonal shift ensures M is invertible even if R is rank-deficient.
 
 ---
 
-### `select_preconditioner(Mp; mode=:off, preconditioner_M=nothing, n_threshold=256, iterative_solver=false, eps_rel=1e-6)`
+### `select_preconditioner(Mp; mode=:off, preconditioner_M=nothing, n_threshold=256, iterative_solver=false, eps_rel=1e-6, max_output_bytes=Sys.free_memory())`
 
 Select the effective left preconditioner matrix used by the solver. This is the decision logic used internally by the optimizers.
 
@@ -806,6 +808,7 @@ Select the effective left preconditioner matrix used by the solver. This is the 
 | `:auto` | Enable preconditioning when `iterative_solver=true` OR `N >= n_threshold`. |
 
 If `preconditioner_M` is explicitly provided, it takes precedence over the `mode` setting.
+`max_output_bytes` bounds the raw payload of the dense matrix and is checked before the allocation.
 
 **Returns:** Tuple `(M_eff, enabled, reason)`:
 - `M_eff`: Dense `Matrix{ComplexF64}` or `nothing`.
