@@ -26,7 +26,9 @@ export planar_interdigital_capacitor
 export planar_layout_dict, planar_pin_port_dict, planar_layout_bbox
 
 """
-    PlanarPin — a connection terminal of a [`PlanarShape`](@ref): the edge
+    PlanarPin
+
+A connection terminal of a [`PlanarShape`](@ref): the edge
 `edge` (1-based, emitted vertex order) of polygon `polygon` on `level`,
 with midpoint `point`, outward unit `direction`, and edge length `width`.
 """
