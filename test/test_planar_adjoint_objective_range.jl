@@ -78,3 +78,25 @@ end
         @test sum(separate) ≈ entry(:epsr) rtol=1e-10
     end
 end
+
+@testset "planar objective differences resolve weak admittances" begin
+    # J = 20log10|Y21| has dJ/dRe(Y21) - i*dJ/dIm(Y21) = 20/(log(10)*Y21).
+    for y21 in (3e-3 - 4e-3im, 3e-6 - 4e-6im, -8e-10im)
+        Y = [.02im y21; y21 1e-3 + .03im]
+        G = DiffMoM._planar_wirtinger_fd(Y -> 20log10(abs(Y[2, 1])), Y, 1e-6)
+        @test G[2, 1] ≈ 20 / (log(10) * y21) rtol=1e-4
+        @test G[1, 1] == G[1, 2] == G[2, 2] == 0
+    end
+    @test DiffMoM._planar_wirtinger_fd(Y -> imag(Y[1, 1]),
+        zeros(ComplexF64, 1, 1), 1e-6) ≈ [-1im;;]
+
+    # Two open stubs that couple by about -102 dB
+    f, objective = 1e9, Y -> 20log10(abs(planar_y_to_s(Y, [50., 50.])[2, 1]))
+    stubs(h) = _adjoint_line(PlanarLayer(9.8 - .0098im, 1., h), 20; gap=4:17)
+    solved(h) = objective(solve_planar(stubs(h), f).y)
+    h, dh = .635e-3, .635e-7
+    J, gradient = planar_objective_gradient(stubs(h), f, objective;
+        params=[PlanarParam(1, :thickness, :re)])
+    @test J < -100
+    @test gradient[1] ≈ (solved(h + dh) - solved(h - dh)) / 2dh rtol=1e-5
+end

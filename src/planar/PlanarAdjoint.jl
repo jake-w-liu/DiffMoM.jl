@@ -490,13 +490,18 @@ end
 # ---------------- Wirtinger gradient of the port objective ----------------
 
 # G[p,q] = dJ/dRe(Y[p,q]) - i*dJ/dIm(Y[p,q]) via central differences of
-# the real-valued objective on each Y entry
+# the real-valued objective on each Y entry. The step follows the entry:
+# admittances are far below one siemens, and a weak transfer admittance is
+# again far below the others. The lower bound keeps the step of a nearly
+# vanishing entry above the rounding of the others in `f`.
 function _planar_wirtinger_fd(f, Y::Matrix{ComplexF64}, h::Float64)
     n = size(Y, 1)
     G = Matrix{ComplexF64}(undef, n, n)
     Yw = copy(Y)
+    smallest = 1e-4 * maximum(abs, Y)
     for q in 1:n, p in 1:n
-        hp = h * max(abs(Y[p, q]), one(Float64))
+        hp = h * max(abs(Y[p, q]), smallest)
+        iszero(hp) && (hp = h)
         y0 = Y[p, q]
         Yw[p, q] = y0 + hp
         fp = _checked_objective(f, Yw)
@@ -537,7 +542,9 @@ Value and stackup-parameter gradient of the real scalar objective
 `params` (default `planar_default_params(prob.stack)`) selects the
 differentiated scalars.  `gY` optionally supplies the analytic Wirtinger
 gradient `Y -> G` with `G[p,q] = dJ/dRe Y_pq - i dJ/dIm Y_pq`; otherwise a
-central finite difference on the `f` evaluation is used (`h_fd`).  Other
+central finite difference on the `f` evaluation is used, with a step of
+`h_fd` times the magnitude of the admittance entry (or of 1e-4 of the
+largest entry, if that is more).  Other
 keywords (`mx`, `my`, `block`, `surface_zs`, `max_bytes`) are forwarded to
 the forward assembly.  Returns `(J, grad)` with `grad` aligned to
 `params`. The owned raw-array budget reserves derivative workspace before
