@@ -636,6 +636,7 @@ function solve_planar_ufft(prob::PlanarProblem, freq::Number;
     isfinite(rtol) && rtol > 0 || throw(ArgumentError("rtol must be finite and positive"))
     maxiter >= 0 && memory >= 1 || throw(ArgumentError("invalid Krylov iteration limits"))
     max_memory >= 0 || throw(ArgumentError("invalid Krylov memory ceiling"))
+    _planar_check_mode_counts(prob.grid; kw...)
     nb, np = planar_basis_count(prob.basis), length(prob.ports)
     memory <= typemax(Int) && maxiter <= typemax(Int) ||
         throw(ArgumentError("Krylov iteration limit overflows Int"))

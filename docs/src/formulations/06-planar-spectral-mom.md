@@ -82,6 +82,9 @@ impedance
 Z[p,q] = -sum_mn V_pol(f,s; mn) <f_p, e_pol> <e_pol, f_q>
 ```
 
+runs over `mx x my` modes, two per cell and direction by default. The solvers
+require `mx > nx` and `my > ny`: a current that alternates from cell to cell
+is the mode `nx` (or `ny`), and without it the matrix is singular. The sum
 is accumulated per interface pair through real `dgemm` on mode blocks, so the
 assembly is `O(nb * nmode)` in workspace and `O(nb^2 * nmode)` in flops with
 BLAS utilization.

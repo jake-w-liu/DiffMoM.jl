@@ -315,3 +315,21 @@ end
         @test state.mself ≈ mean_voltage(gamma, zc, cascade.zdn[2], cascade.zup[3], h) rtol=1e-8
     end
 end
+
+@testset "planar core: modes must resolve the cells" begin
+    grid = CellGrid(12e-3, 8e-3, 24, 16)
+    stack = PlanarStackup([PlanarLayer(4.4, 1, .5e-3), PlanarLayer(1, 1, 4e-3)],
+        TERM_GND, TERM_GND, grid.a, grid.b)
+    strip = sheet_level(1, 24, 16)
+    strip.mask[:, 8:9] .= true
+    strip.connect_west[8:9] .= true; strip.connect_east[8:9] .= true
+    prob = build_planar_problem(stack, grid, [strip],
+        [PlanarPort(1, :west, 8:9, 50.), PlanarPort(1, :east, 8:9, 50.)])
+    converged = solve_planar(prob, 1e9; mx=96, my=64).s
+    for method in (:dense, :dense_fft, :ufft)
+        # Currents that alternate from cell to cell need the modes 24 and 16.
+        @test_throws ArgumentError solve_planar(prob, 1e9; method, mx=24, my=17)
+        @test_throws ArgumentError solve_planar(prob, 1e9; method, mx=25, my=16)
+        @test maximum(abs, solve_planar(prob, 1e9; method, mx=25, my=17).s - converged) < .02
+    end
+end

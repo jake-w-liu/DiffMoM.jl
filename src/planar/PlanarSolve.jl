@@ -579,12 +579,23 @@ function _planar_dense_port_y(prob,pbs,sgn,X)
     end
 end
 
+# A current that alternates from cell to cell is the mode nx (or ny). A sum
+# that ends below it gives this current no field and a singular matrix.
+function _planar_check_mode_counts(grid::CellGrid;
+        mx::Integer=2grid.nx, my::Integer=2grid.ny, _...)
+    mx > grid.nx && my > grid.ny || throw(ArgumentError(
+        "mx=$mx, my=$my modes cannot resolve $(grid.nx) x $(grid.ny) cells; " *
+        "use at least mx=$(grid.nx + 1), my=$(grid.ny + 1)"))
+    return nothing
+end
+
 """
     solve_planar(problem, freq; kw...) -> PlanarResult
 
 Assemble the shielded planar MoM system at `freq` Hz, drive each port with
 a unit gap voltage, and extract the short-circuit admittance and
-S-parameters. Physical voltage residuals use the stored original matrix.
+S-parameters. The mode counts `mx`, `my` (default two per cell) must exceed
+the cell counts. Physical voltage residuals use the stored original matrix.
 Rare low-frequency recovery derives its initial precision from Float64
 significands, the system dimension and machine limb size, and retains the
 owned current precision while
@@ -607,6 +618,7 @@ function solve_planar(prob::PlanarProblem, freq::Number;
     method === :ufft && return solve_planar_ufft(prob, freq;
         max_bytes=max_bytes, kw...)
     method in (:dense,:dense_fft) || throw(ArgumentError("method must be :dense, :dense_fft or :ufft"))
+    _planar_check_mode_counts(prob.grid; kw...)
     omega = 2pi * ComplexF64(freq)
     isfinite(omega) && real(omega) > 0 ||
         throw(ArgumentError(
