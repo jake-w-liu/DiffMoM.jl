@@ -59,9 +59,11 @@ the `T-` coefficient multiplied by the corresponding Bloch phase.
 The cell may lie anywhere, for example at `0:dx` or centered at the origin. Metal that
 extends over a whole period marks the two cell edges itself. Metal that is narrower than
 the period along an axis has no edges to pair along it, because it does not meet its own
-image. If the width of the metal misses the period by less than `1e-5` of it, a warning
-suggests a larger tolerance. Coordinates from a file in single precision are the usual
-reason.
+image. Metal that is wider than the period, for example with staggered rows, is paired
+wherever it meets its own image. Edges at the cell edge that meet no metal of the other
+side are free edges of the conductor. If the width of the metal misses the period by less
+than `1e-5` of it, a warning suggests a larger tolerance. Coordinates from a file in
+single precision are the usual reason.
 
 | Parameter | Default | Description |
 |-----------|---------|-------------|

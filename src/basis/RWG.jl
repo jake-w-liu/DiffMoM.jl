@@ -234,12 +234,27 @@ end
            Rational{BigInt}(tolerance)
 end
 
+# First and last coordinate of the metal along one axis.
+_metal_range(mesh::TriMesh, axis::Int) =
+    extrema(vertex -> mesh.xyz[axis, vertex], mesh.tri; init=(Inf, -Inf))
+
+# Metal that misses the period by less than this fraction of it was meant to extend
+# over the whole period.
+const _PERIOD_ROUNDING = 1.0e-5
+
+function _wider_than_period(mesh::TriMesh, axis::Int, period::Float64,
+                            tolerance::Float64)
+    low, high = _metal_range(mesh, axis)
+    return high - low - period > max(2tolerance, _PERIOD_ROUNDING * period)
+end
+
 # Positions of the two cell edges along one axis. Metal continues into the next cell
 # only if it extends over the whole period, so the mesh itself shows where the cell
-# lies. For narrower metal no two edges can meet, and the result is `nothing`.
+# lies. For other metal the result is `nothing`: narrower metal cannot meet its own
+# image, and `_inner_image_contacts` finds the edges where wider metal does.
 function _periodic_cell_edges(mesh::TriMesh, axis::Int, period::Float64,
                               tolerance::Float64)
-    low, high = extrema(vertex -> mesh.xyz[axis, vertex], mesh.tri; init=(Inf, -Inf))
+    low, high = _metal_range(mesh, axis)
     extent = high - low
     isfinite(extent) || return nothing
     _periodic_boundary_coordinate_within(extent, period, 2tolerance) || return nothing
@@ -563,6 +578,54 @@ function _periodic_boundary_matches(side_a, side_b, axis::Symbol,
         signatures_a, signatures_b, tolerances, axis)
 end
 
+# Keep the edges of each cell side that meet metal of the other side. The others are
+# free edges, for example in staggered patches that are together as wide as the period.
+# `tangent` is the coordinate along the two sides.
+function _facing_boundary_edges(side_a, side_b, tangent::Int, tolerance::Float64)
+    span(edge) = minmax(edge.r1[tangent], edge.r2[tangent])
+    function facing(side, other)
+        spans = sort!([span(edge) for edge in other])
+        starts = first.(spans)
+        reach = accumulate(max, last.(spans))
+        return filter(side) do edge
+            low, high = span(edge)
+            high - low <= tolerance && return true
+            index = searchsortedfirst(starts, high - tolerance) - 1
+            return index > 0 && reach[index] > low + tolerance
+        end
+    end
+    return facing(side_a, side_b), facing(side_b, side_a)
+end
+
+# Metal wider than the period can meet its own image inside the cell, for example if
+# its rows are staggered. The result holds (i, j, m, n) for every open edge j that is
+# the open edge i moved by m periods along x and n periods along y.
+function _inner_image_contacts(edges, periods::NTuple{2,Float64}, tolerance::Float64)
+    contacts = NTuple{4,Int}[]
+    for (j, b) in enumerate(edges)
+        side = b.r2 - b.r1
+        length = norm(side)
+        along = side / length
+        for (i, a) in enumerate(edges)
+            offset = (b.r1 + b.r2 - a.r1 - a.r2) / 2
+            m, n = round(offset[1] / periods[1]), round(offset[2] / periods[2])
+            (m, n) > (0, 0) || continue
+            origin = b.r1 - Vec3(m * periods[1], n * periods[2], 0)
+            s1, s2 = dot(a.r1 - origin, along), dot(a.r2 - origin, along)
+            max(norm(a.r1 - origin - s1 * along),
+                norm(a.r2 - origin - s2 * along)) <= tolerance || continue
+            low, high = minmax(s1, s2)
+            min(high, length) - max(low, 0.0) > tolerance || continue
+            max(abs(low), abs(high - length)) <= tolerance ||
+                throw(ArgumentError(
+                    "The metal meets its own periodic image, but the edges of the " *
+                    "two meshes do not match there."))
+            push!(contacts, (i, j, m, n))
+        end
+    end
+    return contacts
+end
+
 function _pair_boundary_edges!(mesh::TriMesh,
                                side_a, side_b,
                                axis::Symbol, phase::ComplexF64,
@@ -615,7 +678,8 @@ The cell may lie anywhere, for example at `0:dx` or centered at the origin. Meta
 that extends over a whole period marks the two cell edges itself. Metal that is
 narrower than the period along an axis has no edges to pair along it. If its width
 misses the period by less than `1e-5` of it, a warning asks for a larger tolerance,
-because rounded coordinates are then more likely than a gap.
+because rounded coordinates are then more likely than a gap. Metal wider than the
+period, for example with staggered rows, is paired wherever it meets its own image.
 
 `lattice` must provide finite fields `dx`, `dy`, `kx_bloch`, and `ky_bloch`,
 with positive periods. Numeric `boundary_atol_abs` values and
@@ -625,12 +689,13 @@ floor is retained only when both periods are greater than `2e-12`; smaller cells
 no absolute floor. Pass a numeric value to select an explicit absolute tolerance.
 Each resulting x/y tolerance must be less than half of its period.
 
-Opposite boundary edges must pair one-to-one. Pairing uses a bounded spatial
-index, so malformed or overly dense tolerance neighborhoods fail rather than
-falling back to quadratic work. Bloch phases use the exact product of the stored
-Float64 wavenumber and period, with high-precision range reduction only when the
-product overflows. `allow_junctions` works as in [`build_rwg`](@ref) for edges
-inside the cell.
+Where metal meets metal of the opposite side, the boundary edges must pair one-to-one.
+All other edges are free edges of the conductor. Pairing across the cell edges uses a
+bounded spatial index, so malformed or overly dense tolerance neighborhoods fail
+rather than falling back to quadratic work. Bloch phases use the exact product of
+the stored Float64 wavenumber and period, with high-precision range reduction only
+when the product overflows. `allow_junctions` works as in [`build_rwg`](@ref) for
+edges inside the cell.
 """
 function build_rwg_periodic(mesh::TriMesh, lattice;
                             precheck::Bool=true,
@@ -691,13 +756,16 @@ function build_rwg_periodic(mesh::TriMesh, lattice;
     y_edges = _periodic_cell_edges(mesh, 2, dy, tol_y)
     for (axis, name, period, edges) in ((1, "x", dx, x_edges), (2, "y", dy, y_edges))
         isnothing(edges) || continue
-        low, high = extrema(vertex -> mesh.xyz[axis, vertex], mesh.tri; init=(Inf, -Inf))
+        low, high = _metal_range(mesh, axis)
         gap = period - (high - low)
-        abs(gap) <= 1e-5 * period &&
+        abs(gap) <= _PERIOD_ROUNDING * period &&
             @warn "The metal misses the period along $name by $gap, so its edges there " *
                   "stay unconnected. If the coordinates are rounded, set " *
                   "boundary_atol_abs to connect them."
     end
+
+    wide = _wider_than_period(mesh, 1, dx, tol_x) ||
+           _wider_than_period(mesh, 2, dy, tol_y)
 
     edge_tris = _build_edge_triangle_map(mesh)
 
@@ -716,6 +784,7 @@ function build_rwg_periodic(mesh::TriMesh, lattice;
     xmax_edges = _PeriodicBoundaryEdge[]
     ymin_edges = _PeriodicBoundaryEdge[]
     ymax_edges = _PeriodicBoundaryEdge[]
+    open_edges = _PeriodicBoundaryEdge[]
 
     for edge_key in sort!(collect(keys(edge_tris)))
         tlist = edge_tris[edge_key]
@@ -737,14 +806,15 @@ function build_rwg_periodic(mesh::TriMesh, lattice;
         v2 = mesh.tri[mod1(le + 1, 3), t]
         flags = _boundary_side_flags(mesh, v1, v2, x_edges, y_edges, tol_x, tol_y)
         side_count = Int(flags.on_xmin) + Int(flags.on_xmax) + Int(flags.on_ymin) + Int(flags.on_ymax)
-        side_count == 0 && continue
-        side_count == 1 ||
+        side_count == 0 && !wide && continue
+        side_count <= 1 ||
             throw(ArgumentError(
                 "Ambiguous boundary-edge classification " *
                 "(edge lies on multiple periodic sides)."))
 
         entry = _PeriodicBoundaryEdge(
             edge_key, t, le, _mesh_vertex(mesh, v1), _mesh_vertex(mesh, v2))
+        wide && push!(open_edges, entry)
 
         if flags.on_xmin
             push!(xmin_edges, entry)
@@ -757,6 +827,8 @@ function build_rwg_periodic(mesh::TriMesh, lattice;
         end
     end
 
+    xmin_edges, xmax_edges = _facing_boundary_edges(xmin_edges, xmax_edges, 2, tol_y)
+    ymin_edges, ymax_edges = _facing_boundary_edges(ymin_edges, ymax_edges, 1, tol_x)
     phase_x = _periodic_rwg_bloch_phase(kx, dx)
     phase_y = _periodic_rwg_bloch_phase(ky, dy)
     _pair_boundary_edges!(mesh, xmin_edges, xmax_edges,
@@ -769,6 +841,24 @@ function build_rwg_periodic(mesh::TriMesh, lattice;
                           tplus_vec, tminus_vec, evert_arr,
                           vplus_opp_vec, vminus_opp_vec, len_vec,
                           area_p_vec, area_m_vec, coeff_plus_vec, coeff_minus_vec)
+
+    if wide
+        paired = Set(edge.edge_key for side in
+                     (xmin_edges, xmax_edges, ymin_edges, ymax_edges) for edge in side)
+        filter!(edge -> !(edge.edge_key in paired), open_edges)
+        contacts = _inner_image_contacts(open_edges, (dx, dy), max(tol_x, tol_y))
+        allunique(Iterators.flatten((i, j) for (i, j, _, _) in contacts)) ||
+            throw(ArgumentError("The metal overlaps its own periodic image."))
+        for (i, j, m, n) in contacts
+            ea, eb = open_edges[i], open_edges[j]
+            phase = _periodic_rwg_bloch_phase(kx, m * dx) *
+                    _periodic_rwg_bloch_phase(ky, n * dy)
+            _append_rwg_entry!(mesh, tplus_vec, tminus_vec, evert_arr,
+                               vplus_opp_vec, vminus_opp_vec, len_vec,
+                               area_p_vec, area_m_vec, coeff_plus_vec, coeff_minus_vec,
+                               ea.t, ea.le, eb.t, eb.le, ea.edge_key, 1.0 + 0im, phase)
+        end
+    end
 
     return _finalize_rwg(mesh, tplus_vec, tminus_vec, evert_arr,
                          vplus_opp_vec, vminus_opp_vec, len_vec,

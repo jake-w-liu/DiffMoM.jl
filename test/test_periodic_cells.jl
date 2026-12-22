@@ -102,6 +102,67 @@ end
     @test build_rwg_periodic(rounded, lattice; boundary_atol_abs=1e-7).nedges == 12
 end
 
+@testset "Edges at the cell edge that meet no metal are free" begin
+    moved(mesh, x, y) = TriMesh(mesh.xyz .+ [x, y, 0.0], mesh.tri)
+    joined(a, b) = TriMesh(hcat(a.xyz, b.xyz), hcat(a.tri, b.tri .+ size(a.xyz, 2)))
+    d = 0.8
+    lattice = PeriodicLattice(d, d, 0.3, 0.0, K)
+    # The two patches of a checkerboard are together as wide as the period. The second
+    # one is drawn in one piece, and then cut by the cell edge.
+    patch, half = make_rect_plate(d / 2, d / 2, 4, 4), make_rect_plate(d / 4, d / 2, 2, 4)
+    whole = joined(patch, moved(patch, d / 2, d / 2))
+    cut = joined(patch, joined(moved(half, 3d / 8, d / 2), moved(half, -3d / 8, d / 2)))
+    @test build_rwg_periodic(whole, lattice).nedges == 2 * build_rwg(patch).nedges
+    R, power = reflection(whole, lattice)
+    @test R ≈ reflection(cut, lattice)[1] atol=1e-10
+    @test power ≈ 1 atol=1e-3
+
+    # Two strips that meet over half of their width share one edge there.
+    left, right = moved(make_rect_plate(0.2, 0.2, 2, 2), -0.3, 0.1), make_rect_plate(0.2, 0.2, 2, 2)
+    @test build_rwg_periodic(joined(left, moved(right, 0.3, 0.0)), lattice).nedges ==
+        2 * build_rwg(right).nedges + 1
+    # Edges that meet but do not match are an error.
+    @test_throws ArgumentError build_rwg_periodic(
+        joined(left, moved(make_rect_plate(0.2, 0.2, 2, 3), 0.3, 0.1)), lattice)
+end
+
+@testset "Metal wider than the period is paired where it meets its image" begin
+    # Moving triangles by whole periods leaves the array of a perforated sheet as it is.
+    lattice = PeriodicLattice(0.7, 0.5, 0.4, 0.7, K)
+    pol = SVector(-sin(0.7), cos(0.7), 0.0)
+    sheet = make_rect_plate(0.7, 0.5, 7, 5)
+    cell = TriMesh(sheet.xyz, sheet.tri[:, setdiff(1:ntriangles(sheet), [24, 25, 26, 37, 38])])
+    function redrawn(periods)
+        vertices, index = Vec3[], Dict{SVector{3,Int},Int}()
+        tri = map(CartesianIndices(cell.tri)) do i
+            m, n = periods(i[2])
+            r = Vec3(cell.xyz[:, cell.tri[i]]) + Vec3(0.7m, 0.5n, 0)
+            get!(index, round.(Int, 1e6r)) do
+                push!(vertices, r)
+                length(vertices)
+            end
+        end
+        return TriMesh(reduce(hcat, vertices), tri)
+    end
+    R, power = reflection(cell, lattice; pol)
+    @test power ≈ 1 atol=2e-3
+    unknowns = build_rwg_periodic(cell, lattice).nedges
+    for periods in (t -> (Int(t > 30), 0), t -> (0, t % 2), t -> (t % 3 - 1, 2(t % 2)))
+        mesh = redrawn(periods)
+        @test build_rwg_periodic(mesh, lattice).nedges == unknowns
+        # The rule for touching triangles depends slightly on their order.
+        @test reflection(mesh, lattice; pol)[1] ≈ R atol=1e-6
+        @test_throws ArgumentError assemble_Z_efie_periodic(mesh, build_rwg(mesh), K, lattice)
+    end
+
+    # Meshes that do not match inside the cell are an error, too.
+    rows = [make_rect_plate(0.7, 0.1, columns, 1) for columns in (7, 6)]
+    staggered = TriMesh(
+        hcat(rows[1].xyz, rows[2].xyz .+ [0.35, 0.4, 0.0]),
+        hcat(rows[1].tri, rows[2].tri .+ size(rows[1].xyz, 2)))
+    @test_throws ArgumentError build_rwg_periodic(staggered, lattice)
+end
+
 @testset "Elongated cells use enough spatial images" begin
     for (dx, dy) in ((2.0, 0.1), (0.05, 1.3))
         lattice = PeriodicLattice(dx, dy, 0.3, 0.2, K)

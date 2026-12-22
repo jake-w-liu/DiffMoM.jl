@@ -410,6 +410,7 @@ function _assert_coplanar_periodic_mesh(mesh::TriMesh; atol::Float64=1e-12)
     end
 end
 
+# Does the metal meet its own image along an edge? Then the basis needs Bloch pairs.
 function _mesh_has_unitcell_boundary_edges(mesh::TriMesh, lattice::PeriodicLattice;
                                            atol_abs::Float64=1e-12,
                                            atol_rel::Float64=1e-9,
@@ -427,11 +428,15 @@ function _mesh_has_unitcell_boundary_edges(mesh::TriMesh, lattice::PeriodicLatti
     tol_y = max(absolute_tolerance, atol_rel * lattice.dy)
     x_edges = _periodic_cell_edges(mesh, 1, lattice.dx, tol_x)
     y_edges = _periodic_cell_edges(mesh, 2, lattice.dy, tol_y)
-    isnothing(x_edges) && isnothing(y_edges) && return false
+    wide = _wider_than_period(mesh, 1, lattice.dx, tol_x) ||
+           _wider_than_period(mesh, 2, lattice.dy, tol_y)
+    isnothing(x_edges) && isnothing(y_edges) && !wide && return false
 
     Nt = ntriangles(mesh)
     edge_record_count = Base.checked_mul(3, Nt)
-    raw_bytes = BigInt(edge_record_count) * sizeof(NTuple{2,Int})
+    BoundaryEdge = @NamedTuple{r1::Vec3, r2::Vec3}
+    raw_bytes = BigInt(edge_record_count) *
+                (sizeof(NTuple{2,Int}) + 2 * sizeof(BoundaryEdge))
     estimated_bytes = cld(5 * raw_bytes, 4)
     estimated_bytes <= typemax(Int) ||
         throw(ArgumentError(
@@ -452,6 +457,8 @@ function _mesh_has_unitcell_boundary_edges(mesh::TriMesh, lattice::PeriodicLatti
     end
     sort!(edge_records)
 
+    sides = ntuple(_ -> BoundaryEdge[], 4)
+    open_edges = BoundaryEdge[]
     first_record = 1
     while first_record <= edge_record_count
         next_edge = first_record + 1
@@ -465,12 +472,18 @@ function _mesh_has_unitcell_boundary_edges(mesh::TriMesh, lattice::PeriodicLatti
         end
 
         va, vb = edge_records[first_record]
-        any(_boundary_side_flags(mesh, va, vb, x_edges, y_edges, tol_x, tol_y)) &&
-            return true
+        edge = (r1=_mesh_vertex(mesh, va), r2=_mesh_vertex(mesh, vb))
+        flags = _boundary_side_flags(mesh, va, vb, x_edges, y_edges, tol_x, tol_y)
+        foreach((side, on_side) -> on_side && push!(side, edge), sides, Tuple(flags))
+        wide && push!(open_edges, edge)
         first_record = next_edge
     end
 
-    return false
+    xmin, xmax, ymin, ymax = sides
+    return any(!isempty, _facing_boundary_edges(xmin, xmax, 2, tol_y)) ||
+           any(!isempty, _facing_boundary_edges(ymin, ymax, 1, tol_x)) ||
+           (wide && !isempty(_inner_image_contacts(
+               open_edges, (lattice.dx, lattice.dy), max(tol_x, tol_y))))
 end
 
 function _assert_boundary_touching_periodic_mesh_requires_bloch(mesh::TriMesh,
