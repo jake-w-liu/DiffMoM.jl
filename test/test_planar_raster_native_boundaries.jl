@@ -96,6 +96,11 @@ end
         a,b,c=points
         (b[1]-a[1])*(c[2]-a[2])!=(b[2]-a[2])*(c[1]-a[1]) && push!(polygons,points)
     end
+    # Many crossings in a column: a comb with ten teeth and an outline that
+    # crosses itself.
+    comb=[(0//1,0//1)]
+    for k in 0:9;append!(comb,[(1//1,k//10),(1//1,k//10+1//20),(1//8,k//10+1//20),(1//8,(k+1)//10)]);end
+    push!(polygons,push!(comb,(0//1,1//1)),[(rand(rng,0:64)//64,rand(rng,0:64)//64) for _ in 1:40])
     for points in polygons,n in (16,32),scale in (1.,1e-3,2.0^-100,2.0^100)
         grid=CellGrid(scale,scale,n,n)
         expected=exact_mask(points,n,n)

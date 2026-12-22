@@ -195,6 +195,12 @@ function rasterize_rect!(sheet::Union{SheetLevel,VolLevel}, grid::CellGrid,
     return sheet
 end
 
+# Cells whose sampling point can lie between two coordinates.
+function _planar_cell_range(grid::CellGrid, axis::Int, low, high)
+    n, d = axis == 1 ? (grid.nx, grid.dx) : (grid.ny, grid.dy)
+    return Int(clamp(floor(low/d), 1, n)):Int(clamp(ceil(high/d)+1, 1, n))
+end
+
 Base.@propagate_inbounds _planar_raster_crossing(xs,ys,v,k,xc)=
     ys[k]+(ys[v]-ys[k])*(xc-xs[k])/(xs[v]-xs[k])
 
@@ -211,44 +217,40 @@ function rasterize_poly!(sheet::Union{SheetLevel,VolLevel}, grid::CellGrid,
         throw(ArgumentError("polygon needs >= 3 vertices"))
     all(isfinite, xs) && all(isfinite, ys) ||
         throw(ArgumentError("polygon vertices must be finite"))
-    # Most columns have two or four crossings. Keep their intercepts in a
-    # fixed tuple, avoiding repeated division per cell.
-    # More complicated columns retain the same unrestricted parity rule.
+    # Most columns have few crossings. Keep their intercepts in a fixed tuple,
+    # avoiding repeated division per cell. More complicated columns use a list.
     z=zero(grid.dy*(ys[1]-ys[1])+(xs[1]-xs[1]))
-    @inbounds for i in 1:grid.nx
+    rows=_planar_cell_range(grid,2,extrema(ys)...)
+    @inbounds for i in _planar_cell_range(grid,1,extrema(xs)...)
         xc=_planar_sample(grid,1,i);count=0;k=nv
-        crossings=(z,z,z,z)
+        crossings=(z,z,z,z,z,z,z,z)
         for v in 1:nv
             if (xs[v]>xc)!=(xs[k]>xc)
-                count+=1;count>4 && break
-                value=_planar_raster_crossing(xs,ys,v,k,xc)
-                crossings=count==1 ? (value,z,z,z) :
-                    count==2 ? (crossings[1],value,z,z) :
-                    count==3 ? (crossings[1],crossings[2],value,z) :
-                        (crossings[1],crossings[2],crossings[3],value)
+                count+=1;count>8 && break
+                crossings=Base.setindex(crossings,_planar_raster_crossing(xs,ys,v,k,xc),count)
             end
             k=v
         end
         iszero(count) && continue
-        if count<=4
-            for j in 1:grid.ny
+        if count<=8
+            for j in rows
                 yc=_planar_sample(grid,2,j)
                 inside=xor(yc<crossings[1],yc<crossings[2],yc<crossings[3],yc<crossings[4])
+                count>4 && (inside=xor(inside,yc<crossings[5],yc<crossings[6],yc<crossings[7],yc<crossings[8]))
                 inside && (sheet.mask[i,j]=true)
             end
             continue
         end
-        for j in 1:grid.ny
+        list=typeof(z)[];k=nv
+        for v in 1:nv
+            (xs[v]>xc)!=(xs[k]>xc) && push!(list,_planar_raster_crossing(xs,ys,v,k,xc))
+            k=v
+        end
+        sort!(list);below=0
+        for j in rows
             yc=_planar_sample(grid,2,j)
-            inside = false
-            k = nv
-            for v in 1:nv
-                if (xs[v] > xc) != (xs[k] > xc)
-                    yc<_planar_raster_crossing(xs,ys,v,k,xc) && (inside=!inside)
-                end
-                k = v
-            end
-            inside && (sheet.mask[i, j] = true)
+            while below<length(list) && list[below+1]<=yc;below+=1;end
+            isodd(below) && (sheet.mask[i,j]=true)
         end
     end
     return sheet
