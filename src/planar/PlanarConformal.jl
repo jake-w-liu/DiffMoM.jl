@@ -34,6 +34,18 @@ const _PLANAR_CONFORMAL_ORIENTATION_BITS =
     # Geometry predicates retain the exact sign of the input Float64
     # coordinates when an edge is collinear or nearly collinear.
     (ax==bx==cx || ay==by==cy) && return 0.0
+    # Neighbors in a mesh often lie on one line up to rounding, such as the
+    # halves of a sloped edge. If the four differences are exact, so are the
+    # two products with their rounding errors. When these four numbers add up
+    # in one rounding, the sum is the exact value without wide arithmetic.
+    p,q=x1*y2,y1*x2
+    exact_difference(a,b,d)=iszero(_sonnet_geovar_sum_error(a,-b,d))
+    if 1e-280<min(abs(p),abs(q)) && max(abs(p),abs(q))<Inf &&
+            exact_difference(bx,ax,x1) && exact_difference(by,ay,y1) &&
+            exact_difference(cx,ax,x2) && exact_difference(cy,ay,y2)
+        ep,eq=fma(x1,y2,-p),fma(y1,x2,-q);high,low=p-q,ep-eq
+        exact_difference(p,q,high) && exact_difference(ep,eq,low) && return high+low
+    end
     return setprecision(BigFloat,_PLANAR_CONFORMAL_ORIENTATION_BITS) do
         exact=(BigFloat(bx)-BigFloat(ax))*(BigFloat(cy)-BigFloat(ay))-
             (BigFloat(by)-BigFloat(ay))*(BigFloat(cx)-BigFloat(ax))
@@ -86,7 +98,7 @@ function PlanarConformalMesh(vertices::AbstractMatrix{<:Real},triangles::Abstrac
     nv,nt=size(vertices,2),size(triangles,2)
     est=_checked_payload_sum("conformal mesh",_planar_conformal_exact_workspace(),
         _checked_array_payload_bytes(Float64,2,nv),
-        _checked_array_payload_bytes(Int,7,nt),_checked_array_payload_bytes(Float64,nt),
+        _checked_array_payload_bytes(Int,8,nt),_checked_array_payload_bytes(Float64,3,nt),
         _checked_array_payload_bytes(Int,2,nv))
     _enforce_payload_limit(est,max_bytes,"conformal mesh","max_bytes")
     all(isfinite,vertices) && all(i->1<=i<=nv,triangles) ||
@@ -116,8 +128,17 @@ function PlanarConformalMesh(vertices::AbstractMatrix{<:Real},triangles::Abstrac
             edges[edge]<=2 || throw(ArgumentError("nonmanifold triangle edge"))
         end
     end
-    for t in 1:nt,u in t+1:nt
-        levels[t]==levels[u] && _planar_check_triangle_pair(v,view(tris,:,t),view(tris,:,u))
+    # Two triangles can only touch if their ranges along the longer side of the
+    # mesh overlap.
+    axis=argmax(d->maximum(view(v,d,:))-minimum(view(v,d,:)),1:2)
+    low=[minimum(i->v[axis,i],view(tris,:,t)) for t in 1:nt];high=[maximum(i->v[axis,i],view(tris,:,t)) for t in 1:nt]
+    order=sortperm(low)
+    for i in 1:nt
+        t=order[i]
+        for k in i+1:nt
+            u=order[k];low[u]>high[t] && break
+            levels[t]==levels[u] && _planar_check_triangle_pair(v,view(tris,:,t),view(tris,:,u))
+        end
     end
     return PlanarConformalMesh(v,Matrix{Int}(tris),levels,areas)
 end

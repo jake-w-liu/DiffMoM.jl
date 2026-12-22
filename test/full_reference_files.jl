@@ -167,6 +167,7 @@ const FULL_REFERENCE_BEFORE_CORE = [
     "test_planar_hybrid.jl",
     "test_planar_complex_references.jl",
     "test_planar_conformal_layout.jl",
+    "test_planar_conformal_meshing.jl",
     "test_planar_conformal_contact_rounding.jl",
     "test_planar_sonnet_conformal.jl",
     "test_planar_integration.jl",
