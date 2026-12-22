@@ -70,10 +70,13 @@ end
 # width times this slope counts such triangles across the box. With less than
 # one mode for each, the charges of neighbouring triangles look alike and the
 # matrix is singular. Needles are followed up to eight times the mean count.
+# The triangles need at least the modes that they get without the grid, which
+# resolve the ports.
 function _planar_hybrid_modes(prob::PlanarHybridProblem)
     mesh=prob.conformal.mesh;n=length(mesh.areas);box=(prob.stack.a,prob.stack.b)
     cells=(prob.bulk.grid.nx,prob.bulk.grid.ny)
     n==0 && return 2 .*cells
+    alone=_planar_conformal_mode_counts(prob.conformal)
     return ntuple(2) do k
         total=largest=0.
         for t in 1:n
@@ -81,7 +84,7 @@ function _planar_hybrid_modes(prob::PlanarHybridProblem)
             count=box[k]*(hi-lo)/2mesh.areas[t]
             total+=count;largest=max(largest,count)
         end
-        max(2cells[k],ceil(Int,clamp(largest,2total/n,8total/n)-1e-6))
+        max(2cells[k],alone[k],ceil(Int,clamp(largest,2total/n,8total/n)-1e-6))
     end
 end
 
