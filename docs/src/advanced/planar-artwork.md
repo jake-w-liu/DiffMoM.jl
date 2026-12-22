@@ -22,7 +22,10 @@ attributes, inch/mm units, leading/trailing zero suppression and legacy
 incremental coordinates. Macro and standard aperture holes are transparent:
 they preserve objects underneath. Aperture blocks append ordered image
 operations, so clear objects in a block erase earlier image copper; flashing
-a block under clear polarity toggles every contained object's polarity.
+a block under clear polarity toggles every contained object's polarity. Step
+and repeat copies the block along Y first and then along X. The deprecated
+forms are read too: `SRX1Y1` in the header or at the end of a repeat, a new
+`SR` inside an open one, and an open repeat at the end of the file.
 
 Negative images are complemented over the explicitly selected analysis
 window. Legacy MI/SF/OF/IR transforms execute in the required order,

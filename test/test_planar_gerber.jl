@@ -154,3 +154,24 @@ end
         @test _gerber_member(disc,2.54radius*cos(angle),2.54radius*sin(angle))==(radius<1)
     end
 end
+
+@testset "Gerber step and repeat order and deprecated forms" begin
+    # The same picture with every flash written out, copies along Y first.
+    apertures="%ADD10R,1X1*%%ADD11R,1.5X1*%"
+    flash(code,x,y)=code*"*X$(round(Int,1e6x))Y$(round(Int,1e6y))D03*"
+    block(x,y)="%LPD*%"*flash("D10",x-.7,y)*"%LPC*%"*flash("D11",x+.6,y-.8)
+    repeated=_test_gerber_text(apertures*"%SRX3Y3I1J1*%"*block(0,0)*"%SR*%M02*")
+    listed=_test_gerber_text(apertures*join(block(x,y) for x in 0:2 for y in 0:2)*"M02*")
+    grid=CellGrid(5e-3,5e-3,97,97);masks(doc)=artwork_cell_masks(doc,grid;offset=(1.6e-3,1.6e-3))["metal"]
+    @test masks(repeated)==masks(listed)
+    @test _gerber_member(repeated,.3,.1)
+    centers(body)=[round.(500 .*(o.bounds[1]+o.bounds[2],o.bounds[3]+o.bounds[4]);digits=6) for
+        o in _test_gerber_text("%ADD10C,1*%"*body*"M02*").objects]
+    dot="D10*X0Y0D03*"
+    @test centers("%SRX1Y1I0J0*%"*dot)==[(0,0)]
+    @test centers("%SRX2Y1I2J0*%"*dot*"%SRX1Y1I0J0*%"*dot)==[(0,0),(2,0),(0,0)]
+    @test centers("%SRX2Y1I2J0*%"*dot*"%SRX1Y2I0J3*%"*dot)==[(0,0),(2,0),(0,0),(0,3)]
+    @test_throws ArgumentError centers("%ABD20*%%SRX2Y1I2J0*%"*dot*"%SR*%%AB*%")
+    @test_throws ArgumentError centers("%ABD20*%"*dot)
+    @test_throws ArgumentError centers("%SRX2Y1I2J0*%G36*X0Y0D02*X1000000Y0D01*")
+end

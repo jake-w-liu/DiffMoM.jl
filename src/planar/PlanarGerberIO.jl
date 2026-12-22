@@ -263,7 +263,9 @@ function read_gerber(path::AbstractString;layer::AbstractString=splitext(basenam
         else
             count=BigInt(context.nx)*context.ny*length(context.objects)
             count<=max_objects || throw(ArgumentError("Gerber repeat exceeds max_objects"))
-            for j in 0:context.ny-1,i in 0:context.nx-1,object in context.objects
+            # Copies along Y come first. The order shows where a clear object
+            # of one copy meets a dark object of another.
+            for i in 0:context.nx-1,j in 0:context.ny-1,object in context.objects
                 emit(_artwork_transform(object.shape;origin=(i*context.dx,j*context.dy)),object.dark,object.attributes)
             end
         end
@@ -352,12 +354,16 @@ function read_gerber(path::AbstractString;layer::AbstractString=splitext(basenam
                 if command=="SR"
                     close_context(:sr)
                 else
-                    any(c->c.kind in (:sr,:ab),contexts) && throw(ArgumentError("Gerber repeat cannot nest or appear inside an aperture block"))
+                    any(c->c.kind==:ab,contexts) && throw(ArgumentError("Gerber repeat cannot appear inside an aperture block"))
                     m=match(r"^SRX(\d+)Y(\d+)I([+\-\d.eE]+)J([+\-\d.eE]+)$",command)
                     m!==nothing && unit>0 || throw(ArgumentError("invalid Gerber repeat"))
                     nx,ny=parse(Int,m[1]),parse(Int,m[2]);nx>0 && ny>0 || throw(ArgumentError("nonpositive repeat count"))
                     dx,dy=parse(Float64,m[3])*unit,parse(Float64,m[4])*unit
                     all(isfinite,(dx,dy)) || throw(ArgumentError("nonfinite Gerber repeat step"))
+                    # Deprecated forms: a new repeat ends the open one, and a
+                    # single copy (often in the header) is no repeat at all.
+                    isempty(contexts) || close_context(:sr)
+                    nx==1 && ny==1 && continue
                     push!(contexts,(kind=:sr,nx=nx,ny=ny,dx=dx,dy=dy,objects=PlanarArtworkObject[]))
                 end
             elseif command in ("LPD","LPC")
@@ -393,6 +399,7 @@ function read_gerber(path::AbstractString;layer::AbstractString=splitext(basenam
             elseif command in ("G74","G75")
                 single=command=="G74"
             elseif command in ("M02","M00")
+                !region && !isempty(contexts) && contexts[end].kind==:sr && close_context(:sr)
                 !region && isempty(contexts) || throw(ArgumentError("unclosed Gerber region/block"));finished=true
             elseif command=="M01"
                 continue
