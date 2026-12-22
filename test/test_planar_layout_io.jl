@@ -185,6 +185,18 @@ end
         "0\nVERTEX\n8\nCu\n10\n2\n"*layout_test_vertex(2,2)*"0\nSEQEND\n")
 end
 
+@testset "DXF comments, blank last lines and repeated points" begin
+    square=[0 1 1 0;0 0 1 1]
+    plain=layout_test_dxf(layout_test_polyline(square))
+    vertices(text)=only(layout_test_read(read_dxf,text).polygons).vertices
+    @test vertices(plain*"\n")==vertices(plain*"\n  \n")==vertices(plain)
+    @test vertices("999\nwritten by hand\n"*replace(plain,"ENTITIES\n"=>"ENTITIES\n999\nmetal\n"))==vertices(plain)
+    @test_throws ArgumentError layout_test_read(read_dxf,plain*"0\n")
+    # A closed wide line may give its first point again at the end.
+    wide(points)=[p.vertices for p in layout_test_polygons(layout_test_polyline(points;fields="43\n0.1\n"))]
+    @test Set(wide(square[:,[1,2,3,4,1]]))==Set(wide(square))
+end
+
 @testset "GDSII/DXF physical layout import" begin
     mktempdir() do dir
         file=layout_test_gds(joinpath(dir,"line.gds"))

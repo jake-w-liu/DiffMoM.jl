@@ -274,8 +274,11 @@ end
 
 function _dxf_pairs(path,max_bytes)
     filesize(path)<=max_bytes || throw(ArgumentError("DXF file exceeds max_bytes"))
-    lines=readlines(path); iseven(length(lines)) || throw(ArgumentError("truncated ASCII DXF code/value pair"))
-    return [(parse(Int,strip(lines[i])),strip(lines[i+1])) for i in 1:2:length(lines)]
+    lines=readlines(path)
+    while !isempty(lines) && all(isspace,lines[end]); pop!(lines); end
+    iseven(length(lines)) || throw(ArgumentError("truncated ASCII DXF code/value pair"))
+    pairs=[(parse(Int,strip(lines[i])),strip(lines[i+1])) for i in 1:2:length(lines)]
+    return filter!(p->p[1]!=999,pairs) # comments
 end
 function _dxf_entities(pairs)
     rows=Vector{Tuple{Int,String}}[]; row=Tuple{Int,String}[]
