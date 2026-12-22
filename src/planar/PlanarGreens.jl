@@ -489,7 +489,8 @@ function _planar_mode_voltages!(vte::AbstractMatrix,
         kc2 = kx * kx + ky * ky
         # norm^2 factors: PMC swaps the TE/TM sin/cos parities.  A zero
         # norm marks a non-existent mode (PEC TM needs m,n >= 1; PMC TE
-        # needs m,n >= 1 and PMC TM drops only the uniform (0,0) mode).
+        # needs m,n >= 1; the uniform PMC mode (0,0) has E_z only and acts
+        # between z-directed currents of one layer).
         nte2, ntm2 = if pec
             (ky * ky * mg.ic[m] * mg.js[n] +
              kx * kx * mg.is[m] * mg.jc[n],
@@ -537,9 +538,18 @@ function _planar_mode_voltages!(vte::AbstractMatrix,
                     (_is_vol_elem(s) || s >= 0) ?
                     _elem_pair_pol(f, s, casc_te, vsts,
                         volsts_te, nte2, 0.0) : 0.0im
-                vtm[c, pi_] = tm_ok ?
-                    _elem_pair_pol(f, s, casc_tm, vsts,
-                        volsts_tm, ntm2, n3_2) : 0.0im
+                zf, zs = _is_via_elem(f), _is_via_elem(s)
+                vtm[c, pi_] = if tm_ok
+                    # on PMC walls E_z = cos*cos, whose gradient is minus the
+                    # sheet weight (kx*sin*cos, ky*cos*sin)
+                    v = _elem_pair_pol(f, s, casc_tm, vsts,
+                        volsts_tm, ntm2, n3_2)
+                    !pec && zf != zs ? -v : v
+                elseif !pec && kc2 == 0.0 && zf && zs
+                    _via_uniform_kern(f, s, stack, omega, n3_2)
+                else
+                    0.0im
+                end
             end
         end
     end

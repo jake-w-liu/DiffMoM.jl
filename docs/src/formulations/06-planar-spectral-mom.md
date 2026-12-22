@@ -37,11 +37,15 @@ transverse modal E field is
 `(kx cos sin, ky sin cos)`, while on `WALL_PMC` walls every sin/cos factor
 swaps.  Consequently the PMC box loses the TE modes with `m = 0` or
 `n = 0` (their `H_z = sin*sin` needs both indices) but gains the TM modes
-on the `m = 0` / `n = 0` axes (`E_z = cos*cos`, only the uniform `(0,0)`
-mode — which has no transverse E — is excluded).  The modal norms, basis
-transforms, and the wall half-rooftop transforms all follow the wall
-parity; wall-port half rooftops on `WALL_PMC` transform with the one-sided
-sin kernel `Hs(k,h) = (k h - sin(k h)) / (k^2 h)` instead of `Hc`.
+on the `m = 0` / `n = 0` axes (`E_z = cos*cos`).  The uniform `(0,0)` mode
+has no transverse E, so sheets do not excite it; it carries the uniform
+`E_z = -J_z/(i*omega*eps_z)` of via and brick currents.  The gradient of
+`cos*cos` is `-(kx sin cos, ky cos sin)`, which turns the sign of every
+reaction between a horizontal and a vertical current relative to PEC walls.
+The modal norms, basis transforms, and the wall half-rooftop transforms all
+follow the wall parity; wall-port half rooftops on `WALL_PMC` transform with
+the one-sided sin kernel `Hs(k,h) = (k h - sin(k h)) / (k^2 h)` instead of
+`Hc`.
 
 A layer may be uniaxial with optic axis along `z` (common for laminated
 substrates and woven dielectrics): `PlanarLayer(epsr, mur, d; epsr_z, mur_z)`

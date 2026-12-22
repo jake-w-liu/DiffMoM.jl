@@ -436,6 +436,17 @@ end
     return -1im * sta.coef * m / (stb.om_eps_z * n3_2)
 end
 
+# Uniform mode of a box with magnetic sidewalls.  It has no transverse
+# field, so a z-directed current meets only its own E_z = -J_z/(i*omega*eps_z).
+@inline function _via_uniform_kern(f::Int, s::Int, stack::PlanarStackup,
+        omega::Number, n3_2::Float64)
+    j = _via_elem_layer(f)
+    layer = stack.layers[j]
+    overlap = _via_overlap(_via_elem_kind(f), _via_elem_kind(s), layer.thickness)
+    return (j == _via_elem_layer(s)) * -1im * overlap /
+        (omega * layer.epsr_z * _EPS0 * n3_2)
+end
+
 @inline function _via_current_prop_up(c::PlanarCascade{T}, v::T,
         s::Int, f::Int) where {T}
     for l in s+1:f
