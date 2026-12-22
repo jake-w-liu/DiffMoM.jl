@@ -414,7 +414,7 @@ The standard reference triangle $\hat{T}$ is defined by vertices $(0,0)$, $(1,0)
 \int_{\hat{T}} f(\xi,\eta)\,d\xi d\eta \approx \sum_{q=1}^{N_q} w_q f(\xi_q,\eta_q)
 ```
 
-integrates polynomials of a certain degree exactly. The package provides several rules with different numbers of points and degrees of precision. Note that `tri_quad_rule` requires an explicit `order` argument (e.g., `tri_quad_rule(3)`). The default in `assemble_Z_efie` is `quad_order=3`, which gives a 3-point rule. Higher-order rules (e.g., `tri_quad_rule(7)` for a 7-point rule) integrate polynomials up to higher degrees exactly, which can improve accuracy for EFIE integrals involving smooth basis functions and the Green's function. Supported orders are 1, 3, 4, and 7.
+integrates polynomials of a certain degree exactly. The package provides several rules with different numbers of points and degrees of precision. Note that `tri_quad_rule` requires an explicit `order` argument (e.g., `tri_quad_rule(3)`). The default in `assemble_Z_efie` is `quad_order=3`, which gives a 3-point rule. Higher-order rules (e.g., `tri_quad_rule(7)` for a 7-point rule) integrate polynomials up to higher degrees exactly, which can improve accuracy for EFIE integrals involving smooth basis functions and the Green's function. Supported orders are 1, 3, 4, 7, 28, and 112. The last two apply the 7-point rule to 4 or 16 equal parts of the triangle. They sample the integrand more densely, but the degree of the polynomials that they integrate exactly stays the same.
 
 ### 5.2 Mapping to Physical Triangles
 
