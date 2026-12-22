@@ -315,9 +315,14 @@ Validate candidate values against a dense reference where practical, or against
 a tighter ACA build and the final observable otherwise.
 
 The maximum rank `max_rank` (default 50) bounds work and storage for each
-low-rank block. Reaching the bound before the tolerance is met emits a warning;
-increase the limit, loosen the tolerance, or revise the partition only after
-checking the resulting operator error.
+low-rank block. Large blocks can reach the bound before they meet the tolerance.
+Every operator with such blocks gives one warning, and `solve_scattering` also
+returns it in `result.warnings`. The operator keeps the number of these blocks in
+`rank_limited_blocks` and the relative size of their last terms in
+`rank_limited_error`, which estimates the error of the block. The GMRES residual
+does not show this error, because it refers to the compressed matrix. Increase the
+limit, loosen the tolerance, or revise the partition after checking the resulting
+operator error.
 
 ---
 
@@ -422,6 +427,8 @@ struct ACAOperator{TC} <: AbstractMatrix{ComplexF64}
     N::Int                             # matrix dimension
     workspace::ACAWorkspace            # reusable, lock-protected buffers
     extreme_operator_factor::Bool      # exceptional-product routing
+    rank_limited_blocks::Int           # blocks that ended at max_rank above the tolerance
+    rank_limited_error::Float64        # largest relative size of their last terms
 end
 ```
 

@@ -355,10 +355,13 @@ function solve_scattering(mesh::TriMesh, freq_hz::Real, excitation;
     end
     verbose && println("  Assembly: $(round(t_assembly, digits=3)) s")
 
-    if selected_method == :aca_gmres && verbose
+    if selected_method == :aca_gmres
         n_dense = length(A_aca.dense_blocks)
         n_lr = length(A_aca.lowrank_blocks)
-        println("  ACA: $n_dense dense blocks, $n_lr low-rank blocks")
+        verbose && println("  ACA: $n_dense dense blocks, $n_lr low-rank blocks")
+        A_aca.rank_limited_blocks > 0 && push!(warnings, _aca_rank_limit_message(
+            A_aca.rank_limited_blocks, n_lr, A_aca.rank_limited_error,
+            aca_tol, aca_max_rank))
     end
 
     # ── Step 6: Preconditioner ──

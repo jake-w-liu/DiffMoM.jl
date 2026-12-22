@@ -171,6 +171,10 @@ struct ACAOperator{TC<:_PECKernelCache} <: AbstractMatrix{ComplexF64}
     N::Int
     workspace::ACAWorkspace
     extreme_operator_factor::Bool
+    # Low-rank blocks that ended at `max_rank` above the tolerance, and the largest
+    # relative size of their last rank-one term.
+    rank_limited_blocks::Int
+    rank_limited_error::Float64
 end
 
 
@@ -180,10 +184,13 @@ ACAOperator{TC}(
         dense_blocks::Vector{DenseBlock},
         lowrank_blocks::Vector{LowRankBlock},
         N::Int,
-        workspace::ACAWorkspace) where {TC<:_PECKernelCache} =
+        workspace::ACAWorkspace,
+        rank_limited_blocks::Int=0,
+        rank_limited_error::Float64=0.0) where {TC<:_PECKernelCache} =
     ACAOperator{TC}(
         cache, tree, dense_blocks, lowrank_blocks, N, workspace,
-        _aca_blocks_have_extreme_factor(dense_blocks, lowrank_blocks))
+        _aca_blocks_have_extreme_factor(dense_blocks, lowrank_blocks),
+        rank_limited_blocks, rank_limited_error)
 
 ACAOperator(
         cache::TC,
@@ -413,7 +420,8 @@ Compute a low-rank approximation of the sub-block Z[row_indices, col_indices]
 using partially-pivoted Adaptive Cross Approximation.
 
 Returns `(U, V)` where the approximation is `U * V'`, with
-`U` of size `(m, k)` and `V` of size `(n, k)`.
+`U` of size `(m, k)` and `V` of size `(n, k)`. A warning tells if `max_rank`
+is reached before the tolerance `tol`.
 """
 function aca_lowrank(cache::_PECKernelCache,
                      row_indices::AbstractVector{Int},
@@ -422,6 +430,25 @@ function aca_lowrank(cache::_PECKernelCache,
                      max_rank::Int=50,
                      max_output_bytes::Integer=
                          _default_max_dense_payload_bytes())
+    U, V, remainder = _aca_lowrank(
+        cache, row_indices, col_indices, tol, max_rank, max_output_bytes)
+    remainder > 0.0 && @warn _aca_rank_limit_message(1, 1, remainder, tol, max_rank)
+    return U, V
+end
+
+function _aca_rank_limit_message(limited, blocks, remainder, tol, max_rank)
+    return "ACA reached max_rank=$max_rank in $limited of $blocks low-rank blocks " *
+           "before the tolerance $tol. The last terms still had a relative size of up " *
+           "to $(round(remainder; sigdigits=2)). Increase max_rank for a more accurate " *
+           "matrix."
+end
+
+# The factors and the relative size of the last rank-one term if `max_rank` ended the
+# iteration, or zero if the block met the tolerance.
+function _aca_lowrank(cache::_PECKernelCache,
+                      row_indices::AbstractVector{Int},
+                      col_indices::AbstractVector{Int},
+                      tol::Float64, max_rank::Int, max_output_bytes::Integer)
     _validate_aca_options(tol, max_rank)
     m = length(row_indices)
     n = length(col_indices)
@@ -466,7 +493,7 @@ function aca_lowrank(cache::_PECKernelCache,
 
     # Start with the first row
     pivot_row = 1
-    converged = false
+    remainder = 0.0
 
     for k in 1:max_rank
         row_vec = Vector{ComplexF64}(undef, n)
@@ -589,10 +616,8 @@ function aca_lowrank(cache::_PECKernelCache,
             frob_sq_scaled, 0.0)  # guard against roundoff below zero
 
         # Convergence check
-        if term_ratio < tol * sqrt(frob_sq_scaled)
-            converged = true
-            break
-        end
+        term_ratio < tol * sqrt(frob_sq_scaled) && break
+        k == max_rank < full_rank && (remainder = term_ratio / sqrt(frob_sq_scaled))
 
         # Choose next pivot row: row with max |u_k| among unused rows
         next_row = 0
@@ -614,14 +639,9 @@ function aca_lowrank(cache::_PECKernelCache,
         pivot_row = next_row
     end
 
-    if !converged && length(U_cols) == max_rank && max_rank < full_rank
-        @warn "ACA reached max_rank=$max_rank without meeting tolerance tol=$tol; " *
-              "the low-rank block may be inaccurate — increase max_rank or loosen tol." maxlog=1
-    end
-
     rank = length(U_cols)
     if rank == 0
-        return zeros(ComplexF64, m, 0), zeros(ComplexF64, n, 0)
+        return zeros(ComplexF64, m, 0), zeros(ComplexF64, n, 0), 0.0
     end
 
     U = Matrix{ComplexF64}(undef, m, rank)
@@ -631,7 +651,7 @@ function aca_lowrank(cache::_PECKernelCache,
         V[:, kk] = V_cols[kk]
     end
 
-    return U, V
+    return U, V, remainder
 end
 
 # ─── Batched dense block fill ────────────────────────────────────
@@ -867,7 +887,9 @@ Dense blocks use triangle-pair batched Green's function evaluation for
 - `leaf_size=64`: cluster tree leaf size
 - `eta=1.5`: admissibility parameter
 - `aca_tol=1e-6`: ACA convergence tolerance
-- `max_rank=50`: maximum rank for low-rank blocks
+- `max_rank=50`: maximum rank for low-rank blocks. A warning tells how many blocks
+  reached it before `aca_tol`; the operator keeps this number in
+  `rank_limited_blocks` and the size of their last terms in `rank_limited_error`
 - `quad_order=3`: quadrature order for EFIE entries
 - `eta0=376.730313668`: free-space impedance
 - `formulation=:efie`: compressed operator, `:efie`, `:mfie`, or `:cfie`
@@ -996,6 +1018,7 @@ function build_aca_operator(mesh::TriMesh, rwg::RWGData, k;
 
     # Phase 2: process blocks in parallel
     results = Vector{Union{DenseBlock, LowRankBlock}}(undef, length(tasks))
+    remainders = zeros(length(tasks))
     Threads.@threads for i in eachindex(tasks)
         task = tasks[i]
         rn = tree.nodes[task.row_node]
@@ -1012,9 +1035,9 @@ function build_aca_operator(mesh::TriMesh, rwg::RWGData, k;
             results[i] = DenseBlock(rn.indices, cn.indices, data)
         else
             try
-                U, V = aca_lowrank(cache, row_indices, col_indices;
-                                   tol=aca_tol, max_rank=max_rank,
-                                   max_output_bytes=max_storage_bytes)
+                U, V, remainders[i] = _aca_lowrank(
+                    cache, row_indices, col_indices,
+                    aca_tol, max_rank, max_storage_bytes)
                 results[i] = LowRankBlock(rn.indices, cn.indices, U, V)
             catch error
                 if error isa OverflowError &&
@@ -1087,12 +1110,18 @@ function build_aca_operator(mesh::TriMesh, rwg::RWGData, k;
         end
     end
 
+    limited = count(>(0.0), remainders)
+    remainder = maximum(remainders; init=0.0)
+    limited > 0 && @warn _aca_rank_limit_message(
+        limited, length(lowrank_blocks), remainder, aca_tol, max_rank)
+
     workspace_rank = isempty(lowrank_blocks) ?
         0 : maximum(size(block.U, 2) for block in lowrank_blocks)
     ws = ACAWorkspace(Vector{ComplexF64}(undef, N),
                        zeros(ComplexF64, N),
                        Vector{ComplexF64}(undef, max(workspace_rank, 1)))
-    return ACAOperator{typeof(cache)}(cache, tree, dense_blocks, lowrank_blocks, N, ws)
+    return ACAOperator{typeof(cache)}(cache, tree, dense_blocks, lowrank_blocks, N, ws,
+                                      limited, remainder)
 end
 
 # ─── Matvec ───────────────────────────────────────────────────────

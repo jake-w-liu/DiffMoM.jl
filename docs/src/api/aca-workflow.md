@@ -44,7 +44,7 @@ The main accuracy controls are:
 | `leaf_size` | Sets the target leaf size in the cluster tree |
 | `eta` | Controls geometric block admissibility |
 | `aca_tol` | Sets the low-rank stopping tolerance |
-| `max_rank` | Caps the rank retained in one admissible block |
+| `max_rank` | Caps the rank retained in one admissible block; a warning tells how many blocks reached it before `aca_tol` |
 | `quad_order` | Selects the triangle quadrature used for EFIE entries |
 
 Resource keywords bound the cluster tree, block enumeration, persistent block

@@ -20,6 +20,43 @@ using Test, LinearAlgebra
     @test compressed.gmres_residual <= 1e-9
 end
 
+@testset "Every operator reports blocks that reach the rank limit" begin
+    # Two parallel plates of one wavelength and a rank that is far too small
+    plate = make_rect_plate(1.0, 1.0, 8, 8)
+    points = size(plate.xyz, 2)
+    mesh = TriMesh(hcat(plate.xyz, plate.xyz .+ [0.0, 0.0, 1.0]),
+                   hcat(plate.tri, plate.tri .+ points))
+    rwg = build_rwg(mesh)
+    dense = assemble_Z_efie(mesh, rwg, 2pi)
+    build(; kwargs...) = build_aca_operator(mesh, rwg, 2pi; leaf_size=32, kwargs...)
+    block_error(A, block) = let rows = A.tree.perm[block.row_range],
+                                cols = A.tree.perm[block.col_range]
+        norm(block.U * block.V' - dense[rows, cols]) / norm(dense[rows, cols])
+    end
+    message = r"^ACA reached max_rank=6 in \d+ of \d+ low-rank blocks"
+    for repetition in 1:2
+        A = @test_logs (:warn, message) build(max_rank=6)
+        errors = [block_error(A, block) for block in A.lowrank_blocks]
+        @test A.rank_limited_blocks >= count(>(1e-4), errors) > 0
+        @test maximum(errors) / 10 < A.rank_limited_error < 10maximum(errors)
+    end
+    A = @test_logs build(max_rank=200)
+    @test A.rank_limited_blocks == 0 && iszero(A.rank_limited_error)
+    @test maximum(block -> block_error(A, block), A.lowrank_blocks) < 1e-4
+    # A block of full rank is exact and gives no warning.
+    @test_logs aca_lowrank(A.cache, 1:4, rwg.nedges .- (0:3); tol=1e-14, max_rank=4)
+    @test_logs (:warn, r"^ACA reached max_rank=3 in 1 of 1") aca_lowrank(
+        A.cache, 1:4, rwg.nedges .- (0:3); tol=1e-14, max_rank=3)
+
+    wave = make_plane_wave(Vec3(0.0, 0.0, -2pi), 1.0, Vec3(1.0, 0.0, 0.0))
+    solve(rank) = solve_scattering(mesh, 299792458.0, wave;
+        method=:aca_gmres, aca_leaf_size=32, aca_max_rank=rank,
+        check_resolution=false, verbose=false)
+    limited = @test_logs (:warn, message) solve(6)
+    @test occursin(message, only(limited.warnings))
+    @test isempty(solve(200).warnings)
+end
+
 @testset "batched ACA canonical entry order" begin
     mesh = make_rect_plate(0.08, 0.06, 2, 2)
     rwg = build_rwg(mesh)
