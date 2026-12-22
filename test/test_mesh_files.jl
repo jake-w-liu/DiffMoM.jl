@@ -43,4 +43,20 @@ obj_vertices(xyz) = join("v $(join(point, ' '))\n" for point in eachcol(xyz))
     repaired = repair_mesh_for_simulation(doubled).mesh
     @test sum(triangle_area(repaired, t) for t in 1:ntriangles(repaired)) ≈ 1
 end
+
+@testset "A byte-order mark does not hide the first record" begin
+    # The last vertex is not used, so a lost first vertex would shift all faces.
+    obj = "v 0 0 0\nv 1 0 0\nv 1 1 0\nv 0 1 0\nv 5 5 5\nf 1 2 3\nf 1 3 4\n"
+    stl = "solid a\nfacet normal 0 0 1\nouter loop\nvertex 0 0 0\nvertex 1 0 0\n" *
+          "vertex 0 1 0\nendloop\nendfacet\nendsolid a\n"
+    msh = "\$MeshFormat\n2.2 0 8\n\$EndMeshFormat\n\$Nodes\n3\n1 0 0 0\n2 1 0 0\n3 0 1 0\n" *
+          "\$EndNodes\n\$Elements\n1\n1 2 0 1 2 3\n\$EndElements\n"
+    for (name, text) in (("a.obj", obj), ("a.stl", stl), ("a.msh", msh))
+        plain = read_text(read_mesh, name, text)
+        marked = read_text(read_mesh, name, "\ufeff" * text)
+        @test marked.xyz == plain.xyz
+        @test marked.tri == plain.tri
+    end
+    @test_throws "no vertices" read_text(read_obj_mesh, "empty.obj", "\ufeff")
+end
 end

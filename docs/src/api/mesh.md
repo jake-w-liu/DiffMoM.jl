@@ -24,7 +24,8 @@ and the input-size limit for both encodings. Limits must be positive
 integers. They are checked before the corresponding count-sized output
 allocation; streaming readers also enforce counts while records are parsed.
 `max_line_bytes` counts parsed content bytes and excludes either an LF or
-CRLF line terminator.
+CRLF line terminator. A UTF-8 byte-order mark at the start of a text file is
+skipped.
 
 ### `make_rect_plate(Lx, Ly, Nx, Ny)`
 

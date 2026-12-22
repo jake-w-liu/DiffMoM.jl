@@ -236,11 +236,15 @@ end
         return false
     end
     requested = min(length(reader.buffer), remaining)
+    at_start = iszero(reader.bytes_read)
     bytes_read = readbytes!(reader.io, reader.buffer, requested)
-    reader.buffer_position = 1
+    # Some editors put a byte-order mark before the first record.
+    has_mark = at_start && bytes_read >= 3 &&
+        view(reader.buffer, 1:3) == codeunits("\ufeff")
+    reader.buffer_position = has_mark ? 4 : 1
     reader.buffer_length = bytes_read
     reader.bytes_read = Base.Checked.checked_add(reader.bytes_read, bytes_read)
-    return bytes_read > 0
+    return reader.buffer_position <= bytes_read
 end
 
 function Base.eof(reader::_BoundedMeshTextIO)
