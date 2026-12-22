@@ -2086,6 +2086,76 @@ function _cluster_exact_centers(
     return xyz
 end
 
+function _open_edge_vertices(mesh::TriMesh)
+    edge_counts = Dict{NTuple{2,Int},Int}()
+    for triangle in 1:ntriangles(mesh), (i, j) in ((1, 2), (2, 3), (3, 1))
+        edge = minmax(mesh.tri[i, triangle], mesh.tri[j, triangle])
+        edge_counts[edge] = get(edge_counts, edge, 0) + 1
+    end
+    on_open_edge = falses(nvertices(mesh))
+    for ((first, second), count) in edge_counts
+        count == 1 && (on_open_edge[first] = on_open_edge[second] = true)
+    end
+    return on_open_edge
+end
+
+# Give every connected piece of the surface in a cell its own number, so that
+# the two sides of a thin plate do not become one. Vertices on open edges stay
+# together within a cell, which closes the seams between separate surfaces.
+function _separate_cluster_sheets!(
+        cluster_ids::Vector{Int}, mesh::TriMesh, on_open_edge::BitVector)
+    parent = collect(eachindex(cluster_ids))
+    function piece(vertex)
+        while parent[vertex] != vertex
+            parent[vertex] = parent[parent[vertex]]
+            vertex = parent[vertex]
+        end
+        return vertex
+    end
+    function join_pieces(first, second)
+        lower, upper = minmax(piece(first), piece(second))
+        parent[upper] = lower
+    end
+    for triangle in 1:ntriangles(mesh), (i, j) in ((1, 2), (2, 3), (3, 1))
+        first, second = mesh.tri[i, triangle], mesh.tri[j, triangle]
+        cluster_ids[first] == cluster_ids[second] && join_pieces(first, second)
+    end
+    open_piece = Dict{Int,Int}()
+    for vertex in findall(on_open_edge)
+        join_pieces(vertex, get!(open_piece, cluster_ids[vertex], vertex))
+    end
+
+    nclusters = 0
+    piece_ids = zeros(Int, length(cluster_ids))
+    for vertex in eachindex(cluster_ids)
+        root = piece(vertex)
+        iszero(piece_ids[root]) && (piece_ids[root] = nclusters += 1)
+        cluster_ids[vertex] = piece_ids[root]
+    end
+    return nclusters
+end
+
+# A small fold of the surface leaves two triangles with the same corners and
+# opposite winding. Either of them alone would be a fin on the surface. A pair
+# larger than half a cell face is a flattened plate and no fold.
+function _cluster_folds(
+        mesh::TriMesh, cluster_ids::Vector{Int}, xyz::Matrix{Float64}, h::Float64)
+    windings = Dict{NTuple{3,Int},Int}()
+    for triangle in 1:ntriangles(mesh)
+        a = cluster_ids[mesh.tri[1, triangle]]
+        b = cluster_ids[mesh.tri[2, triangle]]
+        c = cluster_ids[mesh.tri[3, triangle]]
+        (a == b || b == c || c == a) && continue
+        key = _sorted_triangle_vertices(a, b, c)
+        cyclic = (a < b) + (b < c) + (c < a) == 2
+        windings[key] = get(windings, key, 0) + (cyclic ? 1 : -1)
+    end
+    side(a, b) = Vec3(ntuple(axis -> (xyz[axis, b] - xyz[axis, a]) / h, 3))
+    is_small((a, b, c)) = norm(cross(side(a, b), side(a, c))) < 1
+    return Set{NTuple{3,Int}}(
+        key for (key, winding) in windings if iszero(winding) && is_small(key))
+end
+
 """
     cluster_mesh_vertices(mesh, h; max_exact_cell_indices=10_000,
                           max_exact_area_checks=1_000)
@@ -2093,9 +2163,25 @@ end
 Voxel-cluster a mesh using cubic cell size `h`, replacing all vertices in each
 cell by their centroid and remapping triangles. Degenerate and duplicate
 triangles created by remapping are removed.
+
+Cells of the size of the triangles can fold the surface and join the two sides
+of a thin plate. Use `coarsen_mesh_to_target_rwg` to reduce a mesh; it keeps
+closed surfaces closed.
 """
 function cluster_mesh_vertices(
         mesh::TriMesh, h::Float64;
+        max_exact_cell_indices::Integer=
+            _DEFAULT_CLUSTER_MAX_EXACT_CELL_INDICES,
+        max_exact_area_checks::Integer=
+            _DEFAULT_CLUSTER_MAX_EXACT_AREA_CHECKS)
+    return _cluster_mesh_vertices(
+        mesh, h, nothing; max_exact_cell_indices, max_exact_area_checks)
+end
+
+# With the marks of the vertices on open edges, the clusters follow the surface:
+# separate sheets in a cell stay separate and folds are removed.
+function _cluster_mesh_vertices(
+        mesh::TriMesh, h::Float64, on_open_edge::Union{Nothing,BitVector};
         max_exact_cell_indices::Integer=
             _DEFAULT_CLUSTER_MAX_EXACT_CELL_INDICES,
         max_exact_area_checks::Integer=
@@ -2139,9 +2225,7 @@ function cluster_mesh_vertices(
     z_index_cache = Dict{UInt64,Union{Int,BigInt}}()
     exact_indices = Ref(0)
     vmap = Vector{Int}(undef, nv)
-    first_vertices = Int[]
-    cluster_counts = Int[]
-    next_vertex = zeros(Int, nv)
+    nclusters = 0
 
     for i in 1:nv
         x = mesh.xyz[1, i]
@@ -2165,9 +2249,7 @@ function cluster_mesh_vertices(
             get(large_key_to_id, large_key, 0)
         end
         if iszero(id)
-            push!(first_vertices, i)
-            push!(cluster_counts, 1)
-            id = length(first_vertices)
+            id = nclusters += 1
             if small_key
                 small_key_to_id[(ix::Int, iy::Int, iz::Int)] = id
             else
@@ -2178,19 +2260,28 @@ function cluster_mesh_vertices(
                 )
                 large_key_to_id[large_key] = id
             end
-        else
-            cluster_counts[id] = Base.checked_add(cluster_counts[id], 1)
-            next_vertex[i] = first_vertices[id]
-            first_vertices[id] = i
         end
         vmap[i] = id
     end
+    if on_open_edge !== nothing
+        nclusters = _separate_cluster_sheets!(vmap, mesh, on_open_edge)
+    end
 
+    first_vertices = zeros(Int, nclusters)
+    cluster_counts = zeros(Int, nclusters)
+    next_vertex = zeros(Int, nv)
+    for i in 1:nv
+        id = vmap[i]
+        cluster_counts[id] += 1
+        next_vertex[i] = first_vertices[id]
+        first_vertices[id] = i
+    end
     xyz_new = _cluster_exact_centers(
         mesh, first_vertices, next_vertex, cluster_counts)
 
     tri_vec = Int[]
-    seen = Set{NTuple{3,Int}}()
+    seen = on_open_edge === nothing ? Set{NTuple{3,Int}}() :
+        _cluster_folds(mesh, vmap, xyz_new, h)
     exact_area_checks = 0
     for t in 1:ntriangles(mesh)
         a = vmap[mesh.tri[1, t]]
@@ -2295,6 +2386,9 @@ end
 Auto-coarsen a mesh by voxel clustering to approach a target RWG count.
 Each candidate mesh is non-manifold cleaned and repaired before RWG counting.
 An input mesh already no more than 15% above the target is returned unchanged.
+A closed input stays closed, also with `require_closed=false`, and the two
+sides of a thin part stay apart. If this needs more functions than the target
+allows, the result keeps them; compare `rwg_count` with the target.
 
 Returns a named tuple:
 `(mesh, rwg_count, target_rwg, best_gap, iterations)`.
@@ -2331,15 +2425,18 @@ function coarsen_mesh_to_target_rwg(mesh::TriMesh, target_rwg::Int;
 
     working_mesh, _, _ = _compact_mesh_vertices(
         mesh.xyz, copy(mesh.tri))
+    on_open_edge = _open_edge_vertices(working_mesh)
+    require_closed |= !any(on_open_edge)
     target_vertices = max(80, Int(round(target_rwg / 3)))
     surface_area = _mesh_surface_area_for_coarsening(working_mesh)
     h = _coarsening_initial_cell_size(surface_area, target_vertices)
     invalid_upper = Inf
     valid_lower = 0.0
+    rejected = 0
 
     for iter in 1:max_iters
         candidate = try
-            cand = cluster_mesh_vertices(working_mesh, h)
+            cand = _cluster_mesh_vertices(working_mesh, h, on_open_edge)
             cand = drop_nonmanifold_triangles(cand)
             normalized_cand = _normalize_mesh_for_coarsening(cand)
             normalized_scale =
@@ -2388,16 +2485,18 @@ function coarsen_mesh_to_target_rwg(mesh::TriMesh, target_rwg::Int;
         niter = iter
 
         if candidate === nothing
-            invalid_upper = min(invalid_upper, h)
-            if valid_lower > 0.0
-                h = _geometric_midpoint(valid_lower, invalid_upper)
-            else
-                h *= 0.5
-            end
+            # Two sheets can meet at a single edge by chance, which says nothing
+            # about larger cells. Try cells of nearly the same size first.
+            rejected += 1
+            rejected > 1 && (invalid_upper = min(invalid_upper, h))
+            smaller = valid_lower > 0.0 ?
+                      _geometric_midpoint(valid_lower, h) : 0.5h
+            h = rejected > 1 ? smaller : max(smaller, 0.93h)
             h > 0.0 && isfinite(h) || break
             continue
         end
 
+        rejected = 0
         cand_mesh = candidate.mesh
         nrwg = candidate.rwg
 
@@ -2747,6 +2846,7 @@ end
            (startswith(
                 message,
                 "drop_nonmanifold_triangles: empty mesh after cleanup.") ||
+            startswith(message, "Orientation repair failed:") ||
             startswith(message, "Mesh quality precheck failed:"))
 end
 

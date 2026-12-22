@@ -405,10 +405,18 @@ The initial voxel size is derived from physical surface area rather than a
 bounding-box volume, so planar meshes and uniformly scaled meshes follow the
 same search. Candidates that over-collapse are treated as the coarse side of
 the search bracket; the best previously valid mesh is retained. Candidate
-quality checks run on a translated, power-of-two-normalized copy, while the
+quality checks run on a power-of-two-normalized copy, while the
 returned mesh retains the original physical coordinates. This preserves
 relative geometry checks without repeated high-precision work at extreme
 coordinate scales.
+
+A closed input stays closed. Every connected piece of the surface in a cell gets
+its own vertex, so the two sides of a thin wing or plate stay apart even if the
+cells are larger than its thickness, and small folds that arise from the
+clustering are removed. Vertices on open edges are joined within a cell, which
+closes the seams between separate surfaces. If a thin part cannot be kept with
+the requested count, the result has more functions; compare `rwg_count` with the
+target.
 
 **Full signature:**
 ```julia
@@ -425,7 +433,7 @@ coarsen_mesh_to_target_rwg(mesh, target_rwg;
 | `target_rwg` | `Int` | -- | Target number of RWG basis functions. The actual count will be close but may not match exactly, since coarsening is discrete. |
 | `max_iters` | `Int` | `10` | Maximum bracketed ratio-update iterations for finding the voxel size. |
 | `allow_boundary` | `Bool` | `true` | Allow boundary edges in the repair and RWG-counting of each candidate mesh. Set to `false` for closed surfaces where every edge must be interior. |
-| `require_closed` | `Bool` | `false` | Require that each candidate surface is closed (zero boundary edges). Use for enclosed bodies (spheres, aircraft hulls) where boundary edges indicate a mesh defect. |
+| `require_closed` | `Bool` | `false` | Refuse an input that is not closed (has boundary edges). Use for enclosed bodies (spheres, aircraft hulls) where boundary edges indicate a mesh defect. A closed input gives a closed result with both settings. |
 | `area_tol_rel` | `Float64` | `1e-12` | Relative tolerance for degenerate triangle detection during candidate repair and RWG counting. A triangle is degenerate if its area is less than `area_tol_rel * bbox_diagonal^2`. |
 | `strict_nonmanifold` | `Bool` | `true` | Forwarded to the per-candidate `repair_mesh_for_simulation` call. Set to `false` only when the downstream workflow explicitly accepts retained non-manifold edges. |
 
@@ -438,6 +446,8 @@ coarsen_mesh_to_target_rwg(mesh, target_rwg;
 ### `cluster_mesh_vertices(mesh, h)`
 
 Low-level voxel clustering: partition space into cubic cells of side `h`, replace all vertices in each cell with their correctly rounded centroid, and remap triangles. Degenerate and duplicate triangles created by remapping are removed. Exact dyadic cell keys cover the full finite Float64 coordinate range, including indices above `typemax(Int)`.
+
+All vertices in a cell become one, whatever surface they belong to. With `h` small against the triangles this connects surfaces that touch. Cells of the size of the triangles can fold the surface and join the two sides of a thin plate, so use `coarsen_mesh_to_target_rwg` to reduce a mesh.
 
 **Parameters:**
 - `mesh::TriMesh`: Input mesh.

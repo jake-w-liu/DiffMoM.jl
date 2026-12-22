@@ -238,10 +238,10 @@ than 15 percent above the target. During the search it returns on a candidate
 within 15 percent, or otherwise returns the closest valid candidate found in
 `max_iters`.
 
-The target is not an exact-count promise. Voxel clustering can alter curved
-surfaces, sharp edges, gaps, and small features. Save the achieved count,
-inspect the returned mesh, and compare the required observable across a bounded
-sequence of target counts.
+The target is not an exact-count promise. A closed input stays closed, but voxel
+clustering can alter curved surfaces, sharp edges, gaps, and small features.
+Save the achieved count, inspect the returned mesh, and compare the required
+observable across a bounded sequence of target counts.
 
 ## Complete reusable function
 

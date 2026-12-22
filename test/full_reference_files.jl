@@ -309,6 +309,7 @@ const FULL_REFERENCE_AFTER_CORE = [
     "test_planar_csv_identity.jl",
     "test_planar_dxf_units.jl",
     "test_mesh_reader_storage.jl",
+    "test_mesh_coarsening.jl",
     "test_gap_sources.jl",
     "test_surface_fields.jl",
     "test_dielectric_kernel.jl",
