@@ -9,7 +9,7 @@ D=DiffMoM
 function ref_moire(x,y,rw,rg,nr,lw,ll,la)
     r=hypot(x,y)
     for k in 1:nr
-        inner=(k-1)*(rw+rg)
+        inner=k*(rg+rw/2)
         inner<=r<=inner+rw && return true
     end
     lw>0 && ll>0 || return false
@@ -76,7 +76,7 @@ end
     for (rw,rg,nr,lw,ll,la) in ((1.,.5,3,.3,7.,0.),(.8,.2,4,.4,6.,30.),(1.2,0.,2,.5,5.,75.),(2.,.4,1,.2,8.,45.))
         sh=D._odb_standard_symbol("moire$(rw)x$(rg)x$(nr)x$(lw)x$(ll)x$(la)",u)
         checked=0
-        outer=rw+(nr-1)*(rw+rg)
+        outer=nr*(rg+rw/2)+rw
         ex=max(outer,ll/2)*u*1.05;ey=max(outer,lw/2,ll/2)*u*1.05
         for i in 0:40,j in 0:40
             x=-ex+2ex*i/40;y=-ey+2ey*j/40
@@ -84,10 +84,13 @@ end
         end
         @test checked==41*41
     end
-    sh=D._odb_standard_symbol("moire1x0.5x2x0.3x6x0",u)
-    @test D._artwork_contains(sh,0.0005,0.)
-    @test !D._artwork_contains(sh,0.00125,0.0008)  # gap, off the crosshair bars
-    @test D._artwork_contains(sh,0.002,0.)      # ring 2 spans 1.5..2.5 mm
+    # Figure of the specification: rings of width 5 with the mean radii 15,
+    # 27.5, 40 and 52.5 and an open center, seen between the crosshair bars.
+    sh=D._odb_standard_symbol("moire5x10x4x4x100x0",u)
+    diagonal(r)=D._artwork_contains(sh,r*u/sqrt(2),r*u/sqrt(2))
+    @test all(diagonal,(12.6,15,17.4,25.1,27.5,29.9,40,52.5))
+    @test !any(diagonal,(4,8,12.4,17.6,24.9,30.1,46,55.1))
+    @test D._artwork_contains(sh,0.,0.) && D._artwork_contains(sh,49.9u,1.9u)
     @test_throws ArgumentError D._odb_standard_symbol("moire0x1x3x1x5x0",u)
     @test_throws ArgumentError D._odb_standard_symbol("moire1x1x0x1x5x0",u)
     @test D._odb_standard_symbol("moire1x1x3x1x5",u)===nothing

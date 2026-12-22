@@ -281,9 +281,10 @@ function _odb_extra_standard_symbol(name::AbstractString,unit)
         points=[(-w/2,-h/2),(w/2-hc,-h/2),(w/2,-h/2+vc),(w/2,h/2-vc),(w/2-hc,h/2),(-w/2,h/2)]
         return _odb_stencil_region(points,[ra,ro,ro,ro,ro,ra])
     end
-    # Update 3 p211: nr concentric rings of width rw separated by gap rg,
-    # innermost ring a solid disc; crossed by a two-line crosshair of width
-    # lw and length ll rotated la degrees clockwise (ODB angle sense).
+    # Update 3 p212: nr concentric rings of width rw, crossed by a two-line
+    # crosshair of width lw and length ll rotated la degrees clockwise (ODB
+    # angle sense). In the figure the inner radii are k*(rg+rw/2), k=1:nr;
+    # the center is open.
     m=match(Regex("^moire"*number*"x"*number*"x([0-9]+)x"*number*"x"*number*"x"*number*raw"$"),name)
     if m!==nothing
         rw,rg,lw,ll=parse.(Float64,m.captures[[1,2,4,5]]).*unit
@@ -292,14 +293,13 @@ function _odb_extra_standard_symbol(name::AbstractString,unit)
             rw>0 && rg>=0 && lw>=0 && ll>=0 || throw(ArgumentError("invalid ODB moire parameters"))
         parts=Tuple{Bool,_ArtworkShape}[]
         for k in 1:nr
-            outer=rw+(k-1)*(rw+rg)
-            inner=outer-rw
+            inner=k*(rg+rw/2)
+            outer=inner+rw
             # Each ring is a self-contained annulus: a flat (false,inner)
             # part would also erase the previously drawn rings beneath it.
-            push!(parts,(true,inner>0 ? _ArtworkComposite(Tuple{Bool,_ArtworkShape}[
+            push!(parts,(true,_ArtworkComposite(Tuple{Bool,_ArtworkShape}[
                 (true,_ArtworkCircle((0.,0.),outer)),
-                (false,_ArtworkCircle((0.,0.),inner))]) :
-                _ArtworkCircle((0.,0.),outer)))
+                (false,_ArtworkCircle((0.,0.),inner))])))
         end
         if lw>0 && ll>0
             bar=_artwork_rectangle(ll,lw)

@@ -119,7 +119,8 @@ the tables and named `ra`/`ro` tokens in the figures are both accepted.
 Square and rectangular donuts may have rounded corners. The cross point of
 `cross` and `dogbone` is read in percent of the sides from the lower left
 corner, as in the figures (`cross3x3x1x1x50x50xr` is symmetric), and `ra`
-rounds the inside corners.
+rounds the inside corners. The rings of `moire` have the inner radii
+`k*(rg+rw/2)` that its figure shows, with an open center.
 D-Pack grids (`dpack`) retain straight or rounded individual pads without
 allocating an object per pad. `hn` counts pads along the horizontal side
 and `vn` along the vertical side, following the primary diagram and the
