@@ -333,3 +333,23 @@ end
         @test maximum(abs, solve_planar(prob, 1e9; method, mx=25, my=17).s - converged) < .02
     end
 end
+
+@testset "planar core: metal of one interface in several levels" begin
+    grid = CellGrid(4e-3, 3e-3, 16, 12)
+    stack = PlanarStackup([PlanarLayer(1, 1, .5e-3), PlanarLayer(1, 1, .5e-3), PlanarLayer(1, 1, .5e-3)],
+        TERM_GND, TERM_GND, grid.a, grid.b)
+    part(level, xs, ys) = (level.mask[xs, ys] .= true; level)
+    sheet(i, xs, ys) = part(sheet_level(i, 16, 12), xs, ys)
+    volume(i, xs, ys) = part(vol_level(i, 16, 12), xs, ys)
+    basis(sheets; vols=VolLevel[]) = build_planar_basis(grid, sheets, PlanarPort[]; vols)
+    # Side by side the two parts would be an open circuit without a message.
+    @test_throws ArgumentError basis([sheet(1, 1:8, 5:6), sheet(1, 9:16, 5:6)])
+    @test_throws ArgumentError basis([sheet(1, 1:4, 5:6), sheet(2, 1:4, 5:6), sheet(1, 3:4, 3:4)])
+    @test_throws ArgumentError basis(SheetLevel[]; vols=[volume(2, 1:8, 5:6), volume(2, 9:16, 6:7)])
+    # Separate parts, other interfaces and parts that share cells stay possible.
+    @test planar_basis_count(basis([sheet(1, 1:8, 5:6), sheet(1, 10:16, 5:6)])) ==
+        planar_basis_count(basis([part(sheet(1, 1:8, 5:6), 10:16, 5:6)]))
+    @test planar_basis_count(basis([sheet(1, 1:8, 5:6), sheet(2, 9:16, 5:6)])) > 0
+    @test planar_basis_count(basis([sheet(1, 1:8, 5:6), sheet(1, 8:16, 5:6)])) > 0
+    @test planar_basis_count(basis([sheet(1, 1:4, 1:4), sheet(1, 5:8, 5:8)])) > 0
+end

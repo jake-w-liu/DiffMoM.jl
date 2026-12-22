@@ -402,6 +402,11 @@ each face touched by the mask carries a transverse
 polarization-current rooftop (full between two marked cells, half
 where the current terminates on the material boundary) and each
 marked cell carries one z-directed uniform-profile pulse.
+
+Current crosses from cell to cell only inside one level. Metal of two
+`sheets` on one interface, or of two `vols` in one layer, that merely
+touches would be an open circuit and is rejected: mark connected metal in
+one level.
 """
 function build_planar_basis(grid::CellGrid, sheets::Vector{SheetLevel},
         ports::Vector{PlanarPort}; vias::Vector{ViaLevel}=ViaLevel[],
@@ -500,6 +505,7 @@ function build_planar_basis(grid::CellGrid, sheets::Vector{SheetLevel},
             end
         end
     end
+    _reject_touching_levels(sheets, s -> s.interface, "sheets")
     _append_planar_terminal_ports!(b,ports,sheets,grid)
     for (vl, vlvl) in enumerate(vias)
         (size(vlvl.uni) == (nx, ny) && size(vlvl.tap) == (nx, ny)) ||
@@ -571,6 +577,7 @@ function build_planar_basis(grid::CellGrid, sheets::Vector{SheetLevel},
             end
         end
     end
+    _reject_touching_levels(vols, v -> v.layer, "vols")
     # dielectric-brick polarization currents: divergence-conforming
     # transverse rooftops on every face touched by the mask (full rooftop
     # between two brick cells, half rooftop where J_p terminates on a
@@ -614,6 +621,23 @@ function build_planar_basis(grid::CellGrid, sheets::Vector{SheetLevel},
     end
     _assign_planar_internal_ports!(b, ports, grid)
     return b
+end
+
+# Neighbouring cells of two levels at one height need a level that holds both.
+function _reject_touching_levels(levels, height, name)
+    for q in eachindex(levels), p in eachindex(levels)
+        p != q && height(levels[p]) == height(levels[q]) || continue
+        a, b = levels[p].mask, levels[q].mask
+        nx, ny = size(a)
+        for j in 1:ny, i in 1:nx, (k, l) in ((i + 1, j), (i, j + 1))
+            a[i, j] && k <= nx && l <= ny && b[k, l] || continue
+            any(v -> height(v) == height(levels[p]) && v.mask[i, j] && v.mask[k, l],
+                levels) || throw(ArgumentError(
+                "$name[$p] and $name[$q] touch between cells ($i, $j) and ($k, $l), " *
+                "but no current crosses between levels; mark connected metal in one level"))
+        end
+    end
+    return nothing
 end
 
 function _append_planar_terminal_ports!(basis::PlanarBasisSet,
