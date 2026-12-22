@@ -248,56 +248,49 @@ function _spice_ltra_coefficients(spec,f)
     (;small=false,a=0.0+0im,b=0.0+0im,c=0.0+0im,z,gl)
 end
 
-# x*coth(x) and x*csch(x) are analytic at x=0 (both limit to one); stable
-# exponential forms apply for Re(x)>=0, which sqrt-branch gamma guarantees.
-function _spice_coupled_hyperbolic(x)
-    ax=abs(x)
-    if ax<=1e-3
-        x2=x*x
-        return 1+x2/3-x2*x2/45,1-x2/6+7x2*x2/360
-    end
-    e2=exp(-2x)
-    return x*(1+e2)/(1-e2),2x*exp(-x)/(1-e2)
-end
-
-# Frequency response of a uniform N-conductor RLGC section. With Z=R+jwL,
-# Y=G+jwC and ZY=V*diag(gamma^2)*V^-1 the modal decomposition reduces each
-# conductor mode to a scalar line; the physical 2N-port admittance is
-# Z^-1*[A -B; -B A] where A=V*diag(gamma*coth) V^-1, B likewise for csch.
-# Both gamma*coth(gamma*len) and gamma*csch(gamma*len) are analytic in
-# gamma^2, so the formula stays regular for electrically short sections.
-function _spice_coupled_line_y(spec,f)
+# MNA equations of a uniform N-conductor RLGC section. With Z=R+jwL,
+# Y=G+jwC and ZY=V*diag(gamma^2)*V^-1 the wave P=V*diag(exp(-gamma*len))*V^-1
+# and Q=V*diag((1-exp(-gamma*len))/gamma)*V^-1 connect the end quantities by
+#     (1+P)(V1-V2)=QZ(I1-I2),    (1+P^T)(I1+I2)=YQ(V1+V2)
+# with currents into both ends. All coefficients are bounded, because the
+# square root has a nonnegative real part. An admittance matrix would not
+# exist for a section without series impedance, which is an ideal
+# connection, and would lose its digits near half a wavelength.
+function _spice_coupled_line_stamp!(matrix,row,terminals,spec,f)
     n=spec.n;omega=2pi*f
     Z=spec.r.+1im.*(omega.*spec.l)
     Y=spec.g.+1im.*(omega.*spec.c)
-    product=Matrix{ComplexF64}(Z*Matrix{ComplexF64}(Y))
-    factor=eigen(product)
-    gamma=sqrt.(factor.values);V=factor.vectors
+    product=Z*Y
+    factor=eigen(product);V=factor.vectors
     inverse=try
         inv(V)
     catch
         throw(ArgumentError("coupled W line modal decomposition is defective at $f Hz"))
     end
     # A defective or numerically singular eigenvector matrix must not
-    # silently produce a wrong admittance; verify the factorization.
+    # silently produce a wrong response; verify the factorization.
     scale=max(opnorm(product),eps(Float64))
     opnorm(V*Diagonal(factor.values)*inverse-product)<=1e-7*scale ||
         throw(ArgumentError("coupled W line modal decomposition is ill-conditioned at $f Hz"))
-    a=Vector{ComplexF64}(undef,n);b=Vector{ComplexF64}(undef,n)
-    for k in 1:n
-        a[k],b[k]=_spice_coupled_hyperbolic(gamma[k]*spec.length)./spec.length
-    end
-    Zi=try
-        inv(Z)
-    catch
-        throw(ArgumentError("coupled W line has a singular series-impedance matrix at $f Hz"))
-    end
-    left=Zi*V*Diagonal(a)*inverse
-    right=Zi*V*Diagonal(b)*inverse
-    result=[left -right;-right left]
-    all(isfinite,result) ||
+    # Real eigenvalues of a lossless section are negative.
+    x=sqrt.(complex.(factor.values)).*spec.length
+    P=V*Diagonal(exp.(-x))*inverse
+    Q=V*Diagonal([iszero(v) ? one(v) : -expm1(-v)/v for v in x].*spec.length)*inverse
+    impedance=Q*Z;admittance=Y*Q
+    all(isfinite,P) && all(isfinite,impedance) && all(isfinite,admittance) ||
         throw(ArgumentError("coupled W line response must remain finite in ComplexF64 at $f Hz"))
-    result
+    a=inv(max(1.,maximum(abs,impedance)));b=inv(max(1.,maximum(abs,admittance)))
+    for p in 1:n,q in 1:n
+        wave=(p==q)+P[p,q];r1=row+p-1;r2=r1+n;c1=row+q-1;c2=c1+n
+        _circuit_voltage_stamp!(matrix,r1,terminals[q],a*wave)
+        _circuit_voltage_stamp!(matrix,r1,terminals[n+q],-a*wave)
+        matrix[r1,c1]=-a*impedance[p,q];matrix[r1,c2]=a*impedance[p,q]
+        wave=(p==q)+P[q,p]
+        matrix[r2,c1]=matrix[r2,c2]=b*wave
+        _circuit_voltage_stamp!(matrix,r2,terminals[q],-b*admittance[p,q])
+        _circuit_voltage_stamp!(matrix,r2,terminals[n+q],-b*admittance[p,q])
+    end
+    nothing
 end
 
 # W in1..inN refin out1..outN refout N=k L=len RLGCMODEL=name

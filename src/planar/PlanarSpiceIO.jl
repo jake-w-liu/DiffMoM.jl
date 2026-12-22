@@ -350,8 +350,8 @@ K records are metadata referencing physical L branches. They add no
 unknowns or galvanic connections between isolated winding returns.
 `lines` retains ordered T/O physical coefficients, scoped model origins
 and transient controls; each line adds two physical current unknowns.
-`coupled` retains resolved N-conductor W RLGC models; each instance
-contributes a 2N-port admittance block evaluated per solve frequency."""
+`coupled` retains resolved N-conductor W RLGC models; each instance adds
+2N inward currents and the equations of its section per solve frequency."""
 struct PlanarSpiceModel
     elements::Vector{_SpiceElement}
     nodes::Dict{String,Int}
@@ -587,6 +587,15 @@ struct _CircuitSpiceLine <: _PlanarCircuitElement
 end
 _circuit_owned_model(e::_CircuitSpiceLine)=e.owner.model
 _circuit_stamp_extra!(matrix,row,e::_CircuitSpiceLine,f,branch_rows)=_spice_line_stamp!(matrix,row,e.terminals,e.spec,f)
+struct _CircuitSpiceCoupledLine <: _PlanarCircuitElement
+    terminals::Vector{Tuple{Int,Int}}
+    spec::_SpiceCoupledSpec
+end
+# At zero frequency only a shunt conductance leads current to the return.
+_circuit_uniform_null(e::_CircuitSpiceCoupledLine,f)=iszero(f) && all(iszero,e.spec.g)
+_circuit_workspace_payload(e::_CircuitSpiceCoupledLine)=_checked_array_payload_bytes(ComplexF64,16,e.spec.n,e.spec.n)
+_circuit_stamp_extra!(matrix,row,e::_CircuitSpiceCoupledLine,f,branch_rows)=
+    _spice_coupled_line_stamp!(matrix,row,e.terminals,e.spec,f)
 _CircuitSpicePrimitive(t,k,v,c,i,o,w)=_CircuitSpicePrimitive(t,k,v,c,i,o,w,0.,Tuple{Int,Float64}[])
 _circuit_gauge_terminals(e::_CircuitSpicePrimitive)=e.kind in ('E','G') && !iszero(e.value) ?
     (e.terminals[1],e.control_terminals) : (e.terminals[1],)
@@ -666,10 +675,11 @@ including zero gains, ideal shorts and forward voltage-source controllers.
 Independent DC V/I values are retained as provenance; their homogeneous
 incremental AC excitation is zero. T/O retain physical currents and independent
 return gauges, including when F/H or K refer to later scalar current branches.
-W multiconductor sections stamp their exact uniform-RLGC 2N-port admittance
-through an eigen decomposition of the series/shunt matrix product; their two
-return nodes stay independent physical coordinates. This is not a DC
-operating-point solver."""
+W multiconductor sections stamp exact uniform-RLGC equations through an eigen
+decomposition of the series/shunt matrix product. They need no admittance
+matrix, so that a section without series impedance is an ideal connection and
+multiples of half a wavelength are regular; the two return nodes stay
+independent physical coordinates. This is not a DC operating-point solver."""
 function circuit_add_spice!(circuit::PlanarCircuit,pin_nodes::AbstractVector,
         model::PlanarSpiceModel;name="spice$(length(circuit.elements)+1)",
         max_bytes::Integer=_default_max_dense_payload_bytes())
@@ -727,10 +737,7 @@ function circuit_add_spice!(circuit::PlanarCircuit,pin_nodes::AbstractVector,
             end
             all(pair->pair[1]!=pair[2],terminals) ||
                 _spice_failure(e.card,"W signal and return terminals must be distinct nodes")
-            response=let spec=spec
-                f->_spice_coupled_line_y(spec,f)
-            end
-            push!(added,_CircuitNetwork(terminals,response,:y,_planar_store_references(50.0,2n)));continue
+            push!(added,_CircuitSpiceCoupledLine(terminals,spec));continue
         end
         if e.kind=='Z'
             terminals=[(mapping[e.nodes[1]+1],mapping[e.nodes[2]+1]),(mapping[e.nodes[3]+1],mapping[e.nodes[4]+1])]

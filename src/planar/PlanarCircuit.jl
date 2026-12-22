@@ -207,6 +207,8 @@ PlanarCircuitResult(f,s,y,v,i,g)=PlanarCircuitResult(f,s,y,v,i,g,fill(50.0+0im,s
 
 _circuit_gauge_terminals(element)=element.terminals
 _circuit_zero_current(element,f)=false
+_circuit_uniform_null(element,f)=false
+_circuit_workspace_payload(element)=0
 function _circuit_uniform_y_null(H)
     n=size(H,1)
     # Exact algebraic closure is deliberate: a small finite common-mode
@@ -283,17 +285,12 @@ function _circuit_owned_model_payload(circuit)
     payload
 end
 
-function _circuit_network_workspace_payload(circuit)
-    largest=0
-    for element in circuit.elements
-        element isa _CircuitNetwork || continue
-        n=length(element.terminals)
-        # A provider-returned plane and the owned ComplexF64 snapshot can
-        # coexist. Constitutive coefficients are stamped directly below.
-        largest=max(largest,_checked_array_payload_bytes(ComplexF64,2,n,n))
-    end
-    return largest
-end
+# A provider-returned plane and the owned ComplexF64 snapshot can coexist.
+# Constitutive coefficients are stamped directly below.
+_circuit_workspace_payload(element::_CircuitNetwork)=
+    _checked_array_payload_bytes(ComplexF64,2,length(element.terminals),length(element.terminals))
+_circuit_network_workspace_payload(circuit)=
+    maximum(_circuit_workspace_payload,circuit.elements;init=0)
 
 @inline _circuit_value(value::Number,f) = value
 @inline _circuit_value(value,f) = value(f)
@@ -460,7 +457,10 @@ function solve_planar_circuit(circuit::PlanarCircuit,f::Real;
         branch_rows[k]=nextrow;nextrow+=length(element.terminals)
     end
     for (element_index,element) in enumerate(circuit.elements)
-        floating_gauge===:auto && (zero_current[element_index]=_circuit_zero_current(element,f))
+        if floating_gauge===:auto
+            zero_current[element_index]=_circuit_zero_current(element,f)
+            uniform_y_null[element_index]=_circuit_uniform_null(element,f)
+        end
         nl = length(element.terminals)
         ids = (column+1):(column+nl)
         for (local_index,id) in enumerate(ids)

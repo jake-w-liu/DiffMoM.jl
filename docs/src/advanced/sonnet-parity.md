@@ -135,9 +135,10 @@ independent Nexxim 2025R1 solve of the controlled-source topology
 (`test/fixtures/nexxim_spectre_grammar`, ~4.4e-6 archived complex-S
 agreement). Vendor/nonlinear `model=` devices, includes and transient
 source types reject loudly. W-element N-conductor coupled
-lines (`MODELTYPE=RLGC` constant `Lo/Co[/Ro/Go]` matrices) stamp their
-exact uniform-RLGC 2N-port admittance through a modal decomposition of
-the series/shunt matrix product, verified against an independent Nexxim
+lines (`MODELTYPE=RLGC` constant `Lo/Co[/Ro/Go]` matrices) stamp exact
+uniform-RLGC equations through a modal decomposition of the series/shunt
+matrix product, regular also for lossless sections at zero frequency and
+at multiples of half a wavelength, verified against an independent Nexxim
 W-element solve (`test/fixtures/nexxim_wline_coupled`, ~7e-7 archived
 complex-S agreement); `TABLEMODEL`/`FSMODEL`/`SMODEL`/`RLGCFILE` sources
 and frequency-dependent `Rs/Gd` terms reject loudly. The two linear

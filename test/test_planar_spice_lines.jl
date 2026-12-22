@@ -246,25 +246,14 @@ end
     @test spec.c≈[1.3e-10 -3.5e-11;-3.5e-11 1.4e-10]
     @test spec.r≈[2.0 0.5;0.5 2.0]
     @test spec.g≈[1.0e-5 -2.0e-6;-2.0e-6 1.2e-5]
-    # The eigen-stamped 2N-port admittance is reciprocal with equal
-    # near/far diagonal blocks and nonzero physical coupling.
-    y=DiffMoM._spice_coupled_line_y(spec,1e9)
+    # The 2N-port admittance is reciprocal with equal near/far diagonal
+    # blocks and nonzero physical coupling.
+    pairs=[("a1","0"),("a2","0"),("b1","0"),("b2","0")]
+    y=planar_spice_sparams(model,1e9;pin_pairs=pairs).y
     @test y≈transpose(y) rtol=1e-12 atol=1e-18
     @test y[1:2,1:2]≈y[3:4,3:4] rtol=1e-12 atol=1e-18
     @test all(!iszero,y[1:2,3:4])
-    # Stable hyperbolic helpers agree with literal x*coth/x*csch away from
-    # zero and give the analytic unit limit at the origin.
-    for x in (0.0+0im,1e-9,1e-4,0.01+0.5im,0.7+2im,2.0-1im,15+0im,80im)
-        a,b=DiffMoM._spice_coupled_hyperbolic(x)
-        if iszero(x)
-            @test a≈1 && b≈1
-        else
-            @test a≈x/tanh(x) rtol=1e-11 atol=1e-11
-            @test b≈x/sinh(x) rtol=1e-11 atol=1e-11
-        end
-    end
     # Independent Nexxim W-element oracle at both archived frequencies.
-    pairs=[("a1","0"),("a2","0"),("b1","0"),("b2","0")]
     for (f,S) in _wline_nexxim_csv(joinpath(fixture,"wline.csv"),4)
         ours=planar_spice_sparams(model,f;pin_pairs=pairs)
         @test ours.s≈S atol=1e-3 rtol=1e-3
@@ -275,12 +264,11 @@ end
         write(path,".subckt single a b\nw1 a 0 b 0 n=1 l=0.05 rlgcmodel=onew\n"*
             ".model onew w modeltype=rlgc n=1 fdie=1e9 lo=4.0e-7 co=1.3e-10 ro=2.0 go=1.0e-5\n.ends single\n")
         single=planar_spice_model(planar_read_spice(path),"single")
-        onespec=only(values(single.coupled))
         for f in (0.5e9,1.5e9)
             z=2.0+1im*2pi*f*4.0e-7;yunit=1.0e-5+1im*2pi*f*1.3e-10
             γ=sqrt(z*yunit);zc=sqrt(z/yunit)
             ref=[coth(γ*0.05)/zc -csch(γ*0.05)/zc;-csch(γ*0.05)/zc coth(γ*0.05)/zc]
-            @test DiffMoM._spice_coupled_line_y(onespec,f)≈ref rtol=1e-12 atol=1e-18
+            @test planar_spice_sparams(single,f;pin_pairs=[("a","0"),("b","0")]).y≈ref rtol=1e-12 atol=1e-18
         end
         # Independent return nodes remain floating physical coordinates:
         # attaching with non-ground refs yields a finite reciprocal result.
@@ -322,6 +310,62 @@ end
         write(path,body("w1 a1 a2 a1 b1 b2 0 n=2 l=0.05 rlgcmodel=m\n$goodmodel"))
         degenerate=planar_spice_model(planar_read_spice(path),"w")
         @test_throws ArgumentError circuit_add_spice!(PlanarCircuit(4,[(1,0)]),[1,2,3,4],degenerate)
+    end
+end
+
+# Scattering matrix (50 ohm) of a uniform section from its chain matrix, the
+# exponential of [0 Z;Y 0]*len as a Taylor series with repeated squaring.
+function _wline_reference(r,l,g,c,len,f)
+    n=size(l,1);s=2big(pi)*im*big(f);T=Complex{BigFloat}
+    X=[zeros(T,n,n) big.(r)+s*big.(l);big.(g)+s*big.(c) zeros(T,n,n)]*big(len)
+    X[1:n,n+1:2n]./=50;X[n+1:2n,1:n].*=50
+    halvings=max(0,ceil(Int,log2(Float64(opnorm(X,1))+1e-300)))+4
+    X./=big(2)^halvings;chain=Matrix{T}(I,2n,2n);term=copy(chain)
+    for k in 1:40;term=term*X/k;chain+=term;end
+    for _ in 1:halvings;chain=chain*chain;end
+    A,B,C,D=chain[1:n,1:n],chain[1:n,n+1:2n],chain[n+1:2n,1:n],chain[n+1:2n,n+1:2n]
+    # a=(v+i)/2, b=(v-i)/2 with v1=A*v2-B*i2 and i1=C*v2-D*i2.
+    unit=Matrix{T}(I,n,n)
+    incident=[A+C -B-D;unit unit]/2;reflected=[A-C -B+D;unit -unit]/2
+    ComplexF64.(reflected/incident)
+end
+
+@testset "SPICE W sections without loss, at zero frequency and at half a wave" begin
+    entries(M)=join((repr(Float64(M[p,q])) for p in axes(M,1) for q in 1:p)," ")
+    mktempdir() do directory
+        path=joinpath(directory,"w.lib")
+        function section(r,l,g,c,len;ends=("0","0"))
+            n=size(l,1);left=["a$k" for k in 1:n];right=["b$k" for k in 1:n]
+            write(path,".subckt x $(join([left;right]," "))\nW1 $(join([left;ends[1];right;ends[2]]," ")) N=$n L=$(repr(len)) RLGCMODEL=m\n"*
+                ".model m W MODELTYPE=RLGC N=$n Ro=$(entries(r)) Lo=$(entries(l)) Go=$(entries(g)) Co=$(entries(c))\n.ends\n")
+            planar_spice_model(planar_read_spice(path),"x"),[(p,"0") for p in [left;right]]
+        end
+        response(args...;f,kw...)=((model,pins)=section(args...;kw...);planar_spice_sparams(model,f;pin_pairs=pins))
+        zero2=zeros(2,2)
+        pair=[2.5e-7 5e-8;5e-8 2.5e-7],[1e-10 -2e-11;-2e-11 1e-10]
+        unequal=[4e-7 1e-7;1e-7 3.8e-7],[1.3e-10 -3.5e-11;-3.5e-11 1.4e-10]
+        homogeneous=[3e-7 1e-7;1e-7 4e-7];homogeneous=homogeneous,inv(homogeneous)/4e16
+        single=fill(2.5e-7,1,1),fill(1e-10,1,1)
+        # 20 mm at 2e8 m/s is half a wavelength at 5 GHz.
+        for (l,c) in (single,pair,unequal,homogeneous),f in (0.,1.,1e6,2.5e9,5e9-1,5e9,5e9+1e-3,1e10,1.7e10)
+            none=zero(l)
+            @test response(none,l,none,c,.02;f).s≈_wline_reference(none,l,none,c,.02,f) atol=2e-13
+        end
+        # With a return that is connected nowhere else the section is a series
+        # impedance: twice the input impedance of its shorted half.
+        for loss in (0.,5.),f in (0.,1e9)
+            z,y=loss+2im*pi*f*2.5e-7,2im*pi*f*1e-10
+            series=iszero(f) ? complex(loss*.02) : 2sqrt(z/y)*tanh(sqrt(z*y)*.01)
+            @test response(fill(loss,1,1),single[1],zeros(1,1),single[2],.02;f,ends=("r","r")).s≈
+                [series 100;100 series]/(series+100) atol=1e-13
+        end
+        @test response(zero2,pair[1],zero2,pair[2],.02;f=0.,ends=("r","r")).s≈[zeros(2,2) I(2);I(2) zeros(2,2)] atol=1e-15
+        # Loss in some conductors only, large loss and a wide range of lengths.
+        for (r,g) in ((zero2,[1e-3 0;0 0]),([5. 0;0 0],zero2),([5. 1;1 3],zero2),([900. 0;0 700],[.2 -.05;-.05 .1])),
+                len in (1e-9,1e-3,.05,3.),f in (0.,1e3,3e9)
+            l,c=unequal
+            @test response(r,l,g,c,len;f).s≈_wline_reference(r,l,g,c,len,f) atol=1e-12
+        end
     end
 end
 
