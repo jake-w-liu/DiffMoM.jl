@@ -22,6 +22,8 @@ function _rejected_planar_solve_allocation(prob)
 end
 
 function _retained_planar_matrix_buffer_payload(prob, retain::Bool, payload::Int)
+    # The profile would also keep each allocation of the compiler, tens of gigabytes.
+    solve_planar(prob, 8e9; method=:dense, retain_matrix=retain)
     Profile.Allocs.clear()
     try
         # A sampling probability of one records every allocation. Measure
