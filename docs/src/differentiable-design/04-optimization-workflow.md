@@ -81,8 +81,8 @@ Both support box constraints (`lb`, `ub`), reactive/resistive parameterization, 
 - Use `build_Q(G, grid, pol; mask=...)` to construct:
   - $\mathbf{Q}_t$: target-region mask (e.g., cone around steering angle).
   - $\mathbf{Q}_{\mathrm{tot}}$: total-region mask (or `mask=nothing` for full sphere).
-- Use `cap_mask` directly for broadside cones; for off-broadside targets,
-  provide a custom Boolean mask over `grid.theta`/`grid.phi`.
+- Use `cap_mask` directly for broadside cones and `direction_mask` for a cone
+  around any other direction.
 
 ### 2.4 Initial Parameter Vector
 

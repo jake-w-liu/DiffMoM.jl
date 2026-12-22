@@ -149,7 +149,7 @@ With $\partial \Phi/\partial \mathbf{I}^* = \mathbf{Q}\mathbf{I}$ and $\partial 
 \bigl[(\mathbf{Q}\mathbf{I})^\dagger \frac{\partial \mathbf{I}}{\partial \theta_p}\bigr]^*,
 ```
 
-because for any complex vectors $\mathbf{a},\mathbf{b}$, $\mathbf{a}^* \cdot \mathbf{b} = (\mathbf{a}^\dagger \mathbf{b})^*$.
+because for any complex vectors $\mathbf{a},\mathbf{b}$, $\mathbf{a}^* \cdot \mathbf{b} = \mathbf{a}^\dagger \mathbf{b}$ and $\mathbf{a} \cdot \mathbf{b}^* = (\mathbf{a}^\dagger \mathbf{b})^*$.
 
 From the earlier equation $\boldsymbol{\lambda}^\dagger \mathbf{Z} \frac{\partial \mathbf{I}}{\partial \theta_p} = -\boldsymbol{\lambda}^\dagger \frac{\partial \mathbf{Z}}{\partial \theta_p} \mathbf{I}$, and using $\boldsymbol{\lambda}^\dagger \mathbf{Z} = (\mathbf{Q}\mathbf{I})^\dagger$, we have
 

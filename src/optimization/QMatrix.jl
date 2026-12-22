@@ -1322,9 +1322,9 @@ around an arbitrary `direction` vector. Both the requested direction and each
 stored grid direction are normalized before the angular comparison. Generalizes
 `cap_mask` to any direction.
 
-# Example: backscatter mask for incidence from +z
+# Example: backscatter mask for a wave that comes from +z
 ```julia
-mask = direction_mask(grid, Vec3(0,0,-1); half_angle=10*π/180)
+mask = direction_mask(grid, Vec3(0,0,1); half_angle=10*π/180)
 ```
 """
 function direction_mask(grid::SphGrid, direction::Vec3; half_angle::Real=π/18)
