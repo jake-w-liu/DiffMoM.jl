@@ -13,6 +13,7 @@ For the complete data flow and conventions, see
 
 ```julia
 using DiffMoM
+using LinearAlgebra
 
 grid = make_sph_grid(36, 72)
 G = radiation_vectors(

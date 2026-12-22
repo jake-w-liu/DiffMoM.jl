@@ -256,6 +256,7 @@ Each iteration of `optimize_multiangle_rcs` performs:
 
 ```julia
 using DiffMoM
+using LinearAlgebra
 
 # Geometry
 lambda = 1.0
@@ -301,6 +302,7 @@ println("Objective reduction: ", round((1 - trace[end].J / trace[1].J) * 100, di
 
 ```julia
 using DiffMoM
+using LinearAlgebra
 
 # Large geometry
 lambda = 1.0
@@ -322,7 +324,7 @@ Mp = precompute_patch_mass(mesh, rwg, partition)
 mlfma = build_mlfma_operator(mesh, rwg, k; leaf_lambda=1.0)
 
 # Preconditioner (built from MLFMA near-field blocks)
-P_nf = build_nearfield_preconditioner(mlfma, 1.0*lambda)
+P_nf = build_nearfield_preconditioner(mlfma.Z_near)
 
 # Multi-angle: 4 angles around the nose
 grid = make_sph_grid(36, 36)

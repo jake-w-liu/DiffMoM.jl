@@ -1,4 +1,5 @@
 using DiffMoM
+using LinearAlgebra
 using Test
 
 manual_pages = [
@@ -57,4 +58,23 @@ end
         end
     end
     @test isempty(outdated)
+end
+
+# An example starts at a block that loads DiffMoM and goes on in the blocks
+# after it. It must also load LinearAlgebra before it calls norm or dot.
+@testset "Examples of the manual load LinearAlgebra" begin
+    functions = filter(setdiff(names(LinearAlgebra), names(Base), names(DiffMoM))) do name
+        Base.isidentifier(name) && getglobal(LinearAlgebra, name) isa Function
+    end
+    call = Regex("(?<![\\w.])(" * join(functions, "|") * ")\\(")
+    incomplete = String[]
+    for (page, text) in manual_text
+        loaded = true
+        for block in eachmatch(r"^```julia\n(.*?)^```"ms, text)
+            occursin(r"^using DiffMoM"m, block[1]) && (loaded = false)
+            occursin(r"^using .*LinearAlgebra"m, block[1]) && (loaded = true)
+            loaded || !occursin(call, block[1]) || push!(incomplete, page)
+        end
+    end
+    @test isempty(incomplete)
 end

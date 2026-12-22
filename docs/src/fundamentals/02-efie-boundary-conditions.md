@@ -657,6 +657,7 @@ A useful debugging step: when `theta = zeros(...)`, the matrix `Z_full` should m
 
 ```julia
 using DiffMoM
+using LinearAlgebra
 
 # Exercise 1: Verify PEC‑impedance consistency
 function check_pec_limit()
@@ -680,7 +681,7 @@ function check_symmetry()
     rwg = build_rwg(mesh)
     k = 2π / 0.15
     Z = assemble_Z_efie(mesh, rwg, k; quad_order=3)
-    return norm(Z - Z') / norm(Z)
+    return norm(Z - transpose(Z)) / norm(Z)
 end
 ```
 

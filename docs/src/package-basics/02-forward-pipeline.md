@@ -295,6 +295,7 @@ println("Energy ratio (P_rad/P_in): $energy_ratio_val")
 
 ```julia
 using DiffMoM
+using LinearAlgebra
 
 # Geometry
 Lx, Ly = 0.1, 0.1  # 10 cm plate (≈1λ at 3 GHz)

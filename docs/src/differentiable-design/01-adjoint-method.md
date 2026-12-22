@@ -261,6 +261,7 @@ A minimal working example that reproduces the core of an optimization iteration 
 
 ```julia
 using DiffMoM
+using LinearAlgebra
 
 # Assemble forward operator Z(θ) and right‑hand side v
 Z = assemble_full_Z(Z_efie, Mp, theta; reactive=true)

@@ -197,6 +197,7 @@ $2\lambda \times 2\lambda$. It needs about 1 GB of memory:
 
 ```julia
 using DiffMoM
+using LinearAlgebra
 using Random
 
 # ------------------------------
@@ -282,8 +283,10 @@ using JLD2
 Always record **all** input parameters and random seeds. A simple logging function:
 
 ```julia
+using Dates
+
 function log_optimization_run(config, trace)
-    open("run_$(Dates.now()).log", "w") do io
+    open("run_" * Dates.format(now(), "yyyy-mm-dd_HHMMSS") * ".log", "w") do io
         println(io, "DiffMoM.jl optimization log")
         println(io, "=====================================")
         println(io, "Timestamp: ", now())

@@ -652,6 +652,7 @@ Consider a $1\lambda \times 1\lambda$ PEC plate meshed with increasing resolutio
 
 ```julia
 using DiffMoM
+using LinearAlgebra
 
 freq = 3e9
 c0 = 299792458.0

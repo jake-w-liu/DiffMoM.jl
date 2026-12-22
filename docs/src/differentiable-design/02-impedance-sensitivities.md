@@ -274,6 +274,7 @@ A simple partition assigns each triangle to its own patch ($P = N_{\text{tri}}$)
 
 ```julia
 using DiffMoM
+using LinearAlgebra
 
 mesh = make_rect_plate(0.1, 0.1, 10, 10)
 rwg = build_rwg(mesh)

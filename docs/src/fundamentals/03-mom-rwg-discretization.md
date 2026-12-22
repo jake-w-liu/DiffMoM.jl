@@ -619,6 +619,7 @@ each support triangle:
 using LinearAlgebra
 
 # Evaluate f_n at the centroid of its plus triangle
+tp = rwg.tplus[n]
 centroid_plus = (Vec3(mesh.xyz[:, mesh.tri[1, tp]]) +
                  Vec3(mesh.xyz[:, mesh.tri[2, tp]]) +
                  Vec3(mesh.xyz[:, mesh.tri[3, tp]])) / 3
