@@ -184,6 +184,11 @@ end
     @test_throws ArgumentError planar_project_layout(fine)
     @test planar_project_sweep(fine;grid=(6,100),mx=8,my=100).s[1]≈
         solve_planar_project(fine,1e9;grid=(6,100),mx=8,my=100).s rtol=1e-12
+    for sweep in (Dict("start"=>1e9),Dict("start"=>1e9,"stop"=>2e9,"points"=>1),nothing)
+        incomplete=planar_project_dict(project);delete!(incomplete,"sweep")
+        sweep===nothing || (incomplete["sweep"]=sweep)
+        @test_throws ArgumentError planar_project_frequencies(planar_project_from_dict(incomplete))
+    end
     huge=planar_project_dict(project)
     huge["sweep"]=Dict("start"=>1e9,"stop"=>2e9,"points"=>"=10^12")
     @test_throws ArgumentError planar_project_frequencies(planar_project_from_dict(huge);max_bytes=64)

@@ -88,6 +88,12 @@ end
         check=planar_connectivity(named)
         @test check.net_components==Dict("signal"=>[1]) && isempty(check.open_nets)
     end
+    for kind in ("sheet","thick","volume")
+        undefined=_physical_project(kind)
+        undefined.data["vias"]=[Dict("name"=>"tie","from_level"=>1,"to_level"=>"gnd","via_type"=>"missing",
+            "vertices"=>[[1.,.5],[1.5,.5],[1.5,1.],[1.,1.]])]
+        @test_throws ArgumentError planar_project_layout(undefined)
+    end
     p=_physical_project("volume")
     p.data["ports"][1]["type"]="internal"
     p.data["polygons"][1]["vertices"][1][1]=.5

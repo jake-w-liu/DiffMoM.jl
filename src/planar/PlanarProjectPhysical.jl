@@ -156,6 +156,7 @@ function _project_physical_layout(project,stack,grid,shape,entries;
         (kind==VIA_UNIFORM ? level.uni : level.tap) .|=mask
     end
     for v in allvias
+        haskey(via_types,v.via_type) || throw(ArgumentError("undefined via type $(v.via_type)"))
         spec=via_types[v.via_type];mask=_layout_footprint(v.vertices,grid,v.name)
         for layer in min(v.from_level,v.to_level)+1:max(v.from_level,v.to_level)
             addvia!(layer,mask,spec.kind,spec.sigma)

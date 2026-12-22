@@ -444,9 +444,12 @@ function planar_project_frequencies(project::PlanarProject;variables::AbstractDi
             max_bytes,"project frequency grid","max_bytes")
         Float64[q(f) for f in sweep["frequencies"]]
     else
+        haskey(sweep,"start") && haskey(sweep,"stop") || throw(ArgumentError(
+            "project sweep needs frequencies or start and stop"))
         lo,hi=q(sweep["start"]),q(sweep["stop"])
         count=_project_int(planar_project_value(project,get(sweep,"points",2);variables),
             "sweep points";positive=true)
+        count>1 || lo==hi || throw(ArgumentError("a sweep with one point needs start equal to stop"))
         _enforce_payload_limit(_checked_array_payload_bytes(Float64,count),
             max_bytes,"project frequency grid","max_bytes")
         spacing=get(sweep,"spacing","linear");spacing in ("linear","log") || throw(ArgumentError("invalid sweep spacing"))
