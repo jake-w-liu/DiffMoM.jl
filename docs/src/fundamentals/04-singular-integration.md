@@ -178,7 +178,9 @@ triangles has one value for all basis functions. Any remainder is divided by
 `_close_cell` therefore returns the mean of both orders, weighted in favor of the
 numerical integral over the smaller triangle. A pair and its copy across a thin
 gap then also have the same error, even if the two sheets have opposite normals.
-It cancels in the field of the gap.
+It cancels in the field of the gap. This requires equal meshes on both sheets,
+because the basis functions of two different meshes cannot represent equal and
+opposite currents.
 
 ---
 

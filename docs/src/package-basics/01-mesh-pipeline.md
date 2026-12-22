@@ -193,6 +193,12 @@ uses the maximum edge against `wavelength / points_per_wavelength`.
 This geometric rule is a preflight, not an observable-error bound. Establish
 accuracy with mesh and quadrature convergence or an analytical reference.
 
+Two sheets with a gap much smaller than the triangles need equal meshes: use a
+shifted copy of the first sheet for the second one. The currents on such sheets
+are nearly equal and opposite, and the field in the gap is their small remaining
+effect. The basis functions of two different meshes cannot represent equal and
+opposite currents, and their error can hide most of this field.
+
 ## Estimate dense storage
 
 One dense `N x N` `ComplexF64` matrix has a raw payload of
