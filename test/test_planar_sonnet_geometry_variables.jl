@@ -648,6 +648,43 @@ end
     moved=only(filter(q->q.id==97,resolved.polygons))
     @test moved.vertices[1,4]<0.23749  # v3.x took W's XDIR PS1 shift
     @test moved.vertices[2,4]>0.28702  # v3.y took L's YDIR PS2 shift
+    # A square corner belongs to a width and a height, and both list their
+    # moving reference twice. Each axis moves by 2*(2-1)+1=3 differences, as
+    # with that dimension alone.
+    dimension(name,axis,moving)="""
+VALVAR $name LNG 1.0 ""
+GEOVAR $name ANC $axis 1 NSCD
+POS 0 0
+NOM 1.0
+REF1 POLY 1 1
+0
+REF2 POLY 1 1
+$moving
+PS1 0
+END
+PS2 1
+POLY 1 3
+$moving
+$moving
+2
+END
+END
+"""
+    square(dimensions)=mktempdir() do dir
+        path=joinpath(dir,"square.son")
+        write(path,"FTYP SONPROJ 19\nVER \"18.53\"\nDIM\nFREQ GHZ\nLNG MM\nEND DIM\nGEO\n" *
+            "TMET \"Lossless\" 0 SUP 0 0 0 0\nBMET \"Lossless\" 0 SUP 0 0 0 0\n" *
+            "BOX 1 6 4 48 32 20 0\n0.5 1 1 0 0 0 1 \"Air\"\n0.5 2 1 0 0 0 1 \"Substrate\"\n" *
+            dimensions * "NUM 1\n0 5 -1 N 1 1 1 100 100 0 0 0 Y\n1 1\n2 1\n2 2\n1 2\n1 1\nEND\nEND GEO\n")
+        read_sonnet_project(path)
+    end
+    width=dimension("A","XDIR",1);height=dimension("B","YDIR",3)
+    for (dimensions,corner) in ((width,[2.75,2.]),(height,[2.,2.75]),(width*height,[2.75,2.75]))
+        project=square(dimensions)
+        sizes=Dict(name=>1.25 for name in ("A","B") if occursin("VALVAR $name",dimensions))
+        moved=only(DiffMoM._sonnet_geometry_project(project,1e9,sizes).polygons)
+        @test moved.vertices[:,3]≈1e-3corner rtol=1e-12
+    end
     # The undecoded same-axis active ANC+SYM joint ordering stays a loud
     # residual (native accepts the combination; the composition law is
     # not yet proven).

@@ -769,16 +769,19 @@ function _sonnet_geometry_project(p::SonnetProject,freq::Real,variables=Dict{Str
         # legitimate "displacement lost" error inside each law).
         abs(delta)<=sqrt(eps(Float64))*max(abs(targets[i]),abs(gnominals[i]))*p.length_scale && continue
         if parameter.kind=="ANC" && !parameter.scaled && parameter.explicit_moving_references>1
+            # A dimension on the other axis may list the same points. Its
+            # entries do not multiply the movement along this axis.
+            multiplicities=Dict{Tuple{Int,Int},Int}()
             for point in parameter.points[2]
-                owner,movements=owners[point]
-                movements>0 || continue
+                multiplicities[point]=get(multiplicities,point,0)+1
+            end
+            for (point,movements) in multiplicities
                 id,index=point;before=polygons[id][parameter.axis,index]
                 after=_sonnet_geovar_repeated_coordinate(before,target,gnominals[i],p.length_scale,
                     parameter.explicit_moving_references,movements,parameter.direction)
                 isfinite(after) && after!=before ||
                     _sonnet_error(p.source,parameter.line,"GEOVAR displacement is lost in its stored coordinate")
                 polygons[id][parameter.axis,index]=after
-                owners[point]=(owner,-movements)
             end
             continue
         end
