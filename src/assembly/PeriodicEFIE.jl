@@ -46,6 +46,7 @@ struct _PeriodicSpectralEwaldTerm
     kappa_y::Float64
     kz::ComplexF64
     zk::ComplexF64
+    singular::ComplexF64    # part of the kernel that is left out, or zero
 end
 
 struct _PeriodicEFIEGeometryCache{TD,TV}
@@ -114,9 +115,18 @@ function _periodic_efie_cache_bytes(
     return Int(estimated)
 end
 
+# Orders whose |kz| is below this multiple of k are treated by
+# `_add_grazing_orders!`.
+const _PERIODIC_NEAR_GRAZING = 0.1
+
+# With `split_grazing`, the terms of orders close to grazing lose their part
+# 1/(2i kz), which `_add_grazing_orders!` adds in another form. An order at
+# grazing is moved to the evanescent side by the grazing limit. This changes the
+# solution by the same small relative amount.
 function _build_periodic_ewald_terms(
         lattice::PeriodicLattice,
-        active_triangles::Int)
+        active_triangles::Int;
+        split_grazing::Bool=false)
     if iszero(active_triangles)
         return _PeriodicSpatialEwaldTerm[], _PeriodicSpectralEwaldTerm[]
     end
@@ -146,11 +156,16 @@ function _build_periodic_ewald_terms(
         kappa_x = lattice.kx_bloch + 2π * p / lattice.dx
         kappa_y = lattice.ky_bloch + 2π * q / lattice.dy
         kz = _spectral_kz(lattice.k, kappa_x, kappa_y)
-        _periodic_is_wood_anomaly(kz, lattice.k) && continue
+        if _periodic_is_wood_anomaly(kz, lattice.k)
+            split_grazing || continue
+            kz = ComplexF64(0.0, -_PERIODIC_GRAZING_LIMIT * lattice.k)
+        end
         zk = (im * kz / lattice.E) / 2
+        singular = split_grazing && abs(kz) < _PERIODIC_NEAR_GRAZING * lattice.k ?
+            inv(2im * kz) : zero(ComplexF64)
         spectral_terms[spectral_idx] =
             _PeriodicSpectralEwaldTerm(
-                kappa_x, kappa_y, kz, zk)
+                kappa_x, kappa_y, kz, zk, singular)
         spectral_idx += 1
     end
     resize!(spectral_terms, spectral_idx - 1)
@@ -191,7 +206,7 @@ function _greens_periodic_correction_cached(
         phase = _periodic_transverse_phase(
             term.kappa_x, term.kappa_y, drho_x, drho_y)
         spectral_value = _periodic_spectral_vertical_kernel(
-            term.kz, term.zk, lattice.E, drho_z)
+            term.kz, term.zk, lattice.E, drho_z) - term.singular
         value += _periodic_scale_by_cell_area(
             phase * spectral_value, lattice.dx, lattice.dy)
     end
@@ -320,7 +335,7 @@ function _build_periodic_efie_geometry_cache(
             "terms, exceeding max_green_terms=$term_limit"))
 
     spatial_terms, spectral_terms = _build_periodic_ewald_terms(
-        lattice, incidence.active_triangles)
+        lattice, incidence.active_triangles; split_grazing=true)
 
     quad_pts = Vector{Vector{Vec3}}(undef, Nt)
     areas = Vector{Float64}(undef, Nt)
@@ -641,10 +656,12 @@ function _correct_close_images!(
     centers = [triangle_center(mesh, t) for t in 1:Nt]
     radii = [_panel_radius(
         ntuple(i -> _mesh_vertex(mesh, mesh.tri[i, t]), 3), centers[t]) for t in 1:Nt]
-    lower = reduce((a, b) -> min.(a, b), (centers[t] .- radii[t] for t in active))
-    upper = reduce((a, b) -> max.(a, b), (centers[t] .+ radii[t] for t in active))
-    reaches(t, shift) = all(centers[t] .+ shift .+ radii[t] .>= lower) &&
-                        all(centers[t] .+ shift .- radii[t] .<= upper)
+    # Boxes around the spheres, with the margin of the sphere test.
+    reach = _CLOSE_PAIR_MARGIN .* radii
+    lower = reduce((a, b) -> min.(a, b), (centers[t] .- reach[t] for t in active))
+    upper = reduce((a, b) -> max.(a, b), (centers[t] .+ reach[t] for t in active))
+    reaches(t, shift) = all(centers[t] .+ shift .+ reach[t] .>= lower) &&
+                        all(centers[t] .+ shift .- reach[t] .<= upper)
 
     # Pairs (observation, source) whose bounding spheres meet once the source
     # triangle is moved by `shift`.
@@ -684,12 +701,8 @@ function _correct_close_images!(
                 symmetric && m > n && continue
                 fn, fn_hi = _rwg_vals(c, n, itn), _rwg_vals_hi(c, n, itn)
                 div_n = c.div_vals[itn, n]
-                # If only half of the matrix is computed, the smaller triangle
-                # number comes first, as in `_efie_entry`, so that every pair of
-                # triangles has one value for all basis functions.
-                accurate = tm <= tn || !symmetric ?
-                    _close_cell(c, tm, tn, fm_hi, fn_hi, div_m, div_n, shift) :
-                    _close_cell(c, tn, tm, fn_hi, fm_hi, div_n, div_m, -shift)
+                accurate = _close_cell(
+                    c, tm, tn, fm_hi, fn_hi, div_m, div_n, shift)
                 charge = conj(div_m) * div_n * c.inv_k2
                 product = zero(ComplexF64)
                 @inbounds for j in 1:c.Nq, i in 1:c.Nq
@@ -701,6 +714,51 @@ function _correct_close_images!(
                 Z[m, n] += change
                 symmetric && m != n && (Z[n, m] += change)
             end
+        end
+    end
+    return Z
+end
+
+# Add the parts 1/(2i kz) of the orders close to grazing. In the mixed-potential
+# form, their vector and scalar potentials cancel along the direction of travel
+# up to the factor (kz/k)². Product quadrature misses this cancellation slightly,
+# and 1/kz would magnify the difference. The transform of each basis function,
+#     a_n = ∫ f_n exp(iκ·r) dS,
+# gives the exact remainder: the component across the direction of travel, and
+# (kz/k)² times the component along it. The metal is horizontal, so the part is
+# the same for every distance between the layers.
+function _add_grazing_orders!(
+        Z::Matrix{ComplexF64}, cache::_PeriodicEFIEGeometryCache, rwg::RWGData,
+        lattice::PeriodicLattice, k::Float64, omega_mu0::Float64)
+    N = rwg.nedges
+    along = Vector{ComplexF64}(undef, N)
+    across = Vector{ComplexF64}(undef, N)
+    for term in cache.spectral_terms
+        iszero(term.singular) && continue
+        length_kappa = hypot(term.kappa_x, term.kappa_y)
+        ux, uy = term.kappa_x / length_kappa, term.kappa_y / length_kappa
+        @inbounds for n in 1:N
+            ax = ay = zero(ComplexF64)
+            for (side, t) in enumerate((rwg.tplus[n], rwg.tminus[n]))
+                values = cache.rwg_vals[n][side]
+                for q in 1:cache.Nq
+                    r = cache.quad_pts[t][q]
+                    weight = 2 * cache.areas[t] * cache.wq[q] * conj(
+                        _periodic_transverse_phase(
+                            term.kappa_x, term.kappa_y, r[1], r[2]))
+                    ax += weight * values[q][1]
+                    ay += weight * values[q][2]
+                end
+            end
+            along[n] = ux * ax + uy * ay
+            across[n] = ux * ay - uy * ax
+        end
+        remainder = (term.kz / k)^2
+        factor = _periodic_scale_by_cell_area(
+            -1im * omega_mu0 * term.singular, lattice.dx, lattice.dy)
+        @inbounds for n in 1:N, m in 1:N
+            Z[m, n] += factor * (conj(across[m]) * across[n] +
+                                 remainder * conj(along[m]) * along[n])
         end
     end
     return Z
@@ -834,6 +892,7 @@ function _assemble_periodic_correction(mesh::TriMesh, rwg::RWGData, k,
 
     symmetric && _complete_periodic_triangle_symmetry!(Z_corr)
     Z_corr .*= -1im * omega_mu0
+    _add_grazing_orders!(Z_corr, cache, rwg, lattice, kw, omega_mu0)
 
     all(isfinite, Z_corr) ||
         throw(OverflowError(

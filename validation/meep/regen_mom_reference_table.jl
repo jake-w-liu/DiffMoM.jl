@@ -58,7 +58,8 @@ function mom_total_reflectance(; dx_lambda, dy_lambda, Nx, Ny, slot_wx_frac, slo
     pw = make_plane_wave(Vec3(0.0, 0.0, -k), 1.0, Vec3(1.0, 0.0, 0.0))
     v = Vector{ComplexF64}(assemble_excitation(mesh, rwg, pw; quad_order=3))
     I = Z \ v
-    modes, R = reflection_coefficients(mesh, rwg, I, k, lattice; quad_order=3, N_orders=3, E0=1.0, pol=SVector(1.0, 0.0, 0.0))
+    # Meep measures the total flux, so count both polarizations of each order.
+    modes, R = reflection_coefficient_vectors(mesh, rwg, I, k, lattice; quad_order=3, N_orders=3, E0=1.0)
     N = rwg.nedges
     pb = power_balance(Vector{ComplexF64}(I), zeros(ComplexF64, N, N), dx_cell * dy_cell, k, modes, R;
                        transmission=:closure, incident_order=(0, 0))

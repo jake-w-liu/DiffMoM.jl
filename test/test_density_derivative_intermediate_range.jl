@@ -10,7 +10,7 @@ using DiffMoM
             (1e-200, 1.0 + 0.5im, 1e200 - 0.3e200im))
         config = DensityConfig(3.0, impedance, 0.5)
         reference = setprecision(BigFloat, 4352) do
-            ComplexF64(-BigFloat(config.p) *
+            ComplexF64(BigFloat(config.p) *
                 BigFloat(density)^(BigFloat(config.p) - 1) *
                 Complex{BigFloat}(impedance) * Complex{BigFloat}(mass_value))
         end

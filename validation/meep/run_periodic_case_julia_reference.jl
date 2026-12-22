@@ -195,6 +195,11 @@ all(isfinite, R) ||
         "The reflected Floquet coefficients contain a non-finite value. Check " *
         "the solve residual and periodic-mode configuration.")
 
+# Meep measures the total flux, so the powers count both polarizations of each order.
+_, R_vectors = reflection_coefficient_vectors(
+    mesh, rwg, I, k, lattice; quad_order=3, N_orders=3, E0=1.0)
+fractions = reflected_power_fractions(modes, R_vectors, k)
+
 idx00 = findfirst(m -> m.m == 0 && m.n == 0, modes)
 idx00 === nothing && error("Could not locate Floquet order (0,0).")
 R00 = R[idx00]
@@ -208,7 +213,7 @@ pb_closure = power_balance(
     dx_cell * dy_cell,
     k,
     modes,
-    R;
+    R_vectors;
     transmission=:closure,
     incident_order=(0, 0),
 )
@@ -220,9 +225,10 @@ pb_floquet = power_balance(
     dx_cell * dy_cell,
     k,
     modes,
-    R;
+    R_vectors;
     transmission=:floquet,
     incident_order=(0, 0),
+    pol=SVector(1.0, 0.0, 0.0),
 )
 all(isfinite, (
     pb_closure.refl_frac,
@@ -256,7 +262,7 @@ for i in eachindex(modes)
     phi_deg = mode.propagating ? rad2deg(mode.phi_r) : NaN
     theta_deg_json = mode.propagating ? rad2deg(mode.theta_r) : nothing
     phi_deg_json = mode.propagating ? rad2deg(mode.phi_r) : nothing
-    power_fraction = mode.propagating ? abs2(R[i]) * kz_real / k : 0.0
+    power_fraction = fractions[i]
 
     push!(rows, (
         mode.m, mode.n, mode.propagating, kz_real, theta_deg, phi_deg,

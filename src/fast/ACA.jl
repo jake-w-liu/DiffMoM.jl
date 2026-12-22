@@ -147,7 +147,6 @@ mutable struct ACAWorkspace
     x_perm::Vector{ComplexF64}
     y_perm::Vector{ComplexF64}
     tmp::Vector{ComplexF64}   # sized to max rank across all low-rank blocks
-    error_bounds::Vector{ComplexF64}
     work_lock::ReentrantLock
 end
 
@@ -155,123 +154,6 @@ ACAWorkspace(x_perm::Vector{ComplexF64},
              y_perm::Vector{ComplexF64},
              tmp::Vector{ComplexF64}) =
     ACAWorkspace(x_perm, y_perm, tmp, ReentrantLock())
-
-ACAWorkspace(x_perm::Vector{ComplexF64},
-             y_perm::Vector{ComplexF64},
-             tmp::Vector{ComplexF64},
-             work_lock::ReentrantLock) =
-    ACAWorkspace(
-        x_perm, y_perm, tmp,
-        zeros(ComplexF64, length(y_perm)), work_lock)
-
-@inline function _aca_product_component_magnitudes(
-        left::ComplexF64,
-        right::ComplexF64)
-    left_real = real(left)
-    left_imag = imag(left)
-    right_real = real(right)
-    right_imag = imag(right)
-    return (
-        abs(left_real * right_real) + abs(left_imag * right_imag),
-        abs(left_real * right_imag) + abs(left_imag * right_real),
-    )
-end
-
-@inline function _aca_add_error_bound(
-        bound::ComplexF64,
-        real_magnitude::Float64,
-        imag_magnitude::Float64)
-    return ComplexF64(
-        real(bound) + real_magnitude,
-        imag(bound) + imag_magnitude)
-end
-
-function _aca_accumulate_dense_error_bounds!(
-        error_bounds::Vector{ComplexF64},
-        block::DenseBlock,
-        x_perm::Vector{ComplexF64},
-        ::Val{ADJOINT}) where {ADJOINT}
-    output_range = ADJOINT ? block.col_range : block.row_range
-    input_range = ADJOINT ? block.row_range : block.col_range
-    @inbounds for (local_input, input_index) in enumerate(input_range)
-        input_value = x_perm[input_index]
-        for (local_output, output_index) in enumerate(output_range)
-            matrix_value = ADJOINT ?
-                conj(block.data[local_input, local_output]) :
-                block.data[local_output, local_input]
-            real_magnitude, imag_magnitude =
-                _aca_product_component_magnitudes(
-                    matrix_value, input_value)
-            error_bounds[output_index] = _aca_add_error_bound(
-                error_bounds[output_index],
-                real_magnitude, imag_magnitude)
-        end
-    end
-    return nothing
-end
-
-function _aca_lowrank_inner_requires_exact(
-        tmp::AbstractVector{ComplexF64},
-        factor::Matrix{ComplexF64},
-        input_range::UnitRange{Int},
-        x_perm::Vector{ComplexF64})
-    needs_fallback = false
-    @inbounds for rank in axes(factor, 2)
-        real_magnitude = 0.0
-        imag_magnitude = 0.0
-        for (local_input, input_index) in enumerate(input_range)
-            term_real, term_imag =
-                _aca_product_component_magnitudes(
-                    conj(factor[local_input, rank]),
-                    x_perm[input_index])
-            real_magnitude += term_real
-            imag_magnitude += term_imag
-        end
-        needs_fallback |=
-            !isfinite(real_magnitude) || !isfinite(imag_magnitude) ||
-            _matrixfree_complex_reduction_requires_exact(
-                tmp[rank], real_magnitude, imag_magnitude,
-                length(input_range))
-    end
-    return needs_fallback
-end
-
-function _aca_accumulate_lowrank_error_bounds!(
-        error_bounds::Vector{ComplexF64},
-        factor::Matrix{ComplexF64},
-        output_range::UnitRange{Int},
-        tmp::AbstractVector{ComplexF64})
-    @inbounds for rank in axes(factor, 2)
-        inner = tmp[rank]
-        for (local_output, output_index) in enumerate(output_range)
-            real_magnitude, imag_magnitude =
-                _aca_product_component_magnitudes(
-                    factor[local_output, rank], inner)
-            error_bounds[output_index] = _aca_add_error_bound(
-                error_bounds[output_index],
-                real_magnitude, imag_magnitude)
-        end
-    end
-    return nothing
-end
-
-function _aca_output_reduction_exact_rows(
-        output::Vector{ComplexF64},
-        error_bounds::Vector{ComplexF64},
-        term_count::Int)
-    exact_rows = nothing
-    @inbounds for output_index in eachindex(output, error_bounds)
-        bound = error_bounds[output_index]
-        if !isfinite(real(bound)) || !isfinite(imag(bound)) ||
-           _matrixfree_complex_reduction_requires_exact(
-               output[output_index], real(bound), imag(bound), term_count)
-            isnothing(exact_rows) &&
-                (exact_rows = falses(length(output)))
-            exact_rows[output_index] = true
-        end
-    end
-    return exact_rows
-end
 
 """
     ACAOperator{TC} <: AbstractMatrix{ComplexF64}
@@ -351,31 +233,15 @@ function _aca_lowrank_entry(
         local_row::Int,
         local_column::Int)
     value = zero(ComplexF64)
-    real_magnitude = 0.0
-    imag_magnitude = 0.0
-    needs_fallback = false
     @inbounds for rank in axes(block.U, 2)
         left = block.U[local_row, rank]
         right = conj(block.V[local_column, rank])
-        if !iszero(left) && !iszero(right) &&
-           (_aca_extreme_factor(left) || _aca_extreme_factor(right))
-            needs_fallback = true
-            break
-        end
-        term = left * right
-        value += term
-        real_magnitude += abs(real(term))
-        imag_magnitude += abs(imag(term))
-        if !isfinite(value) || !isfinite(real_magnitude) ||
-           !isfinite(imag_magnitude)
-            needs_fallback = true
-            break
-        end
+        !iszero(left) && !iszero(right) &&
+            (_aca_extreme_factor(left) || _aca_extreme_factor(right)) &&
+            return _aca_lowrank_entry_bigfloat(block, local_row, local_column)
+        value += left * right
     end
-    needs_fallback |= _matrixfree_complex_reduction_requires_exact(
-        value, real_magnitude, imag_magnitude, size(block.U, 2))
-    return needs_fallback ?
-           _aca_lowrank_entry_bigfloat(block, local_row, local_column) : value
+    return value
 end
 
 function Base.getindex(A::ACAOperator, i::Int, j::Int)
@@ -1085,6 +951,8 @@ function build_aca_operator(mesh::TriMesh, rwg::RWGData, k;
             allow_boundary=allow_boundary && !closed,
             require_closed=require_closed || closed,
             area_tol_rel=area_tol_rel,
+            allow_junctions=!closed,
+            check_contacts=false,
         )
     end
 
@@ -1233,15 +1101,10 @@ end
         y::AbstractVector{ComplexF64},
         A::ACAOperator,
         x_perm::Vector{ComplexF64},
-        normal_product::Vector{ComplexF64},
         alpha_scale::Number,
         beta_scale::Number,
-        exact_rows::Union{Nothing,BitVector},
-        adjoint_mode::Val{ADJOINT}) where {ADJOINT}
+        ::Val{ADJOINT}) where {ADJOINT}
     N = A.N
-    !isnothing(exact_rows) && length(exact_rows) != N &&
-        throw(DimensionMismatch(
-            "exact-row mask length $(length(exact_rows)) != $N"))
     return setprecision(BigFloat, _ACA_PRODUCT_FALLBACK_PRECISION) do
         chunk_capacity = min(N, _ACA_BIGFLOAT_OUTPUT_CHUNK)
         totals = Vector{Complex{BigFloat}}(undef, chunk_capacity)
@@ -1254,20 +1117,11 @@ end
         for chunk_first in 1:_ACA_BIGFLOAT_OUTPUT_CHUNK:N
             chunk_last = min(N, chunk_first + _ACA_BIGFLOAT_OUTPUT_CHUNK - 1)
             chunk_length = chunk_last - chunk_first + 1
-            # Extreme stored factors, inputs, or low-rank inner products can
-            # affect every row, so `exact_rows === nothing` retains the full
-            # exact fallback. Ordinary output cancellation is row-local; in
-            # that case only the certified mask is recomputed exactly.
-            chunk_needs_fallback = isnothing(exact_rows) ||
-                any(@view exact_rows[chunk_first:chunk_last])
-
-            if chunk_needs_fallback
-                @inbounds for offset in 1:chunk_length
-                    totals[offset] = zero(Complex{BigFloat})
-                end
+            @inbounds for offset in 1:chunk_length
+                totals[offset] = zero(Complex{BigFloat})
             end
 
-            if chunk_needs_fallback && ADJOINT
+            if ADJOINT
                 @inbounds for block in A.dense_blocks
                     output_range = block.col_range
                     output_first = max(first(output_range), chunk_first)
@@ -1275,8 +1129,6 @@ end
                     output_first > output_last && continue
                     input_range = block.row_range
                     for output_index in output_first:output_last
-                        !isnothing(exact_rows) &&
-                            !exact_rows[output_index] && continue
                         total = totals[output_index - chunk_first + 1]
                         local_column = output_index - first(output_range) + 1
                         for input_index in input_range
@@ -1306,8 +1158,6 @@ end
                                 Complex{BigFloat}(x_perm[input_index])
                         end
                         for output_index in output_first:output_last
-                            !isnothing(exact_rows) &&
-                                !exact_rows[output_index] && continue
                             local_column =
                                 output_index - first(output_range) + 1
                             totals[output_index - chunk_first + 1] +=
@@ -1316,7 +1166,7 @@ end
                         end
                     end
                 end
-            elseif chunk_needs_fallback
+            else
                 @inbounds for block in A.dense_blocks
                     output_range = block.row_range
                     output_first = max(first(output_range), chunk_first)
@@ -1324,8 +1174,6 @@ end
                     output_first > output_last && continue
                     input_range = block.col_range
                     for output_index in output_first:output_last
-                        !isnothing(exact_rows) &&
-                            !exact_rows[output_index] && continue
                         total = totals[output_index - chunk_first + 1]
                         local_row = output_index - first(output_range) + 1
                         for input_index in input_range
@@ -1356,8 +1204,6 @@ end
                                 Complex{BigFloat}(x_perm[input_index])
                         end
                         for output_index in output_first:output_last
-                            !isnothing(exact_rows) &&
-                                !exact_rows[output_index] && continue
                             local_row = output_index - first(output_range) + 1
                             totals[output_index - chunk_first + 1] +=
                                 Complex{BigFloat}(
@@ -1369,13 +1215,6 @@ end
 
             @inbounds for output_index in chunk_first:chunk_last
                 original_index = A.tree.perm[output_index]
-                normal_value = normal_product[output_index]
-                if !isnothing(exact_rows) && !exact_rows[output_index]
-                    y[original_index] = _aca_scaled_output(
-                        normal_value, y[original_index], alpha_scale,
-                        beta_scale, !include_previous, original_index)
-                    continue
-                end
                 total = alpha_big * totals[output_index - chunk_first + 1]
                 if include_previous
                     total += beta_big * Complex{BigFloat}(y[original_index])
@@ -1417,17 +1256,17 @@ function LinearAlgebra.mul!(y::AbstractVector{ComplexF64}, A::ACAOperator,
     try
         x_perm = ws.x_perm
         y_perm = ws.y_perm
-        error_bounds = ws.error_bounds
 
-        # Permute x to tree order and decide whether Float64 block products
-        # can preserve their full exponent range.
-        needs_fallback = A.extreme_operator_factor
+        # Permute x to tree order. Extended precision is needed only if a factor
+        # could overflow a Float64 product or lose digits to underflow.
+        needs_exact = A.extreme_operator_factor
         @inbounds for k in 1:N
             x_perm[k] = x[A.tree.perm[k]]
-            needs_fallback |= _aca_extreme_factor(x_perm[k])
+            needs_exact |= _extreme_input(x_perm[k])
         end
+        needs_exact && return _aca_product_bigfloat!(
+            y, A, x_perm, alpha_scale, beta_scale, Val(false))
         fill!(y_perm, zero(ComplexF64))
-        fill!(error_bounds, zero(ComplexF64))
 
         # Dense blocks — BLAS gemv
         for blk in A.dense_blocks
@@ -1435,8 +1274,6 @@ function LinearAlgebra.mul!(y::AbstractVector{ComplexF64}, A::ACAOperator,
             cols = blk.col_range
             mul!(@view(y_perm[rows]), blk.data, @view(x_perm[cols]),
                  one(ComplexF64), one(ComplexF64))
-            _aca_accumulate_dense_error_bounds!(
-                error_bounds, blk, x_perm, Val(false))
         end
 
         # Low-rank blocks: y += U * (V' * x)
@@ -1447,27 +1284,8 @@ function LinearAlgebra.mul!(y::AbstractVector{ComplexF64}, A::ACAOperator,
             cols = blk.col_range
             tmp = @view(ws.tmp[1:k_rank])
             mul!(tmp, blk.V', @view(x_perm[cols]))
-            needs_fallback |= _aca_lowrank_inner_requires_exact(
-                tmp, blk.V, cols, x_perm)
             mul!(@view(y_perm[rows]), blk.U, tmp,
                  one(ComplexF64), one(ComplexF64))
-            _aca_accumulate_lowrank_error_bounds!(
-                error_bounds, blk.U, rows, tmp)
-        end
-
-        reduction_terms = N > typemax(Int) - length(ws.tmp) ?
-            typemax(Int) : N + length(ws.tmp)
-        exact_rows = _aca_output_reduction_exact_rows(
-            y_perm, error_bounds, reduction_terms)
-
-        if needs_fallback
-            return _aca_product_bigfloat!(
-                y, A, x_perm, y_perm,
-                alpha_scale, beta_scale, nothing, Val(false))
-        elseif !isnothing(exact_rows)
-            return _aca_product_bigfloat!(
-                y, A, x_perm, y_perm,
-                alpha_scale, beta_scale, exact_rows, Val(false))
         end
 
         # Un-permute y back to original order
@@ -1536,17 +1354,17 @@ function LinearAlgebra.mul!(y::AbstractVector{ComplexF64}, A::ACAAdjointOperator
     try
         x_perm = ws.x_perm
         y_perm = ws.y_perm
-        error_bounds = ws.error_bounds
 
-        # Permute x to tree order and decide whether Float64 block products
-        # can preserve their full exponent range.
-        needs_fallback = A.op.extreme_operator_factor
+        # Permute x to tree order. Extended precision is needed only if a factor
+        # could overflow a Float64 product or lose digits to underflow.
+        needs_exact = A.op.extreme_operator_factor
         @inbounds for k in 1:N
             x_perm[k] = x[tree.perm[k]]
-            needs_fallback |= _aca_extreme_factor(x_perm[k])
+            needs_exact |= _extreme_input(x_perm[k])
         end
+        needs_exact && return _aca_product_bigfloat!(
+            y, A.op, x_perm, alpha_scale, beta_scale, Val(true))
         fill!(y_perm, zero(ComplexF64))
-        fill!(error_bounds, zero(ComplexF64))
 
         # Dense blocks: adjoint means transpose-conjugate
         for blk in A.op.dense_blocks
@@ -1554,8 +1372,6 @@ function LinearAlgebra.mul!(y::AbstractVector{ComplexF64}, A::ACAAdjointOperator
             cols = blk.col_range
             mul!(@view(y_perm[cols]), blk.data', @view(x_perm[rows]),
                  one(ComplexF64), one(ComplexF64))
-            _aca_accumulate_dense_error_bounds!(
-                error_bounds, blk, x_perm, Val(true))
         end
 
         # Low-rank blocks: adjoint of U * V' is V * U'
@@ -1566,27 +1382,8 @@ function LinearAlgebra.mul!(y::AbstractVector{ComplexF64}, A::ACAAdjointOperator
             cols = blk.col_range
             tmp = @view(ws.tmp[1:k_rank])
             mul!(tmp, blk.U', @view(x_perm[rows]))
-            needs_fallback |= _aca_lowrank_inner_requires_exact(
-                tmp, blk.U, rows, x_perm)
             mul!(@view(y_perm[cols]), blk.V, tmp,
                  one(ComplexF64), one(ComplexF64))
-            _aca_accumulate_lowrank_error_bounds!(
-                error_bounds, blk.V, cols, tmp)
-        end
-
-        reduction_terms = N > typemax(Int) - length(ws.tmp) ?
-            typemax(Int) : N + length(ws.tmp)
-        exact_rows = _aca_output_reduction_exact_rows(
-            y_perm, error_bounds, reduction_terms)
-
-        if needs_fallback
-            return _aca_product_bigfloat!(
-                y, A.op, x_perm, y_perm,
-                alpha_scale, beta_scale, nothing, Val(true))
-        elseif !isnothing(exact_rows)
-            return _aca_product_bigfloat!(
-                y, A.op, x_perm, y_perm,
-                alpha_scale, beta_scale, exact_rows, Val(true))
         end
 
         # Un-permute

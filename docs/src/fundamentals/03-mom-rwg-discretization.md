@@ -469,7 +469,7 @@ The correctness of RWG basis functions—and hence the accuracy of the MoM solut
 
 RWG functions are built on the assumption that each interior edge is shared by **exactly two triangles** and that those triangles are non‑degenerate (positive area). Violations of these assumptions cause:
 
-- **Non‑manifold edges**: an edge belonging to three or more triangles cannot be assigned a unique “plus” and “minus” triangle, breaking the RWG definition.
+- **Non‑manifold edges**: an edge belonging to three or more triangles has no unique “plus” and “minus” triangle. Such an edge is a mesh defect, or a junction of three or more surfaces. For a junction, `build_rwg(mesh; allow_junctions=true)` pairs one triangle with each of the others.
 - **Degenerate triangles**: triangles with zero (or nearly zero) area produce infinite scaling factors $\ell_n/(2A_n^\pm)$, leading to numerical overflow and ill‑conditioned matrices.
 - **Orientation mismatches**: the outward normals of the two triangles sharing an edge must be consistently oriented; otherwise the sign conventions for current flow become ambiguous.
 - **Out‑of‑range indices**: references to non‑existent vertices or triangles indicate corrupted mesh data.
@@ -486,7 +486,8 @@ The function `mesh_quality_report(mesh)` scans the mesh and returns a structured
 | `n_invalid_triangles` + `invalid_triangles` | Triangle has out-of-range indices or repeated vertices. | Off-by-one indexing, corrupt connectivity. |
 | `n_degenerate_triangles` + `degenerate_triangles` | Triangle area is below tolerance (`area_tol_abs`). | Collapsed/near-collapsed elements. |
 | `n_duplicate_triangles` + `duplicate_triangles` | A later triangle repeats the same three vertex indices in any winding. | Duplicate CAD facets or orientation repair applied to coincident faces. |
-| `n_nonmanifold_edges` | An edge has more than two incident triangles. | Non-manifold topology, T-junction style defects. |
+| `n_nonmanifold_edges` | An edge has more than two incident triangles. | Junction of three or more surfaces, or a defect. |
+| `n_unconnected_edges` + `unconnected_edges` | A boundary edge touches a triangle that does not contain it. | Doubled vertices, hanging nodes, a part placed on a surface without common vertices. |
 | `n_orientation_conflicts` | Interior-edge orientation is inconsistent. | Mixed triangle winding conventions. |
 | `n_boundary_edges` | Edges with one incident triangle (open boundary). | Open surfaces or missing facets. |
 | `n_edges_total`, `n_interior_edges` | Topology summary counts. | Mesh-connectivity diagnostics. |

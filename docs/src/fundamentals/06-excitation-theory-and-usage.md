@@ -157,7 +157,9 @@ The edges of a port form one connected line or closed loop. Neighboring edges
 can have $T^+$ on opposite sides of this line, because that choice follows the
 triangle numbering. The assembler turns the signs so that all edges drive current
 in the direction of the first listed edge. `port_current` and `input_impedance`
-use the same signs.
+use the same signs. The line must separate two sides of the metal. Where three or
+more surfaces meet at an edge, list the functions that contain a triangle of the
+surface on one side.
 
 `gap_length` has no effect in this limit, and `PortExcitation.impedance` is only
 the reference of `port_reflection`. Neither source can be passed to

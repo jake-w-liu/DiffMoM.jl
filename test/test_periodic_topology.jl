@@ -745,12 +745,12 @@ println("\n── Test 38: DensityInterpolation ──")
     end
 
     # ── A: Z_penalty for all-void (ρ̄ = 0) ──
-    @testset "A: Z_penalty = Z_max × ΣM_t for all-void" begin
+    @testset "A: Z_penalty = -Z_max × ΣM_t for all-void" begin
         rho_bar_void = zeros(Nt_di)
         Z_pen = assemble_Z_penalty(Mt, rho_bar_void, config)
-        # (1 - 0^p) = 1 → Z_penalty = Z_max × Σ M_t
+        # (1 - 0^p) = 1 → Z_penalty = -Z_max × Σ M_t
         M_total = sum(Matrix.(Mt))
-        Z_expected = config.Z_max .* M_total
+        Z_expected = -config.Z_max .* M_total
         # Tolerance: exact formula, machine precision
         @test isapprox(Z_pen, Z_expected, rtol=1e-12)
     end
@@ -805,7 +805,7 @@ println("\n── Test 38: DensityInterpolation ──")
             [ones(ComplexF64, 1, 1)], [0.1], underflow_config, 1)
         derivative_reference = setprecision(BigFloat, 4352) do
             ComplexF64(
-                -BigFloat(underflow_config.p) *
+                BigFloat(underflow_config.p) *
                 BigFloat(0.1)^(BigFloat(underflow_config.p) - 1) *
                 Complex{BigFloat}(underflow_config.Z_max))
         end
@@ -1230,7 +1230,7 @@ println("\n── Test 40: DensityAdjoint ──")
                 density_extreme_lambda,
                 [1.0],
                 density_extreme_config,
-            ) == [6.0]
+            ) == [-6.0]
         end
         density_extreme_reactive_config = DensityConfig(
             1.0, 0.0 + 1.0im, 0.5)
@@ -1240,7 +1240,7 @@ println("\n── Test 40: DensityAdjoint ──")
             density_extreme_lambda,
             [1.0],
             density_extreme_reactive_config,
-        ) == [6.0]
+        ) == [-6.0]
 
         density_cancellation_values = ComplexF64[1e16, 1.0, -1e16]
         density_cancellation_matrix = Matrix(Diagonal(
@@ -1263,7 +1263,7 @@ println("\n── Test 40: DensityAdjoint ──")
                 density_cancellation_vector,
                 [1.0],
                 density_extreme_config,
-            ) == [2.0]
+            ) == [-2.0]
         end
 
         # Each rounded complex product is zero here, although the exact real
@@ -1277,7 +1277,7 @@ println("\n── Test 40: DensityAdjoint ──")
         @test 2 * real(
             density_weighted_impedance * density_weighted_matrix[1]) == 0.0
         density_weighted_reference = setprecision(BigFloat, 11008) do
-            Float64(2 * (
+            Float64(-2 * (
                 BigFloat(real(density_weighted_impedance)) *
                 BigFloat(real(density_weighted_matrix[1])) -
                 BigFloat(imag(density_weighted_impedance)) *
@@ -1317,7 +1317,7 @@ println("\n── Test 40: DensityAdjoint ──")
             ComplexF64[1.0],
             [1.0],
             density_scale_config,
-        ) == [0.5 * floatmax(Float64)]
+        ) == [-0.5 * floatmax(Float64)]
 
         density_allocation_matrices = [ComplexF64[2.0 0.0; 0.0 3.0]]
         density_allocation_vector = ComplexF64[1.0, 2.0]
@@ -2066,7 +2066,7 @@ println("\n── Test 42: PeriodicMetrics ──")
         @test !balanced_mode.propagating
         @test balanced_mode.kz == ComplexF64(0.0, maximum_finite)
 
-        grazing_kx = prevfloat(1.0)
+        grazing_kx = 1.0 - 5.0e-12
         grazing_lattice = PeriodicLattice(
             1.0, 1.0, grazing_kx, 0.0, 1.0, 1.0, 0, 0)
         grazing_mode = only(floquet_modes(
@@ -2075,7 +2075,11 @@ println("\n── Test 42: PeriodicMetrics ──")
             Float64(sqrt(BigFloat(1.0)^2 - BigFloat(grazing_kx)^2))
         end
         @test grazing_mode.propagating
-        @test real(grazing_mode.kz) == grazing_reference
+        @test real(grazing_mode.kz) ≈ grazing_reference rtol=1e-11
+        # The matrix treats an order this close to grazing as evanescent.
+        limit_lattice = PeriodicLattice(
+            1.0, 1.0, prevfloat(1.0), 0.0, 1.0, 1.0, 0, 0)
+        @test !only(floquet_modes(1.0, limit_lattice; N_orders=0)).propagating
 
         tiny_period_lattice = PeriodicLattice(
             nextfloat(0.0), 1.0, 0.0, 0.0, 1.0, 1.0, 0, 0)
@@ -2289,12 +2293,12 @@ println("\n── Test 42: PeriodicMetrics ──")
         R[idx00] = -0.5 + 0.5im  # |R|² = 0.5 = -Re(R): lossless shunt sheet
 
         I_test = ComplexF64[1.0 + 0im, 2.0 + 0im]
-        Z_pen = ComplexF64[2.0 0.0; 0.0 3.0]  # positive real penalty
+        Z_pen = ComplexF64[-2.0 0.0; 0.0 -3.0]  # a resistive sheet
         pb = power_balance(I_test, Z_pen, dx_pm * dy_pm, k_pm, modes, R)
 
         @test pb.P_inc > 0
         @test pb.P_refl ≥ 0
-        @test pb.P_abs ≥ 0
+        @test pb.P_abs ≈ (2 * 1 + 3 * 4) / 2
         @test pb.P_resid ≈ pb.P_inc - pb.P_refl - pb.P_abs atol=1e-15 rtol=1e-14
         @test pb.resid_frac ≈ 1 - pb.refl_frac - pb.abs_frac atol=1e-15 rtol=1e-14
 
@@ -2413,6 +2417,8 @@ println("\n── Test 42: PeriodicMetrics ──")
         @test abs2(0.6) < p[idx00]
         @test_throws DimensionMismatch reflected_power_fractions(modes, R_vecs[1:end-1], k_pm)
         @test_throws ArgumentError reflected_power_fractions(modes, R_vecs, 0.0)
+        @test_throws ArgumentError reflected_power_fractions(
+            modes, R_vecs, k_pm; incident_order=(1, 0))
         R_vecs_nonfinite = copy(R_vecs)
         R_vecs_nonfinite[idx00] = SVector{3,ComplexF64}(NaN + 0im, 0.0 + 0im, 0.0 + 0im)
         @test_throws ArgumentError reflected_power_fractions(
@@ -2530,8 +2536,8 @@ println("\n── Test 42: PeriodicMetrics ──")
 
         minimum_subnormal = nextfloat(0.0)
         underflow_penalty = ComplexF64[
-            0.0 minimum_subnormal
-            minimum_subnormal 0.0
+            0.0 -minimum_subnormal
+            -minimum_subnormal 0.0
         ]
         underflow_current = ComplexF64[
             ldexp(1.0, 664), ldexp(1.0, -664)
@@ -2549,7 +2555,7 @@ println("\n── Test 42: PeriodicMetrics ──")
         maximum_finite = floatmax(Float64)
         absorbed_maximum = power_balance(
             ComplexF64[1.0, 1.0],
-            ComplexF64[maximum_finite 0.0; 0.0 maximum_finite],
+            ComplexF64[-maximum_finite 0.0; 0.0 -maximum_finite],
             maximum_finite,
             1.0,
             [incident_mode],
@@ -2564,7 +2570,7 @@ println("\n── Test 42: PeriodicMetrics ──")
         residual_reflection = sqrt(3.0e-16)
         residual_cancellation = power_balance(
             ComplexF64[1.0],
-            ComplexF64[2.0e16;;],
+            ComplexF64[-2.0e16;;],
             2.0e16,
             1.0,
             [incident_mode],
@@ -2627,8 +2633,9 @@ println("\n── Test 42: PeriodicMetrics ──")
                                          polarization=:theta)
         Q_tm = specular_rcs_objective(mesh_q, rwg_q, grid_q, k_pm, lat_pm;
                                       polarization=:tm)
+        copolar_y = pol_copolar(grid_q, Vec3(0, 0, 1), Vec3(0, 1, 0))
         Q_custom = specular_rcs_objective(mesh_q, rwg_q, grid_q, k_pm, lat_pm;
-                                          polarization=pol_y)
+                                          polarization=copolar_y)
         DiffMoM._specular_objective_polarization(grid_q, pol_y)
         custom_pol = DiffMoM._specular_objective_polarization(grid_q, pol_y)
         custom_pol_bytes = @allocated DiffMoM._specular_objective_polarization(
@@ -2965,7 +2972,8 @@ println("\n── Test 42: PeriodicMetrics ──")
             @test abs(R00g(Zg \ vg, h)) ≈ 1.0 atol = 2e-3
         end
 
-        # (2) A uniform reactive sheet matches the exact transmission-line solution
+        # (2) A uniform inductive sheet Z_s = (1 - 0.5) Z_max matches the exact
+        #     transmission-line solution R00 = -η0/(η0 + 2Z_s) in free space and
         #     R00 = (Z_in - η0)/(Z_in + η0),  Z_in = Z_s || (j η0 tan kh).
         Mt_g = precompute_triangle_mass(mesh_g, rwg_g)
         Zper_g = assemble_Z_efie_periodic(mesh_g, rwg_g, kg, lat_g)
@@ -2974,7 +2982,9 @@ println("\n── Test 42: PeriodicMetrics ──")
         If = (Zper_g + Zpen_g) \ Vector{ComplexF64}(assemble_excitation(mesh_g, rwg_g, pw_g))
         modes_f, Rf = reflection_coefficients(mesh_g, rwg_g, If, kg, lat_g; N_orders=1, E0=1.0, pol=SVector(1.0, 0.0, 0.0))
         Rfree = Rf[findfirst(m -> m.m == 0 && m.n == 0, modes_f)]
-        Zs = -eta0g * (1 + Rfree) / (2 * Rfree)
+        Zs = 0.5 * cfg_g.Z_max
+        @test Zs == 2.5im * eta0g
+        @test Rfree ≈ -eta0g / (eta0g + 2Zs) atol = 1e-4
         for h in (lam_g / 8, lam_g / 4, 3lam_g / 8)
             Zg = assemble_Z_efie_grounded(mesh_g, rwg_g, kg, lat_g; height=h)
             vg = Vector{ComplexF64}(assemble_excitation_grounded(mesh_g, rwg_g, pw_g, kg, lat_g; height=h))

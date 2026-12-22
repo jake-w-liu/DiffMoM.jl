@@ -298,6 +298,5 @@ Before relying on visualization for mesh validation, ensure you can:
 ## 8) Further Reading
 
 - **PlotlySupply:** The plotting backend used by the package for 3D visualization and file export (PNG/PDF/SVG).
-- **Mesh processing for EM:** Shepard, *Mesh Generation and Quality Criteria for Computational Electromagnetics* (2002).
-- **Visual debugging in scientific computing:** Johansson & Forssén, *Visualization as a Tool for Debugging Numerical Software* (2016).
+- **Mesh quality:** Field, *Qualitative Measures for Initial Meshes* (2000).
 - **Package examples:** `examples/06_aircraft_rcs.jl` and `examples/12_plate_rcs_stl_roundtrip.jl` demonstrate end‑to‑end workflows.

@@ -86,7 +86,8 @@ The returned named tuple contains:
 - vertex, triangle, total-edge, interior-edge, and boundary-edge counts;
 - non-finite vertex and invalid-triangle indices;
 - degenerate and duplicate triangle indices;
-- non-manifold-edge and orientation-conflict counts; and
+- non-manifold-edge and orientation-conflict counts;
+- boundary edges that touch another triangle without a common edge; and
 - the mesh scale and absolute area tolerance used by the check.
 
 The area threshold is
@@ -133,7 +134,9 @@ The repair routine can:
   `fix_orientation=true`.
 
 `strict_nonmanifold=true` rejects the result if such edges remain after the
-selected cleanup. Orientation propagation does not determine the absolute
+selected cleanup. If three or more surfaces really meet at an edge, keep it with
+`auto_drop_nonmanifold=false` and `strict_nonmanifold=false`, and call
+`build_rwg(mesh; allow_junctions=true)`. Orientation propagation does not determine the absolute
 outward direction of a component. Removing faces can also remove an intended
 feature, so inspect the returned `before`, `cleaned`, and `after` reports and
 the repaired geometry.

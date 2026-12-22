@@ -736,7 +736,7 @@ If any items are unclear, review the relevant sections or consult the mathematic
 
 1. **Classical references on EFIE and boundary conditions**:
    - Harrington, R. F. (1993). *Field Computation by Moment Methods*, Chapters 3‑4. IEEE Press.
-   - Chew, W. C. (1995). *Waves and Fields in Inhomogeneous Media*, Chapter 6. IEEE Press.
+   - Chew, W. C. (1995). *Waves and Fields in Inhomogeneous Media*, Chapter 8. IEEE Press.
    - Volakis, J. L., & Sertel, K. (2012). *Integral Equation Methods for Electromagnetics*, Chapters 2‑3. SciTech Publishing.
 
 2. **Impedance boundary conditions**:
@@ -744,8 +744,8 @@ If any items are unclear, review the relevant sections or consult the mathematic
    - Tretyakov, S. A. (2003). *Analytical Modeling in Applied Electromagnetics*. Artech House.
 
 3. **Numerical implementation details**:
-   - Peterson, A. F., et al. (1998). *Computational Methods for Electromagnetics*, Chapter 8. IEEE Press.
-   - Graglia, R. D., & Lombardi, G. (2004). *Singular Integrals in Integral Equations and Moment Methods*. IEEE Press.
+   - Peterson, A. F., et al. (1998). *Computational Methods for Electromagnetics*, Chapter 10. IEEE Press.
+   - Graglia, R. D., & Lombardi, G. (2008). *Machine precision evaluation of singular and nearly singular potential integrals by use of Gauss quadrature formulas for rational functions*. IEEE Transactions on Antennas and Propagation, 56(4), 981–998.
 
 ---
 

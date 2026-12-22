@@ -947,53 +947,122 @@ end
     return min(0.1, max(64.0 * Float64(N) * eps(R), 64.0 * eps(R)))
 end
 
-function _direct_backward_error_fast(
+@inline _component_sum(value::Real) = abs(value)
+@inline _component_sum(value::Complex) = abs(real(value)) + abs(imag(value))
+
+# Row sizes for which neither an overflow nor a lost product can change the
+# comparison in working precision.
+@inline _direct_row_in_range(scale::Float64) = 2.0^-900 < scale < 2.0^900
+@inline _direct_row_in_range(scale::Float32) = 2.0f0^-100 < scale < 2.0f0^100
+
+# Residual of one row relative to the sum of its terms. Where all terms are
+# negligible beside the row sum times the largest unknown (`scale`), the latter
+# is added. A solution that decays to practically zero, for example far away
+# from a local right-hand side, has such rows. Even the rounded exact solution
+# leaves a residual there that is large relative to the terms. See Arioli,
+# Demmel, and Duff, SIAM J. Matrix Anal. Appl. 10(2), 165-190, 1989.
+@inline function _direct_row_error(residual, terms, scale, N::Int, epsilon)
+    total = terms <= 1000 * N * epsilon * scale ? terms + scale : terms
+    return iszero(total) ? (iszero(residual) ? 0.0 : Inf) :
+           Float64(residual / total)
+end
+
+@noinline function _direct_row_error_bigfloat(
         matrix::AbstractMatrix,
         solution::AbstractVector,
         rhs::AbstractVector,
-        ::Type{T}) where {T<:Number}
-    maximum_error = 0.0
-    @inbounds for row in axes(matrix, 1)
-        computed = zero(T)
-        denominator = abs(T(rhs[row]))
-        for column in axes(matrix, 2)
-            matrix_value = T(matrix[row, column])
-            solution_value = T(solution[column])
+        row::Int,
+        epsilon)
+    return setprecision(BigFloat, _IEEE_DENSE_PRODUCT_FALLBACK_PRECISION) do
+        computed = zero(Complex{BigFloat})
+        rhs_value = Complex{BigFloat}(rhs[row])
+        terms = _component_sum(rhs_value)
+        row_sum = zero(BigFloat)
+        largest = zero(BigFloat)
+        @inbounds for column in axes(matrix, 2)
+            matrix_value = Complex{BigFloat}(matrix[row, column])
+            solution_value = Complex{BigFloat}(solution[column])
+            matrix_size = _component_sum(matrix_value)
+            solution_size = _component_sum(solution_value)
             computed += matrix_value * solution_value
-            denominator += abs(matrix_value) * abs(solution_value)
+            terms += matrix_size * solution_size
+            row_sum += matrix_size
+            largest = max(largest, solution_size)
         end
-        residual = abs(computed - T(rhs[row]))
-        row_error = iszero(denominator) ?
-                    (iszero(residual) ? 0.0 : Inf) :
-                    Float64(residual / denominator)
+        return _direct_row_error(
+            _component_sum(computed - rhs_value), terms, row_sum * largest,
+            length(rhs), epsilon)
+    end
+end
+
+# Largest row error of one right-hand side. `computed` holds the product of the
+# matrix and the solution, `terms` the sum of the magnitudes of its terms, and
+# `row_sums` the sum of the matrix magnitudes.
+function _direct_largest_row_error(
+        matrix::AbstractMatrix,
+        solution::AbstractVector,
+        rhs::AbstractVector,
+        computed::AbstractVector{T},
+        terms::AbstractVector{R},
+        row_sums::Vector{R}) where {T<:Number,R<:Union{Float32,Float64}}
+    N = length(rhs)
+    largest = zero(R)
+    @inbounds for value in solution
+        largest = max(largest, _component_sum(T(value)))
+    end
+    iszero(largest) && return all(iszero, rhs) ? 0.0 : 1.0
+    maximum_error = 0.0
+    @inbounds for row in 1:N
+        rhs_value = T(rhs[row])
+        total = terms[row] + _component_sum(rhs_value)
+        scale = row_sums[row] * largest
+        row_error = if _direct_row_in_range(scale) && isfinite(total) &&
+                       isfinite(computed[row])
+            _direct_row_error(
+                _component_sum(computed[row] - rhs_value), total, scale, N, eps(R))
+        else
+            _direct_row_error_bigfloat(matrix, solution, rhs, row, eps(R))
+        end
         maximum_error = max(maximum_error, row_error)
     end
     return maximum_error
 end
 
-@noinline function _direct_backward_error_bigfloat(
-        matrix::AbstractMatrix,
-        solution::AbstractVector,
-        rhs::AbstractVector)
-    return setprecision(BigFloat, _IEEE_DENSE_PRODUCT_FALLBACK_PRECISION) do
-        maximum_error = zero(BigFloat)
-        @inbounds for row in axes(matrix, 1)
-            computed = zero(Complex{BigFloat})
-            denominator = abs(Complex{BigFloat}(rhs[row]))
-            for column in axes(matrix, 2)
-                matrix_value = Complex{BigFloat}(matrix[row, column])
-                solution_value = Complex{BigFloat}(solution[column])
-                computed += matrix_value * solution_value
-                denominator += abs(matrix_value) * abs(solution_value)
-            end
-            residual = abs(computed - Complex{BigFloat}(rhs[row]))
-            row_error = iszero(denominator) ?
-                        (iszero(residual) ? zero(BigFloat) : BigFloat(Inf)) :
-                        residual / denominator
-            maximum_error = max(maximum_error, row_error)
+function _direct_accumulate_rows!(
+        computed::Vector{T}, terms::Vector{R}, row_sums::Vector{R},
+        matrix::AbstractMatrix, solution::AbstractVector) where {T<:Number,R}
+    @inbounds for column in axes(matrix, 2)
+        solution_value = T(solution[column])
+        solution_size = _component_sum(solution_value)
+        @simd for row in axes(matrix, 1)
+            matrix_value = T(matrix[row, column])
+            matrix_size = _component_sum(matrix_value)
+            computed[row] += matrix_value * solution_value
+            terms[row] += matrix_size * solution_size
+            row_sums[row] += matrix_size
         end
-        return Float64(maximum_error)
     end
+    return nothing
+end
+
+# The rows of an adjoint are the contiguous columns of its parent.
+function _direct_accumulate_rows!(
+        computed::Vector{T}, terms::Vector{R}, row_sums::Vector{R},
+        matrix::Union{Adjoint,Transpose}, solution::AbstractVector) where {
+        T<:Number,R}
+    @inbounds for row in axes(matrix, 1)
+        total, term_sum, row_sum = zero(T), zero(R), zero(R)
+        @simd for column in axes(matrix, 2)
+            matrix_value = T(matrix[row, column])
+            solution_value = T(solution[column])
+            matrix_size = _component_sum(matrix_value)
+            total += matrix_value * solution_value
+            term_sum += matrix_size * _component_sum(solution_value)
+            row_sum += matrix_size
+        end
+        computed[row], terms[row], row_sums[row] = total, term_sum, row_sum
+    end
+    return nothing
 end
 
 function _direct_backward_error(
@@ -1002,15 +1071,16 @@ function _direct_backward_error(
         rhs::AbstractVector,
         ::Type{T}) where {
         T<:Union{Float32,Float64,ComplexF32,ComplexF64}}
-    real_type = typeof(real(zero(T)))
-    needs_fallback =
-        _ieee_dense_product_requires_fallback(
-            matrix, solution, real_type) ||
-        any(value -> _ieee_dense_extreme_factor(value, real_type), rhs)
-    return needs_fallback ?
-           _direct_backward_error_bigfloat(matrix, solution, rhs) :
-           _direct_backward_error_fast(matrix, solution, rhs, T)
+    N = size(matrix, 1)
+    computed = zeros(T, N)
+    terms = zeros(real(T), N)
+    row_sums = zeros(real(T), N)
+    _direct_accumulate_rows!(computed, terms, row_sums, matrix, solution)
+    return _direct_largest_row_error(
+        matrix, solution, rhs, computed, terms, row_sums)
 end
+
+const _DIRECT_CHECK_COLUMNS = 64
 
 function _direct_backward_error(
         matrix::AbstractMatrix,
@@ -1018,17 +1088,45 @@ function _direct_backward_error(
         rhs::AbstractMatrix,
         ::Type{T}) where {
         T<:Union{Float32,Float64,ComplexF32,ComplexF64}}
+    R = real(T)
+    N, columns = size(rhs)
+    if columns <= 1
+        return columns == 0 ? 0.0 : _direct_backward_error(
+            matrix, @view(solution[:, 1]), @view(rhs[:, 1]), T)
+    end
+    # Matrix products check a block of right-hand sides at the speed of BLAS.
+    magnitudes = Matrix{R}(undef, N, N)
+    @inbounds for column in 1:N, row in 1:N
+        magnitudes[row, column] = _component_sum(T(matrix[row, column]))
+    end
+    row_sums = vec(sum(magnitudes; dims=2))
+    width = min(columns, _DIRECT_CHECK_COLUMNS)
+    computed = Matrix{T}(undef, N, width)
+    sizes = Matrix{R}(undef, N, width)
+    terms = Matrix{R}(undef, N, width)
     maximum_error = 0.0
-    @inbounds for rhs_column in axes(rhs, 2)
-        maximum_error = max(
-            maximum_error,
-            _direct_backward_error(
+    for first_column in 1:width:columns
+        block = first_column:min(first_column + width - 1, columns)
+        part = 1:length(block)
+        solution_block = @view solution[:, block]
+        computed_block = @view computed[:, part]
+        sizes_block = @view sizes[:, part]
+        terms_block = @view terms[:, part]
+        @inbounds for column in part, row in 1:N
+            sizes_block[row, column] =
+                _component_sum(T(solution_block[row, column]))
+        end
+        mul!(computed_block, matrix, solution_block)
+        mul!(terms_block, magnitudes, sizes_block)
+        for column in part
+            maximum_error = max(maximum_error, _direct_largest_row_error(
                 matrix,
-                @view(solution[:, rhs_column]),
-                @view(rhs[:, rhs_column]),
-                T,
-            ),
-        )
+                @view(solution_block[:, column]),
+                @view(rhs[:, block[column]]),
+                @view(computed_block[:, column]),
+                @view(terms_block[:, column]),
+                row_sums))
+        end
     end
     return maximum_error
 end
@@ -2002,6 +2100,20 @@ function select_preconditioner(Mp::Vector{<:AbstractMatrix};
     end
 end
 
+# Factor of the conditioning matrix together with the matrix itself.
+function _conditioning_factorization(matrix::Matrix{ComplexF64};
+                                     exact_fallback_check=nothing)
+    return _ConditioningFactorization(
+        _factor_dense_linear_system(
+            matrix,
+            ComplexF64,
+            "preconditioner factorization";
+            exact_fallback_check=exact_fallback_check,
+        ),
+        matrix,
+    )
+end
+
 """
     transform_patch_matrices(Mp; preconditioner_M=nothing,
                              preconditioner_factor=nothing,
@@ -2015,6 +2127,10 @@ If `preconditioner_factor` is provided, it is reused instead of factorizing
 `preconditioner_M`. A factor created by this API retains its physical matrix
 and can be reused alone. Pair an externally constructed factor with its
 `preconditioner_M` so residual verification uses the original matrix.
+
+The transformed matrices are dense, one per patch. A gradient needs only
+`M^{-H} λ` with the adjoint solution `λ` of the conditioned system and the
+original `Mp`, which gives the same result. The optimizers work this way.
 
 Returns `(Mp_tilde, factor)` where `factor` is `nothing` for the unpreconditioned
 case. `max_output_bytes` bounds the combined raw payload of the returned dense
@@ -2050,15 +2166,8 @@ function transform_patch_matrices(Mp::Vector{<:AbstractMatrix};
         _validated_conditioning_matrix(
             preconditioner_M, N, "preconditioner_M")
     fac = if preconditioner_factor === nothing
-        _ConditioningFactorization(
-            _factor_dense_linear_system(
-                preconditioner_matrix,
-                ComplexF64,
-                "preconditioner factorization";
-                exact_fallback_check=exact_fallback_check,
-            ),
-            preconditioner_matrix,
-        )
+        _conditioning_factorization(
+            preconditioner_matrix; exact_fallback_check=exact_fallback_check)
     else
         _validate_conditioning_factor(
             preconditioner_factor, N, "preconditioner_factor")
@@ -2143,15 +2252,8 @@ function prepare_conditioned_system(Z_raw::Matrix{<:Number},
         preconditioner_matrix === nothing &&
             throw(ArgumentError(
                 "preconditioner_M is required when preconditioner_factor is nothing"))
-        _ConditioningFactorization(
-            _factor_dense_linear_system(
-                preconditioner_matrix,
-                ComplexF64,
-                "preconditioner factorization";
-                exact_fallback_check=exact_fallback_check,
-            ),
-            preconditioner_matrix,
-        )
+        _conditioning_factorization(
+            preconditioner_matrix; exact_fallback_check=exact_fallback_check)
     else
         _validate_conditioning_factor(
             preconditioner_factor, N, "preconditioner_factor")

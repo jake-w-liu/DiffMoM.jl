@@ -5,8 +5,10 @@
 #   ρ = 1 → PEC (metal), no penalty
 #   ρ = 0 → void, large impedance penalty kills surface currents
 #
-# Penalty model (SIMP):
-#   Z_total = Z_efie + Σ_t (1 - ρ̄_t^p) * Z_max * M_t
+# Penalty model (SIMP): triangle t is a sheet of impedance (1 - ρ̄_t^p) Z_max.
+#   Z_total = Z_efie - Σ_t (1 - ρ̄_t^p) * Z_max * M_t
+# The minus sign is that of every sheet impedance in this package: Z_efie tests
+# the scattered field, and E_inc + E_sca = Z_s J on the sheet.
 #
 # where M_t[m,n] = ∫_t f_m · f_n dS is the triangle mass matrix,
 # p is the SIMP penalization power, and Z_max is the void penalty.
@@ -115,7 +117,7 @@ const _DENSITY_INTERPOLATION_FALLBACK_PRECISION = 4352
         p = BigFloat(config.p)
         density_power = isone(config.p) ?
                         one(BigFloat) : BigFloat(rho)^(p - 1)
-        exact_coefficient = -p * density_power * Complex{BigFloat}(config.Z_max)
+        exact_coefficient = p * density_power * Complex{BigFloat}(config.Z_max)
         preserve_range && return exact_coefficient
         coefficient = ComplexF64(exact_coefficient)
         isfinite(coefficient) ||
@@ -130,7 +132,7 @@ end
         rho::Real, config::DensityConfig; preserve_range::Bool=false)
     density_power = isone(config.p) ? one(Float64) :
                     rho^(config.p - 1)
-    coefficient = -config.p * density_power * config.Z_max
+    coefficient = config.p * density_power * config.Z_max
     if !isfinite(coefficient) ||
        (!iszero(rho) && iszero(coefficient)) ||
        (preserve_range &&
@@ -263,12 +265,15 @@ end
 
 Assemble the density penalty matrix:
 
-    Z_penalty = Σ_t (1 - ρ̄_t^p) * Z_max * M_t
+    Z_penalty = -Σ_t (1 - ρ̄_t^p) * Z_max * M_t
 
-where ρ̄ are the filtered/projected densities.
+where ρ̄ are the filtered/projected densities. Triangle t is a sheet of
+impedance (1 - ρ̄_t^p) * Z_max, with the sign of [`assemble_Z_impedance`](@ref).
+A Z_max with positive real part therefore absorbs power, and a positive
+imaginary part is inductive.
 
 When ρ̄_t = 1 (metal): penalty contribution = 0
-When ρ̄_t = 0 (void):  penalty contribution = Z_max * M_t (large impedance)
+When ρ̄_t = 0 (void):  penalty contribution = -Z_max * M_t (large impedance)
 """
 function assemble_Z_penalty(Mt::Vector{<:AbstractMatrix},
                             rho_bar::AbstractVector{<:Real},
@@ -285,7 +290,7 @@ function assemble_Z_penalty(Mt::Vector{<:AbstractMatrix},
         "density penalty matrix", "max_output_bytes")
 
     Z_pen = zeros(CT, N, N)
-    penalty_at = t -> _density_penalty_coefficient(rho_bar[t], config)
+    penalty_at = t -> -_density_penalty_coefficient(rho_bar[t], config)
     _accumulate_scaled_matrices!(
         Z_pen, nothing, Mt, penalty_at,
         "density penalty matrix")
@@ -302,10 +307,27 @@ end
 
 Compute the derivative ∂Z_penalty/∂ρ̄_t for triangle t:
 
-    ∂Z/∂ρ̄_t = -p * ρ̄_t^(p-1) * Z_max * M_t
+    ∂Z/∂ρ̄_t = p * ρ̄_t^(p-1) * Z_max * M_t
 
 This is exact and closed-form (no finite differences needed).
 """
+function assemble_dZ_drhobar(Mt::Vector{<:AbstractMatrix},
+                             rho_bar::AbstractVector{<:Real},
+                             config::DensityConfig, t::Int)
+    1 <= t <= length(Mt) || throw(BoundsError(Mt, t))
+    _validate_density_mass_inputs(Mt, rho_bar)
+    # The coefficient can lie outside Float64 while its product with every
+    # mass entry is finite. Round only the returned derivative entries.
+    coefficient = _density_derivative_coefficient(
+        rho_bar[t], config; preserve_range=true)
+    derivative = _scale_density_derivative(coefficient, Mt[t], t)
+    _density_matrix_entries_are_finite(derivative) ||
+        throw(OverflowError(
+            "density derivative for triangle $t contains entries outside " *
+            "the representable range"))
+    return derivative
+end
+
 function _scale_density_derivative(
         coefficient::ComplexF64,
         matrix::LocalMassMatrix,
@@ -364,22 +386,5 @@ function _scale_density_derivative(
             index,
         )
     end
-    return derivative
-end
-
-function assemble_dZ_drhobar(Mt::Vector{<:AbstractMatrix},
-                             rho_bar::AbstractVector{<:Real},
-                             config::DensityConfig, t::Int)
-    1 <= t <= length(Mt) || throw(BoundsError(Mt, t))
-    _validate_density_mass_inputs(Mt, rho_bar)
-    # The coefficient can lie outside Float64 while its product with every
-    # mass entry is finite. Round only the returned derivative entries.
-    coefficient = _density_derivative_coefficient(
-        rho_bar[t], config; preserve_range=true)
-    derivative = _scale_density_derivative(coefficient, Mt[t], t)
-    _density_matrix_entries_are_finite(derivative) ||
-        throw(OverflowError(
-            "density derivative for triangle $t contains entries outside " *
-            "the representable range"))
     return derivative
 end

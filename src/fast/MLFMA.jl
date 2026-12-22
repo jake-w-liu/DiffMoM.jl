@@ -101,13 +101,6 @@ function truncation_order(box_edge::Float64, k::Float64; precision::Int=3)
     return max(L, 3)
 end
 
-"""
-    make_sphere_sampling(L; max_points=2_100_000)
-
-Create a spherical sampling grid for truncation order L.
-θ: Gauss-Legendre with Nθ = L+1 points
-φ: Uniform with Nφ = 2L+2 points on [0, 2π)
-"""
 @inline function _validated_sphere_sampling_dimensions(
     L::Int,
     max_points::Int,
@@ -128,6 +121,13 @@ Create a spherical sampling grid for truncation order L.
     return ntheta, nphi, npts
 end
 
+"""
+    make_sphere_sampling(L; max_points=2_100_000)
+
+Create a spherical sampling grid for truncation order L.
+θ: Gauss-Legendre with Nθ = L+1 points
+φ: Uniform with Nφ = 2L+2 points on [0, 2π)
+"""
 function make_sphere_sampling(
     L::Int;
     max_points::Int=_DEFAULT_MAX_SPHERE_SAMPLING_POINTS,
@@ -324,14 +324,6 @@ end
 
 # ─── Special functions ──────────────────────────────────────────
 
-"""
-    spherical_hankel2_all(l_max, x)
-
-Compute h_l^(2)(x) = j_l(x) - i*y_l(x) for l = 0, 1, ..., l_max.
-The dominant `y_l` solution is advanced forward. The minimal `j_l` solution
-uses forward recurrence only through the oscillatory regime and otherwise
-uses Miller's backward recurrence.
-"""
 @noinline function _spherical_bessel_j_miller_exact(
     l_max::Int,
     x::Float64,
@@ -363,6 +355,14 @@ uses Miller's backward recurrence.
     end
 end
 
+"""
+    spherical_hankel2_all(l_max, x)
+
+Compute h_l^(2)(x) = j_l(x) - i*y_l(x) for l = 0, 1, ..., l_max.
+The dominant `y_l` solution is advanced forward. The minimal `j_l` solution
+uses forward recurrence only through the oscillatory regime and otherwise
+uses Miller's backward recurrence.
+"""
 function spherical_hankel2_all(l_max::Int, x::Float64)
     l_max >= 0 ||
         throw(ArgumentError(
@@ -1657,8 +1657,6 @@ mutable struct MLFMAWorkspace
     input_copy::Vector{ComplexF64}
     # Lazily sized unscaled-product buffer, also used by scalar indexing.
     entry_output::Vector{ComplexF64}
-    # Reused cancellation markers keep the ordinary matvec allocation-free.
-    exact_rows::BitVector
     # Forward and adjoint matvecs reuse every buffer above.
     work_lock::ReentrantLock
 end
@@ -1675,23 +1673,7 @@ MLFMAWorkspace(
 ) = MLFMAWorkspace(
     agg, incoming, agg_disagg_scratch, disagg_disagg_scratch,
     interp_result, shifted_buf, filter_result, input_copy,
-    ComplexF64[], falses(length(input_copy)), ReentrantLock(),
-)
-
-MLFMAWorkspace(
-    agg::Vector{Vector{Matrix{ComplexF64}}},
-    incoming::Vector{Vector{Matrix{ComplexF64}}},
-    agg_disagg_scratch::Vector{DisaggFilterScratch},
-    disagg_disagg_scratch::Vector{DisaggFilterScratch},
-    interp_result::Vector{Matrix{ComplexF64}},
-    shifted_buf::Vector{Matrix{ComplexF64}},
-    filter_result::Vector{Matrix{ComplexF64}},
-    input_copy::Vector{ComplexF64},
-    work_lock::ReentrantLock,
-) = MLFMAWorkspace(
-    agg, incoming, agg_disagg_scratch, disagg_disagg_scratch,
-    interp_result, shifted_buf, filter_result, input_copy,
-    ComplexF64[], falses(length(input_copy)), work_lock,
+    ComplexF64[], ReentrantLock(),
 )
 
 function _build_mlfma_workspace(octree::Octree,
@@ -1886,9 +1868,8 @@ closed surface and store a second leaf-pattern array.
 - `max_adjacency_pairs=20_000_000`: triangle-adjacency pair-record limit
 - `max_translation_terms=50_000_000`: per-offset Legendre work limit
 - `max_matvec_scratch_bytes=536_870_912`: exponent-band scratch limit
-- `max_exact_combine_work=2_000_000`: limit of the high-precision work in one
-  product. Beyond it, rows that cancel to rounding level keep their
-  double-precision value, and extreme input ranges raise an error
+- `max_exact_combine_work=2_000_000`: limit of the high-precision work for an
+  input with components outside `2^±500`; beyond it such an input raises an error
 - `verbose=false`: print progress
 - `formulation=:efie`: `:efie`, `:mfie`, or `:cfie`
 - `cfie_alpha=0.5`: CFIE weight `α` in `α Z^E + (1-α) η Z^M`
@@ -2122,67 +2103,16 @@ const _MLFMA_SCALED_OUTPUT_FALLBACK_PRECISION = 4352
 const _MLFMA_INTERNAL_RESCALE_STEP = 128
 const _MLFMA_INTERNAL_MAX_RESCALE_ATTEMPTS = 18
 const _MLFMA_INPUT_BAND_WIDTH = 32
-const _MLFMA_EXACT_LINEARITY_PRECISION = 4352
+# Inputs within 2^±500 are multiplied in one pass, because no product of them can
+# overflow or lose digits to underflow. Components that vanish by symmetry are
+# rounding noise many orders below the others and need no separate band.
+const _MLFMA_SAFE_INPUT_EXPONENT = 500
 # Every nonzero input band is shifted to at least this exponent before the
 # internal product.  Since a band spans fewer than 32 binary exponents, even
 # its smallest component multiplied by the smallest positive Float64 remains
 # normal.  This prevents product underflow without inspecting a rounded output
 # (which cannot distinguish underflow from a genuine nullspace result).
 const _MLFMA_INTERNAL_PRODUCT_TARGET_EXPONENT = 128
-
-@inline function _mlfma_output_requires_exact(
-        near_value::ComplexF64,
-        far_value::ComplexF64,
-        far_reduction_magnitude::Float64,
-        combined::ComplexF64,
-        A)
-    isfinite(near_value) && isfinite(far_value) && isfinite(combined) ||
-        return false
-    isnan(far_reduction_magnitude) && return false
-    magnitude = abs(near_value) + far_reduction_magnitude
-    # Internal overflow recovery is scale-invariant, so an unrepresentable
-    # magnitude bound cannot safely classify cancellation at this scale.
-    isfinite(magnitude) || return false
-    iszero(magnitude) && return false
-    # Include the absolute component terms in the final far-field projection,
-    # not merely abs(far_value).  Otherwise cancellation wholly inside the far
-    # reduction is invisible when the sparse near-field contribution is zero.
-    # Bound the accumulated Float64 error by the larger of the operator
-    # dimension and leaf sample count, with a conservative per-stage guard.
-    # The square-root-epsilon cap keeps the exceptional path reserved for
-    # outputs that have lost useful digits.
-    operator = A isa MLFMAAdjointOperator ? A.op : A
-    reduction_extent = max(
-        operator.N, operator.samplings[end].npts, 1)
-    error_factor = min(
-        sqrt(eps(Float64)),
-        64eps(Float64) * Float64(reduction_extent))
-    return abs(combined) <= error_factor * magnitude
-end
-
-@inline function _mlfma_exact_linearity_work(
-        output_count::Int, nonzero_count::Int, exact_row_count::Int)
-    return BigInt(nonzero_count) *
-           (BigInt(output_count) + exact_row_count)
-end
-
-@inline function _mlfma_exact_linearity_work(
-        ::MLFMAOperator, output_count::Int,
-        nonzero_count::Int, exact_row_count::Int)
-    return _mlfma_exact_linearity_work(
-        output_count, nonzero_count, exact_row_count)
-end
-
-@inline function _mlfma_exact_linearity_work(
-        ::MLFMAAdjointOperator, output_count::Int,
-        nonzero_count::Int, exact_row_count::Int)
-    # A cancelled row of A' is one conjugated column of A.  One forward basis
-    # pass per requested row therefore recovers the public adjoint matrix
-    # exactly, independent of how the rounded reverse traversal associates its
-    # intermediate sums.
-    return BigInt(exact_row_count) *
-           (BigInt(output_count) + nonzero_count)
-end
 
 @inline function _mlfma_scaled_component_requires_fallback(
         scale::Number, value::ComplexF64)
@@ -2319,6 +2249,14 @@ function _mlfma_input_exponent_bounds(x::AbstractVector)
         end
     end
     return minimum_exponent, maximum_exponent
+end
+
+@inline function _mlfma_input_needs_bands(
+        minimum_exponent::Int, maximum_exponent::Int)
+    return maximum_exponent != typemin(Int) &&
+           maximum_exponent - minimum_exponent >= _MLFMA_INPUT_BAND_WIDTH &&
+           (minimum_exponent < -_MLFMA_SAFE_INPUT_EXPONENT ||
+            maximum_exponent > _MLFMA_SAFE_INPUT_EXPONENT)
 end
 
 @inline function _mlfma_initial_underflow_upshift(maximum_exponent::Int)
@@ -2470,78 +2408,6 @@ end
     A.max_exact_combine_work
 @inline _mlfma_exact_combine_limit(A::MLFMAAdjointOperator) =
     A.op.max_exact_combine_work
-
-@noinline function _mlfma_recompute_cancelled_rows!(
-        product::Vector{ComplexF64}, A, x::AbstractVector)
-    workspace = _mlfma_internal_workspace(A)
-    exact_row_count = count(workspace.exact_rows)
-    iszero(exact_row_count) && return product
-
-    nonzero_count = count(value ->
-        !iszero(ComplexF64(value)), x)
-    # A row that vanishes by symmetry cancels to rounding level. Its value is
-    # finite and as accurate as the rest of the product, so beyond the limits
-    # below it stays as it is.
-    exact_work = _mlfma_exact_linearity_work(
-        A, length(product), nonzero_count, exact_row_count)
-    exact_work <= _mlfma_exact_combine_limit(A) || return product
-
-    exact_rows = findall(workspace.exact_rows)
-    vector_bytes = BigInt(3) * sizeof(ComplexF64) * length(product)
-    index_bytes = BigInt(sizeof(Int)) * length(exact_rows)
-    exact_value_bytes = BigInt(2) *
-        cld(_MLFMA_EXACT_LINEARITY_PRECISION, 8) * length(exact_rows)
-    scratch_bytes = vector_bytes + index_bytes + exact_value_bytes
-    scratch_bytes <= _mlfma_matvec_scratch_limit(A) || return product
-
-    ordinary = copy(product)
-    basis_input = zeros(ComplexF64, length(product))
-    basis_product = similar(product)
-    setprecision(BigFloat, _MLFMA_EXACT_LINEARITY_PRECISION) do
-        totals = zeros(Complex{BigFloat}, length(exact_rows))
-        if A isa MLFMAOperator
-            @inbounds for column in eachindex(x)
-                coefficient = ComplexF64(x[column])
-                iszero(coefficient) && continue
-                basis_input[column] = one(ComplexF64)
-                _mlfma_forward_product_raw!(
-                    basis_product, A, basis_input)
-                basis_input[column] = zero(ComplexF64)
-                coefficient_big = Complex{BigFloat}(coefficient)
-                for (row_index, row) in pairs(exact_rows)
-                    totals[row_index] += coefficient_big *
-                                         Complex{BigFloat}(
-                                             basis_product[row])
-                end
-            end
-        else
-            @inbounds for (row_index, row) in pairs(exact_rows)
-                basis_input[row] = one(ComplexF64)
-                _mlfma_forward_product_raw!(
-                    basis_product, A.op, basis_input)
-                basis_input[row] = zero(ComplexF64)
-                for column in eachindex(x)
-                    coefficient = ComplexF64(x[column])
-                    iszero(coefficient) && continue
-                    totals[row_index] +=
-                        Complex{BigFloat}(coefficient) *
-                        conj(Complex{BigFloat}(basis_product[column]))
-                end
-            end
-        end
-
-        copyto!(product, ordinary)
-        @inbounds for (row_index, row) in pairs(exact_rows)
-            converted = ComplexF64(totals[row_index])
-            isfinite(converted) ||
-                throw(OverflowError(
-                    "MLFMA exact linearity retry is outside the " *
-                    "ComplexF64 range at row $row"))
-            product[row] = converted
-        end
-    end
-    return product
-end
 
 @inline function _mlfma_internal_product!(
         product::Vector{ComplexF64},
@@ -2728,11 +2594,10 @@ end
         alpha_scale, beta_scale, overwrite)
 end
 
-function _mlfma_forward_product_raw!(
+function _mlfma_forward_product!(
         product::Vector{ComplexF64},
         A::MLFMAOperator,
-        x::AbstractVector,
-        exact_rows::Union{Nothing,BitVector}=nothing)
+        x::AbstractVector)
     nL = A.octree.nLevels
     ws = A.workspace
     agg = ws.agg
@@ -2880,47 +2745,10 @@ function _mlfma_forward_product_raw!(
                 dot4 -= conj(A.rx_patterns[4, q, n]) * inc[4, q]
                 val += leaf_samp.weights[q] * dot4
             end
-            near_value = product[n]
-            far_value = A.prefactor * val
-            combined = near_value + far_value
-            if exact_rows !== nothing
-                far_reduction_magnitude = 0.0
-                @inbounds for q in 1:leaf_samp.npts
-                    dot4_magnitude = 0.0
-                    for c in 1:4
-                        pattern = A.rx_patterns[c, q, n]
-                        incoming_value = inc[c, q]
-                        dot4_magnitude +=
-                            (abs(real(pattern)) + abs(imag(pattern))) *
-                            (abs(real(incoming_value)) +
-                             abs(imag(incoming_value)))
-                    end
-                    far_reduction_magnitude +=
-                        abs(leaf_samp.weights[q]) * dot4_magnitude
-                end
-                far_reduction_magnitude *= abs(A.prefactor)
-                if _mlfma_output_requires_exact(
-                        near_value, far_value, far_reduction_magnitude,
-                        combined, A)
-                    exact_rows[n] = true
-                end
-            end
-            product[n] = combined
+            product[n] += A.prefactor * val
         end
     end
 
-    return product
-end
-
-function _mlfma_forward_product!(
-        product::Vector{ComplexF64},
-        A::MLFMAOperator,
-        x::AbstractVector)
-    exact_rows = A.workspace.exact_rows
-    fill!(exact_rows, false)
-    _mlfma_forward_product_raw!(product, A, x, exact_rows)
-    any(exact_rows) &&
-        _mlfma_recompute_cancelled_rows!(product, A, x)
     return product
 end
 
@@ -2979,8 +2807,7 @@ function _mlfma_forward_mul!(y::AbstractVector{ComplexF64}, A::MLFMAOperator,
     minimum_exponent, maximum_exponent =
         _mlfma_input_exponent_bounds(xread)
     overwrite = iszero(beta_scale)
-    if maximum_exponent != typemin(Int) &&
-       maximum_exponent - minimum_exponent >= _MLFMA_INPUT_BAND_WIDTH
+    if _mlfma_input_needs_bands(minimum_exponent, maximum_exponent)
         _mlfma_banded_mul!(
             ws.entry_output, A, xread, y,
             alpha_scale, beta_scale,
@@ -3041,11 +2868,10 @@ end
 
 # ─── Adjoint matvec ─────────────────────────────────────────────
 
-function _mlfma_adjoint_product_raw!(
+function _mlfma_adjoint_product!(
         product::Vector{ComplexF64},
         A::MLFMAAdjointOperator,
-        x::AbstractVector,
-        exact_rows::Union{Nothing,BitVector}=nothing)
+        x::AbstractVector)
     nL = A.op.octree.nLevels
     ws = A.op.workspace
     agg = ws.agg
@@ -3186,44 +3012,10 @@ function _mlfma_adjoint_product_raw!(
                     val += conj(A.op.bf_patterns[c, q, n]) * a_adj[c, q]
                 end
             end
-            near_value = product[n]
-            far_value = conj(A.op.prefactor) * val
-            combined = near_value + far_value
-            if exact_rows !== nothing
-                far_reduction_magnitude = 0.0
-                @inbounds for q in 1:leaf_samp.npts
-                    for c in 1:4
-                        pattern = A.op.bf_patterns[c, q, n]
-                        aggregate_value = a_adj[c, q]
-                        far_reduction_magnitude +=
-                            (abs(real(pattern)) + abs(imag(pattern))) *
-                            (abs(real(aggregate_value)) +
-                             abs(imag(aggregate_value)))
-                    end
-                end
-                far_reduction_magnitude *= abs(A.op.prefactor)
-                if _mlfma_output_requires_exact(
-                        near_value, far_value, far_reduction_magnitude,
-                        combined, A)
-                    exact_rows[n] = true
-                end
-            end
-            product[n] = combined
+            product[n] += conj(A.op.prefactor) * val
         end
     end
 
-    return product
-end
-
-function _mlfma_adjoint_product!(
-        product::Vector{ComplexF64},
-        A::MLFMAAdjointOperator,
-        x::AbstractVector)
-    exact_rows = A.op.workspace.exact_rows
-    fill!(exact_rows, false)
-    _mlfma_adjoint_product_raw!(product, A, x, exact_rows)
-    any(exact_rows) &&
-        _mlfma_recompute_cancelled_rows!(product, A, x)
     return product
 end
 
@@ -3296,8 +3088,7 @@ function _mlfma_adjoint_mul!(y::AbstractVector{ComplexF64}, A::MLFMAAdjointOpera
     minimum_exponent, maximum_exponent =
         _mlfma_input_exponent_bounds(xread)
     overwrite = iszero(beta_scale)
-    if maximum_exponent != typemin(Int) &&
-       maximum_exponent - minimum_exponent >= _MLFMA_INPUT_BAND_WIDTH
+    if _mlfma_input_needs_bands(minimum_exponent, maximum_exponent)
         _mlfma_banded_mul!(
             ws.entry_output, A, xread, y,
             alpha_scale, beta_scale,

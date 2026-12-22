@@ -766,8 +766,8 @@ item, its evidence, and its remaining implementation and acceptance gates.
 * J. C. Rautio and M. A. Thelen, "Method of moments analysis of arbitrary
   structures in shielded layered media," IEEE Trans. MTT-69(1), 2021
   (volume-current rooftop and uniform/tapered via basis functions).
-* J. C. Rautio, "An experimental investigation of the microwave properties
-  of a roughly etched stripline," IEEE Trans. MTT-42, 1994 (shielded
+* J. C. Rautio, "An ultra-high precision benchmark for validation of planar
+  electromagnetic analyses," IEEE Trans. MTT-42(11), 1994 (shielded
   stripline standard problem).
 * J. C. Rautio and V. Demir, ["Microstrip conductor loss models for
   electromagnetic analysis"](https://www.sonnetsoftware.com/support/downloads/techdocs/MicCondLoss_Mar03.pdf),

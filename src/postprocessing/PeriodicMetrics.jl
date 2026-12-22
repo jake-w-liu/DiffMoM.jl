@@ -11,21 +11,31 @@
 #   kz_mn = sqrt(k² - kx_mn² - ky_mn²)  (propagating if real)
 #
 # Reflection coefficient normalization:
-#   R_mn = -(η₀ k)/(2 κz_mn E₀) × (ê_pol · J̃_mn)
+#   R_mn = -(η₀ k)/(2 κz_mn E₀) × (ê_mn · J̃_mn)
 #   where J̃_mn = (1/A) ∫_cell J(r') exp(i κ_t·r') dS'
-#   For PEC at normal incidence: R₀₀ = -1.
+#   For a PEC sheet R₀₀ = -1 at every angle and for both polarizations, because
+#   ê₀₀ is the mirror image of the incident polarization.
 
 export floquet_modes, reflection_coefficients, reflection_coefficient_vectors
 export reflected_power_fractions, transmission_coefficients, specular_rcs_objective
+export transmission_coefficient_vectors
 export power_balance
 export FloquetMode
 
-function _specular_objective_polarization(grid::SphGrid, polarization)
+function _specular_objective_polarization(
+        grid::SphGrid, polarization, direction::Vec3=Vec3(0.0, 0.0, 1.0))
     if polarization isa Symbol
-        if polarization in (:x, :theta, :tm)
-            return pol_linear_x(grid)
-        elseif polarization in (:y, :phi, :te)
-            return pol_linear_y(grid)
+        x, y, z = direction
+        rho = hypot(x, y)
+        cosφ, sinφ = iszero(rho) ? (1.0, 0.0) : (x / rho, y / rho)
+        if polarization === :x
+            return pol_copolar(grid, direction, Vec3(1.0, 0.0, 0.0))
+        elseif polarization === :y
+            return pol_copolar(grid, direction, Vec3(0.0, 1.0, 0.0))
+        elseif polarization in (:theta, :tm)
+            return pol_copolar(grid, direction, Vec3(z * cosφ, z * sinφ, -rho))
+        elseif polarization in (:phi, :te)
+            return pol_copolar(grid, direction, Vec3(-sinφ, cosφ, 0.0))
         else
             throw(ArgumentError(
                 "Unsupported polarization=$polarization " *
@@ -544,8 +554,10 @@ function _incident_floquet_mode_index(modes::Vector{FloquetMode},
     return inc_idx
 end
 
-function _mode_transverse_projection(pol::SVector{3,<:Real}, mode::FloquetMode, k::Real)
-    khat = SVector(mode.kx / k, mode.ky / k, real(mode.kz) / k)
+# Unit polarization of the incident wave, which travels towards -z with the
+# transverse wavevector (kx, ky): the part of `pol` across that direction.
+function _incident_polarization(
+        pol::SVector{3,<:Real}, kx::Float64, ky::Float64, kz::Float64, k::Float64)
     _validate_periodic_polarization(pol)
     # Only the polarization direction matters.  Scaling before projection keeps
     # valid very large and subnormal inputs away from overflow/underflow.
@@ -555,12 +567,30 @@ function _mode_transverse_projection(pol::SVector{3,<:Real}, mode::FloquetMode, 
         Float64(pol[2] / pol_scale),
         Float64(pol[3] / pol_scale),
     )
-    pol_mode_raw = pol_scaled - dot(pol_scaled, khat) * khat
-    pol_mode_norm = norm(pol_mode_raw)
-    isfinite(pol_mode_norm) ||
-        throw(OverflowError(
-            "periodic polarization projection produced a non-finite norm"))
-    return pol_mode_norm < 1e-12 ? nothing : pol_mode_raw / pol_mode_norm
+    khat = SVector(kx / k, ky / k, -kz / k)
+    transverse = pol_scaled - dot(pol_scaled, khat) * khat
+    transverse_norm = norm(transverse)
+    transverse_norm > 1e-12 ||
+        throw(ArgumentError(
+            "pol=$pol points along the direction of incidence $khat, so it " *
+            "is no polarization of the incident wave"))
+    return transverse / transverse_norm
+end
+
+_mirrored(vector) = SVector(vector[1], vector[2], -vector[3])
+
+# Unit vector of the co-polar part of a mode that travels towards +z. A flat
+# perfect conductor turns the incident polarization p into -(px, py, -pz), so
+# the co-polar vector of the incident order is the mirror image of p. For the
+# other orders it is the part of the mirror image across their direction. This
+# part vanishes for an order that travels along the mirror image.
+function _copolar_vector(
+        polarization::SVector{3,Float64}, mode::FloquetMode, k::Float64)
+    khat = SVector(mode.kx / k, mode.ky / k, real(mode.kz) / k)
+    mirrored = _mirrored(polarization)
+    transverse = mirrored - dot(mirrored, khat) * khat
+    transverse_norm = norm(transverse)
+    return transverse_norm < 1e-12 ? nothing : transverse / transverse_norm
 end
 
 const _FLOQUET_MODE_FALLBACK_PRECISION = 256
@@ -1305,7 +1335,8 @@ end
     floquet_modes(k, lattice; N_orders=3)
 
 Enumerate all Floquet modes (m, n) for the given lattice and classify
-them as propagating or evanescent.
+them as propagating or evanescent. A mode that travels along the array
+(`|kz| < 1e-6 k`) counts as evanescent.
 
 `k` must match `lattice.k`, and `N_orders` must be between zero and 499,
 inclusive. This bounds the two-dimensional enumeration to at most one million
@@ -1327,6 +1358,10 @@ function floquet_modes(k::Real, lattice::PeriodicLattice; N_orders::Int=3)
                 lattice.ky_bloch, n, lattice.dy, "y")
             kz, propagating = _floquet_longitudinal_component(
                 kw, kx_mn, ky_mn)
+            # The matrix treats an order at grazing as evanescent.
+            if propagating && _periodic_is_wood_anomaly(kz, kw)
+                kz, propagating = im * kz, false
+            end
 
             if propagating
                 theta_r = acos(clamp(real(kz) / kw, 0.0, 1.0))
@@ -1348,12 +1383,18 @@ Compute properly normalized complex reflection coefficients for each
 propagating Floquet mode.
 
 The reflection coefficient for mode (m,n) is:
-  R_mn = -(η₀ k)/(2 κz_mn E₀) × (ê_pol · J̃_mn)
+  R_mn = -(η₀ k)/(2 κz_mn E₀) × (ê_mn · J̃_mn)
 where J̃_mn = (1/A) ∫_cell J(r') exp(i κ_t·r') dS' is the current
-Fourier coefficient, ê_pol is the incident polarization, and E₀ is
-the incident field amplitude.
+Fourier coefficient and E₀ is the incident field amplitude.
 
-Sanity check: for a PEC plate at normal incidence, R₀₀ = -1.
+`pol` is the polarization of the incident wave, for example the one given to
+`make_plane_wave`. Only its part across the direction of incidence counts. The
+co-polar vector ê₀₀ is the mirror image (px, py, -pz) of this polarization p, so
+R₀₀ is the reflection coefficient of the field along the sheet: R₀₀ = -1 for a
+PEC sheet at every angle, and T₀₀ = 1 + R₀₀. For the other orders, ê_mn is the
+part of the mirror image across their direction. `R_mn` is zero for an order
+that travels along the mirror image. Use `reflection_coefficient_vectors` for the
+complete field of each order and for power budgets.
 
 `max_work_bytes` bounds retained raw array payload. `max_fourier_terms` bounds
 ordinary current-integration work, and `max_exact_fourier_terms` separately
@@ -1390,18 +1431,15 @@ function reflection_coefficients(mesh::TriMesh, rwg::RWGData,
     )
 
     R_coeffs = zeros(ComplexF64, length(modes))
+    pol_inc = _incident_polarization(
+        pol, lattice.kx_bloch, lattice.ky_bloch, _kz_inc(kw, lattice), kw)
 
     for (mi, mode) in enumerate(modes)
         if !mode.propagating
             continue
         end
 
-        # Use a mode-transverse co-polar vector obtained by projecting the
-        # incident polarization onto the mode's transverse plane.
-        #
-        # This avoids overestimating mode amplitudes when the global incident
-        # polarization has a component parallel to the reflected mode direction.
-        pol_mode = _mode_transverse_projection(pol, mode, kw)
+        pol_mode = _copolar_vector(pol_inc, mode, kw)
         if isnothing(pol_mode)
             continue
         end
@@ -1476,18 +1514,24 @@ function reflection_coefficient_vectors(mesh::TriMesh, rwg::RWGData,
 end
 
 """
-    reflected_power_fractions(modes, R_vecs, k)
+    reflected_power_fractions(modes, R_vecs, k; incident_order=(0, 0))
 
-Return the reflected power fraction carried by each Floquet order from full
-vector reflection amplitudes. The total reflected fraction is `sum(p)`.
+Return the fraction of the incident power that each Floquet order reflects, from
+the vectors of `reflection_coefficient_vectors`. The powers are those through the
+plane of the array, so the fraction of order (m,n) is |R_mn|² kz_mn/kz_inc. The
+total is `sum(p)`. It equals 1 at every angle for a lossless surface above a
+ground plane.
 """
 function reflected_power_fractions(modes::Vector{FloquetMode},
                                    R_vecs::Vector{SVector{3,ComplexF64}},
-                                   k::Real)
+                                   k::Real;
+                                   incident_order::Tuple{Int,Int}=(0, 0))
     length(modes) == length(R_vecs) ||
         throw(DimensionMismatch("modes length ($(length(modes))) != R_vecs length ($(length(R_vecs)))"))
     kw = _positive_periodic_parameter("k", k)
     _validate_floquet_modes(modes, kw)
+    incident = _incident_floquet_mode_index(modes, incident_order)
+    incident_flux = _floquet_mode_flux_factor(modes[incident], kw, incident)
 
     p = zeros(Float64, length(modes))
     for (i, mode) in enumerate(modes)
@@ -1496,7 +1540,7 @@ function reflected_power_fractions(modes::Vector{FloquetMode},
                 "R_vecs[$i] for order ($(mode.m), $(mode.n)) must be finite"
             ))
         if mode.propagating
-            flux_factor = _floquet_mode_flux_factor(mode, kw, i)
+            flux_factor = _floquet_mode_flux_factor(mode, kw, i) / incident_flux
             p[i] = _periodic_scaled_intensity(
                 R_vecs[i], flux_factor,
                 "reflected power fraction for order ($(mode.m), $(mode.n))")
@@ -1549,22 +1593,77 @@ function transmission_coefficients(modes::Vector{FloquetMode},
 end
 
 """
-    power_balance(I_coeffs, Z_pen, A_cell, k, modes, R_coeffs;
+    transmission_coefficient_vectors(modes, R_vecs, k;
+                                     pol=SVector(1.0, 0.0, 0.0),
+                                     incident_order=(0, 0))
+
+Transmitted electric-field amplitude vector of each Floquet order behind a
+free-standing sheet, from the vectors of `reflection_coefficient_vectors`.
+
+A sheet of electric current radiates mirror-symmetric fields, so the scattered
+wave of an order behind the sheet is the mirror image `(Rx, Ry, -Rz)` of its
+reflected wave. The incident order adds the incident wave, whose polarization is
+`pol`, as in `reflection_coefficients`.
+"""
+function transmission_coefficient_vectors(
+        modes::Vector{FloquetMode},
+        R_vecs::Vector{SVector{3,ComplexF64}},
+        k::Real;
+        pol::SVector{3,Float64}=SVector(1.0, 0.0, 0.0),
+        incident_order::Tuple{Int,Int}=(0, 0))
+    length(modes) == length(R_vecs) ||
+        throw(DimensionMismatch("modes length ($(length(modes))) != R_vecs length ($(length(R_vecs)))"))
+    kw = _positive_periodic_parameter("k", k)
+    _validate_floquet_modes(modes, kw)
+    incident = modes[_incident_floquet_mode_index(modes, incident_order)]
+    all(vector -> all(isfinite, vector), R_vecs) ||
+        throw(ArgumentError("R_vecs must contain only finite values"))
+    pol_inc = _incident_polarization(
+        pol, incident.kx, incident.ky, real(incident.kz), kw)
+    return [_mirrored(R_vecs[i]) + (modes[i] === incident) * pol_inc
+            for i in eachindex(modes)]
+end
+
+const _PeriodicAmplitudes = Union{Vector{ComplexF64},Vector{SVector{3,ComplexF64}}}
+
+_periodic_amplitudes_finite(amplitudes) = all(a -> all(isfinite, a), amplitudes)
+
+function _periodic_coefficient_power_sum(
+        modes::Vector{FloquetMode}, vectors::Vector{SVector{3,ComplexF64}},
+        k::Float64, label::AbstractString)
+    return sum(1:3) do component
+        _periodic_coefficient_power_sum(
+            modes, [vector[component] for vector in vectors], k, label)
+    end
+end
+
+"""
+    power_balance(I_coeffs, Z_pen, A_cell, k, modes, R;
                   eta0=376.730313668, E0=1.0,
-                  transmission=:none, T_coeffs=nothing, incident_order=(0, 0))
+                  transmission=:none, T_coeffs=nothing, incident_order=(0, 0),
+                  pol=SVector(1.0, 0.0, 0.0))
 
 Compute the power balance for a periodic metasurface unit cell.
+
+`R` holds the reflected amplitudes of the orders in `modes`. Pass the vectors of
+`reflection_coefficient_vectors` to count the complete power of each order. The
+scalars of `reflection_coefficients` count its co-polar part only. The
+cross-polarized power is then missing in `P_refl` and appears in `P_resid` or,
+with `transmission=:closure`, in `P_trans`.
 
 Returns a NamedTuple:
 `(P_inc, P_refl, P_abs, P_trans, P_resid, refl_frac, abs_frac, trans_frac, resid_frac)`
 
-- P_inc:   incident power through the unit cell = |E₀|² A / (2η₀)
-- P_refl:  reflected power = Σ_mn |R_mn|² (kz_mn/k) P_inc  [propagating modes]
-- P_abs:   absorbed by SIMP penalty impedance = ½ Re(I† Z_pen I)
+- P_inc:   incident power through the unit cell = |E₀|² A kz_inc / (2η₀ k)
+- P_refl:  reflected power = Σ_mn |R_mn|² (kz_mn/kz_inc) P_inc  [propagating modes]
+- P_abs:   absorbed in the sheet = -½ Re(I† Z_pen I), with Z_pen from
+           `assemble_Z_penalty` or `assemble_Z_impedance`
 - P_trans: transmitted power (depends on `transmission` mode)
   - `:none`: 0 (legacy behavior)
   - `:closure`: `max(P_inc - P_refl - P_abs, 0)` (conservation-based estimate)
-  - `:floquet`: Σ_mn |T_mn|² (kz_mn/k) P_inc using `T_coeffs` or inferred from `R`
+  - `:floquet`: Σ_mn |T_mn|² (kz_mn/kz_inc) P_inc using `T_coeffs` or inferred
+    from `R` for a free-standing sheet. With vectors, this needs the
+    polarization `pol` of the incident wave
 - P_resid: residual power = P_inc - P_refl - P_abs - P_trans
 - refl_frac: P_refl / P_inc
 - abs_frac:  P_abs / P_inc
@@ -1576,12 +1675,13 @@ function power_balance(I_coeffs::Vector{<:Number},
                        A_cell::Real,
                        k::Real,
                        modes::Vector{FloquetMode},
-                       R_coeffs::Vector{ComplexF64};
+                       R_coeffs::_PeriodicAmplitudes;
                        eta0::Float64=376.730313668,
                        E0::Float64=1.0,
                        transmission::Symbol=:none,
-                       T_coeffs::Union{Nothing,Vector{ComplexF64}}=nothing,
-                       incident_order::Tuple{Int,Int}=(0, 0))
+                       T_coeffs::Union{Nothing,_PeriodicAmplitudes}=nothing,
+                       incident_order::Tuple{Int,Int}=(0, 0),
+                       pol::SVector{3,Float64}=SVector(1.0, 0.0, 0.0))
     transmission in (:none, :closure, :floquet) ||
         throw(ArgumentError(
             "Unknown transmission mode: $transmission (expected :none, :closure, or :floquet)"
@@ -1599,8 +1699,11 @@ function power_balance(I_coeffs::Vector{<:Number},
         throw(ArgumentError("I_coeffs must contain only finite values"))
     all(isfinite, Z_pen) ||
         throw(ArgumentError("Z_pen must contain only finite values"))
-    all(isfinite, R_coeffs) ||
+    _periodic_amplitudes_finite(R_coeffs) ||
         throw(ArgumentError("R_coeffs must contain only finite values"))
+    T_coeffs isa Union{Nothing,typeof(R_coeffs)} ||
+        throw(ArgumentError(
+            "T_coeffs and R_coeffs must both hold scalars or both hold vectors"))
 
     area = _positive_periodic_parameter("A_cell", A_cell)
     kw = _positive_periodic_parameter("k", k)
@@ -1632,10 +1735,10 @@ function power_balance(I_coeffs::Vector{<:Number},
     P_refl = _periodic_finite_product(
         reflected_factor, base, "reflected power")
 
-    # Power absorbed by SIMP penalty impedance
+    # Power absorbed in the sheet impedance, which enters the matrix as -Z_s M
     P_abs = _finite_scaled_bilinear_component(
         I_coeffs, Z_pen, I_coeffs, Val(:real),
-        0.5, "absorbed power")
+        -0.5, "absorbed power")
     isfinite(P_abs) ||
         throw(OverflowError("absorbed-power evaluation produced a non-finite value"))
 
@@ -1651,12 +1754,17 @@ function power_balance(I_coeffs::Vector{<:Number},
             P_inc,
         )
     elseif transmission == :floquet
-        Tc = isnothing(T_coeffs) ?
-            transmission_coefficients(modes, R_coeffs; incident_order=incident_order) :
+        Tc = if !isnothing(T_coeffs)
             T_coeffs
+        elseif R_coeffs isa Vector{ComplexF64}
+            transmission_coefficients(modes, R_coeffs; incident_order=incident_order)
+        else
+            transmission_coefficient_vectors(
+                modes, R_coeffs, kw; pol=pol, incident_order=incident_order)
+        end
         length(Tc) == length(modes) ||
             throw(DimensionMismatch("T_coeffs length ($(length(Tc))) != modes length ($(length(modes)))"))
-        all(isfinite, Tc) ||
+        _periodic_amplitudes_finite(Tc) ||
             throw(ArgumentError("T_coeffs must contain only finite values"))
 
         transmitted_factor = _periodic_coefficient_power_sum(
@@ -1688,10 +1796,15 @@ For normal incidence: specular = broadside (θ=0).
 For oblique incidence: specular direction from Snell's law.
 
 `half_angle` sets the cone half-angle (radians) around the specular direction.
-`polarization` selects the projection polarization. Supported symbols:
+`polarization` selects the field component that counts. The symbols name it at
+the specular direction, and `pol_copolar` carries it to the rest of the cone:
 
-- `:x`, `:theta`, `:tm` → `pol_linear_x(grid)` (`θ̂` basis)
-- `:y`, `:phi`, `:te` → `pol_linear_y(grid)` (`φ̂` basis)
+- `:x`, `:y`: co-polar to an incident wave whose field is polarized along x or y
+  (the part of that axis across the direction)
+- `:theta`, `:tm`: the unit vector `θ̂`, in the plane of incidence
+- `:phi`, `:te`: the unit vector `φ̂`, across the plane of incidence
+
+At normal incidence `:theta` and `:tm` equal `:x`, and `:phi` and `:te` equal `:y`.
 
 You may also pass a custom polarization matrix of size `(3, NΩ)`.
 
@@ -1720,7 +1833,7 @@ function specular_rcs_objective(mesh::TriMesh, rwg::RWGData,
                     cos(theta_spec))
     mask = direction_mask(grid, spec_dir; half_angle=half_angle)
 
-    pol = _specular_objective_polarization(grid, polarization)
+    pol = _specular_objective_polarization(grid, polarization, spec_dir)
     # Build radiation vectors and Q matrix
     G_mat = radiation_vectors(mesh, rwg, grid, kw; quad_order=quad_order)
     Q = build_Q(G_mat, grid, pol; mask=mask)

@@ -87,7 +87,9 @@ excitation vector is assembled for the same formulation, so a pre-assembled
 ## NF preconditioner
 - `nf_cutoff_lambda=1.0`: near-field cutoff in wavelengths for dense GMRES;
   ACA and MLFMA use their stored near-field structures
-- `preconditioner=:auto`: one of `:auto`, `:lu`, `:ilu` (MLFMA), `:diag`, `:none`
+- `preconditioner=:auto`: one of `:auto`, `:lu`, `:ilu` (MLFMA), `:diag`, `:none`.
+  `:auto` takes `:ilu` for MLFMA systems with more than `dense_direct_limit`
+  unknowns and `:lu` otherwise
 
 ## ACA settings
 - `aca_tol=1e-6`: ACA low-rank approximation tolerance
@@ -104,6 +106,8 @@ excitation vector is assembled for the same formulation, so a pre-assembled
   triangle pairs sharing a vertex or an edge
 - `singular_quad_points=8`: MFIE graded outer rule points per direction on
   those pairs
+- `allow_junctions=false`: accept edges where three or more surfaces meet, only
+  with `formulation=:efie`, see [`build_rwg`](@ref)
 
 ## General
 - `verbose=true`: print progress info
@@ -158,8 +162,14 @@ function solve_scattering(mesh::TriMesh, freq_hz::Real, excitation;
                           formulation::Symbol=:efie,
                           cfie_alpha::Real=_DEFAULT_CFIE_ALPHA,
                           near_quad_order::Int=7,
-                          singular_quad_points::Int=8)
+                          singular_quad_points::Int=8,
+                          allow_junctions::Bool=false)
     _validated_pec_formulation(formulation)
+    # The MFIE and CFIE are valid only on closed surfaces without junctions.
+    closed = formulation !== :efie
+    allow_junctions && closed &&
+        throw(ArgumentError(
+            "solve_scattering: allow_junctions=true needs formulation=:efie"))
     formulation === :cfie && _validated_cfie_alpha(cfie_alpha)
     exact_term_limit = _validated_nonnegative_resource_limit(
         "max_true_residual_exact_terms", max_true_residual_exact_terms)
@@ -226,11 +236,15 @@ function solve_scattering(mesh::TriMesh, freq_hz::Real, excitation;
     end
 
     # ── Step 2: Build RWG ──
-    if formulation !== :efie
-        # The MFIE and CFIE are valid only on closed surfaces.
-        assert_mesh_quality(mesh; allow_boundary=false, require_closed=true)
+    quality = assert_mesh_quality(
+        mesh; allow_boundary=!closed, require_closed=closed,
+        allow_junctions=allow_junctions)
+    if quality.n_unconnected_edges > 0
+        msg = _unconnected_edge_message(quality)
+        push!(warnings, msg)
+        verbose && println("  WARNING: $msg")
     end
-    rwg = build_rwg(mesh)
+    rwg = build_rwg(mesh; precheck=false)
     N = rwg.nedges
     N >= 1 ||
         throw(ArgumentError(
@@ -355,9 +369,11 @@ function solve_scattering(mesh::TriMesh, freq_hz::Real, excitation;
         P_nf = nothing
         t_precond = 0.0
     elseif selected_method == :mlfma
-        # MLFMA uses its built-in near-field matrix for preconditioning
+        # MLFMA uses its built-in near-field matrix for preconditioning. Its
+        # incomplete factors are too inaccurate for bodies much smaller than a
+        # wavelength, and complete factors are cheap for small systems.
         if preconditioner == :auto
-            precond_used = :ilu
+            precond_used = N <= dense_direct_limit ? :lu : :ilu
         end
         if precond_used == :none
             P_nf = nothing

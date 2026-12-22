@@ -11,7 +11,7 @@ using DiffMoM
             (prevfloat(1.0), 1.5, 1e-310 + 0.2e-310im, 1e308 - 0.3e308im))
         config = DensityConfig(power, impedance, 0.5)
         reference = setprecision(BigFloat, 4352) do
-            ComplexF64((1 - BigFloat(density)^BigFloat(power)) *
+            ComplexF64(-(1 - BigFloat(density)^BigFloat(power)) *
                 Complex{BigFloat}(impedance) * Complex{BigFloat}(mass_value))
         end
         @test isfinite(reference) && !iszero(reference)

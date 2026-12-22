@@ -94,7 +94,7 @@ end
 | `N` | `Int` | Number of RWG unknowns. |
 | `workspace` | `MLFMAWorkspace` | *(internal)* Pre-allocated ordinary-path buffers reused by `mul!`; exceptional exponent-banded products use bounded temporary storage. `workspace.work_lock` serializes forward and adjoint access. |
 | `max_matvec_scratch_bytes` | `Int` | Maximum raw temporary payload allowed for one exceptional exponent-banded matvec. |
-| `max_exact_combine_work` | `Int` | Limit of the high-precision work in one matvec. Beyond it, rows that cancel to rounding level keep their double-precision value, and inputs whose range needs several exponent bands raise an error. |
+| `max_exact_combine_work` | `Int` | Limit of the high-precision work in one matvec. Only an input with components outside `2^±500` needs such work. Beyond the limit it raises an error. |
 
 **Supported operations:**
 
@@ -141,7 +141,7 @@ Build an MLFMA operator for the EFIE system. This is the main entry point for co
 | `max_adjacency_pairs` | `Int` | `20_000_000` | Maximum edge-derived triangle-pair records in the near-field EFIE cache. |
 | `max_translation_terms` | `Int` | `50_000_000` | Maximum Legendre recurrence terms for one unique translation offset. |
 | `max_matvec_scratch_bytes` | `Int` | `536_870_912` | Maximum raw temporary payload for an exceptional exponent-banded matvec. |
-| `max_exact_combine_work` | `Int` | `2_000_000` | Limit of the high-precision work in one matvec. Beyond it, rows that cancel to rounding level keep their double-precision value, and inputs whose range needs several exponent bands raise an error. |
+| `max_exact_combine_work` | `Int` | `2_000_000` | Limit of the high-precision work in one matvec. Only an input with components outside `2^±500` needs such work. Beyond the limit it raises an error. |
 | `verbose` | `Bool` | `false` | Print progress messages. |
 
 **Returns:** `MLFMAOperator`.

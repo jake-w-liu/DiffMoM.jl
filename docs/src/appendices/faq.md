@@ -3,13 +3,15 @@
 ## Why does my solve fail right after importing OBJ?
 
 Usually mesh quality issues (non-manifold edges, degenerates, orientation
-conflicts). Run `mesh_quality_report` and then
-`repair_mesh_for_simulation`.
+conflicts, parts that touch without common vertices). Run `mesh_quality_report`
+and then `repair_mesh_for_simulation`.
 
 ## Why is my run very slow?
 
 Dense MoM scales poorly with unknown count. Check `rwg.nedges` and
-`estimate_dense_matrix_gib`. Coarsen mesh or reduce scenario count.
+`estimate_dense_matrix_gib`. For more than a few thousand unknowns use
+`solve_scattering`, which switches to compressed or fast multipole products by
+size. Start Julia with several threads (`julia -t auto`).
 
 ## Does preconditioning improve accuracy?
 
@@ -29,8 +31,14 @@ informative.
 
 ## Can I use arbitrary meshes?
 
-Yes, if they pass mesh-quality checks and are repaired/coarsened to a feasible
-unknown count.
+Yes, if they pass the mesh-quality checks. Parts that touch must share their
+vertices along the contact line. Where three or more surfaces meet, build the
+basis with `allow_junctions=true`.
+
+## Why is the input impedance of my port far too small?
+
+The edges of a port must cross the whole conductor. If one edge is missing,
+current flows around the gap. The assembly gives a warning in this case.
 
 ## Where should I start as a new user?
 

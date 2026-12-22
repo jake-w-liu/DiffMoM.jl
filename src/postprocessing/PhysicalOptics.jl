@@ -527,7 +527,7 @@ function solve_po(mesh::TriMesh, freq_hz::Real, excitation::PlaneWaveExcitation;
     NΩ, frequency, k, k_hat =
         _validate_po_inputs(grid, freq_hz, excitation, c0, eta0)
     assert_mesh_quality(
-        mesh; allow_boundary=true, require_closed=false)
+        mesh; allow_boundary=true, require_closed=false, check_contacts=false)
     Nt = ntriangles(mesh)
     _preflight_po_work(Nt, NΩ, max_work_bytes)
     k_vec = excitation.k_vec

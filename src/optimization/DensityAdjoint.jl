@@ -10,8 +10,8 @@
 #
 # Gradient w.r.t. projected densities:
 #   ∂J/∂ρ̄_t = -2 Re{ λ† (∂Z/∂ρ̄_t) I }
-#            = -2 Re{ λ† (-p ρ̄_t^(p-1) Z_max M_t) I }
-#            = 2p ρ̄_t^(p-1) Re{ Z_max λ† M_t I }
+#            = -2 Re{ λ† (p ρ̄_t^(p-1) Z_max M_t) I }
+#            = -2p ρ̄_t^(p-1) Re{ Z_max λ† M_t I }
 #
 # Then chain rule through filtering/projection gives ∂J/∂ρ.
 
@@ -60,7 +60,7 @@ end
         density_power = isone(config.p) ?
                         one(BigFloat) :
                         BigFloat(rho_bar)^(p - 1)
-        value = 2 * p * density_power * weighted_bilinear
+        value = -2 * p * density_power * weighted_bilinear
         converted = Float64(value)
         isfinite(converted) ||
             throw(OverflowError(
@@ -76,7 +76,7 @@ Compute the adjoint gradient w.r.t. projected densities ρ̄:
 
   g[t] = ∂J/∂ρ̄_t = -2 Re{ λ† (∂Z/∂ρ̄_t) I }
 
-where ∂Z/∂ρ̄_t = -p ρ̄_t^(p-1) Z_max M_t.
+where ∂Z/∂ρ̄_t = p ρ̄_t^(p-1) Z_max M_t.
 
 Returns g ∈ R^{Nt}.
 """
@@ -103,9 +103,9 @@ function gradient_density(Mt::Vector{<:AbstractMatrix},
     g = zeros(Float64, Nt)
 
     for t in 1:Nt
-        # ∂Z/∂ρ̄_t = -p * ρ̄_t^(p-1) * Z_max * M_t
+        # ∂Z/∂ρ̄_t = p * ρ̄_t^(p-1) * Z_max * M_t
         # g[t] = -2 Re{ λ† (∂Z/∂ρ̄_t) I }
-        #      = 2p ρ̄_t^(p-1) Re{ Z_max λ† M_t I }
+        #      = -2p ρ̄_t^(p-1) Re{ Z_max λ† M_t I }
         if _bilinear_needs_wider_pair(lambda, Mt[t], I)
             g[t] = _density_gradient_bigfloat(
                 Mt[t], I, lambda, rho_bar[t], config)
@@ -134,7 +134,7 @@ function gradient_density(Mt::Vector{<:AbstractMatrix},
                 Mt[t], I, lambda, rho_bar[t], config)
             continue
         end
-        value = 2 * config.p * density_power * weighted_bilinear
+        value = -2 * config.p * density_power * weighted_bilinear
         g[t] = isfinite(value) ? value : _density_gradient_bigfloat(
             Mt[t], I, lambda, rho_bar[t], config)
     end

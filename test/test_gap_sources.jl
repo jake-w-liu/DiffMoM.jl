@@ -160,6 +160,49 @@ drive(mesh, rwg, v, edge, axis) = -sign(real(v[edge])) * heading(mesh, rwg, edge
         @test all(real(admittance[i, i]) > 0 for i in 1:2)
     end
 
+    @testset "A port that ends inside the metal gives a warning" begin
+        wide = make_rect_plate(0.03, 0.12, 3, 12)
+        wide_rwg = build_rwg(wide)
+        across = sort(edges_at(wide, wide_rwg, 0.0);
+                      by=edge -> sum(wide.xyz[1, wide_rwg.evert[:, edge]]))
+        source(edges) = PortExcitation(edges, 1.0, 50.0)
+        @test length(across) == 3
+        @test_logs assemble_excitation(wide, wide_rwg, source(across))
+        @test_logs (:warn, r"ends inside the metal") assemble_excitation(
+            wide, wide_rwg, source(across[1:2]))
+        # The gap that the metal bypasses has a much smaller resistance.
+        k = 2π / 0.24
+        Z = assemble_Z_efie(wide, wide_rwg, k)
+        resistance(edges) = real(input_impedance(
+            wide_rwg, Z \ assemble_excitation(wide, wide_rwg, source(edges)), source(edges)))
+        full = resistance(across)
+        bypassed = @test_logs (:warn,) resistance(across[1:2])
+        @test full > 5 * bypassed > 0
+
+        # A closed line around a tube has no end.
+        n = 6
+        points = [Vec3(0.01cospi(2i / n), 0.01sinpi(2i / n), 0.02j) for j in 0:2 for i in 0:n-1]
+        at(i, j) = mod(i, n) + 1 + n * j
+        faces = [face for j in 0:1 for i in 0:n-1 for face in
+                 ((at(i, j), at(i + 1, j), at(i + 1, j + 1)), (at(i, j), at(i + 1, j + 1), at(i, j + 1)))]
+        tube = TriMesh(reduce(hcat, points), reduce(hcat, collect.(faces)))
+        tube_rwg = build_rwg(tube)
+        ring = findall(e -> all(v -> tube.xyz[3, v] ≈ 0.02, tube_rwg.evert[:, e]), 1:tube_rwg.nedges)
+        @test length(ring) == n
+        @test_logs assemble_excitation(tube, tube_rwg, source(ring))
+        @test_logs (:warn, r"ends inside the metal") assemble_excitation(tube, tube_rwg, source(ring[1:1]))
+    end
+
+    @testset "Fast multipole solution of a body much smaller than the wavelength" begin
+        plate = make_rect_plate(0.02, 0.02, 9, 9)
+        wave = make_plane_wave(Vec3(0, 0, -2π), 1.0, Vec3(1, 0, 0))
+        frequency = 299792458.0
+        solutions = map((:dense_direct, :mlfma)) do method
+            solve_scattering(plate, frequency, wave; method=method, verbose=false).I_coeffs
+        end
+        @test solutions[2] ≈ solutions[1] rtol=1e-3
+    end
+
     @testset "Invalid ports fail closed" begin
         plate = make_rect_plate(1.0, 1.0, 2, 2)
         plate_rwg = build_rwg(plate)
@@ -172,12 +215,6 @@ drive(mesh, rwg, v, edge, axis) = -sign(real(v[edge])) * heading(mesh, rwg, edge
         @test_throws ArgumentError rhs([1, plate_rwg.nedges + 1])
         @test_throws ArgumentError assemble_excitation(
             plate, plate_rwg, make_delta_gap(plate_rwg.nedges + 1, 1.0, 1e-3))
-
-        flipped = copy(mesh.tri)
-        flipped[[1, 2], moved] = flipped[[2, 1], moved]
-        flipped_mesh = TriMesh(mesh.xyz, flipped)
-        flipped_rwg = build_rwg(flipped_mesh; precheck=false)
-        @test_throws ArgumentError assemble_excitation(flipped_mesh, flipped_rwg, port)
 
         none = zeros(ComplexF64, rwg.nedges)
         @test_throws DimensionMismatch port_current(rwg, none[2:end], port)

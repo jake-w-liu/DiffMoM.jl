@@ -139,8 +139,9 @@ checked = repair_mesh_for_simulation(
 ```
 
 The function then throws if non-manifold edges remain. Setting
-`strict_nonmanifold=false` can retain them for inspection, but normal RWG
-prechecks still reject that topology.
+`strict_nonmanifold=false` as well keeps them. If they are real junctions of
+three or more surfaces, solve the mesh with `allow_junctions=true`. Without this
+option, the mesh check of `build_rwg` rejects them.
 
 ## 4. Repair and write an OBJ
 

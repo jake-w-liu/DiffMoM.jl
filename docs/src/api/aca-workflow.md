@@ -32,9 +32,10 @@ Indexed access returns the compressed operator entry and is consistent with a
 basis-vector product. Use `efie_entry(A, i, j)` only when the uncompressed EFIE
 entry is explicitly required.
 
-Forward and adjoint products track componentwise reduction bounds through
-dense blocks and both low-rank stages. Cancellation-sensitive products retry
-the compressed operator in bounded high-precision output chunks.
+Forward and adjoint products are ordinary `Float64` sums. A row whose
+contributions cancel, for example by symmetry, therefore holds rounding noise, as
+in a product with the dense matrix. Extended precision is used only if a stored
+factor or an input could overflow or underflow.
 
 The main accuracy controls are:
 
@@ -130,8 +131,9 @@ checked before iterative assembly and again against the retained-call budget.
 Disabling either check is appropriate only when the caller deliberately wants
 to inspect a partial iterate.
 
-`preconditioner=:auto` selects sparse LU for dense and ACA GMRES and incomplete
-LU for MLFMA. `:none` disables preconditioning. The dense path uses
+`preconditioner=:auto` selects sparse LU for dense and ACA GMRES and for MLFMA
+systems with at most `dense_direct_limit` unknowns. Larger MLFMA systems use
+incomplete LU. `:none` disables preconditioning. The dense path uses
 `nf_cutoff_lambda`; the ACA path reuses its dense inadmissible blocks; the MLFMA
 path uses its stored near-field matrix.
 

@@ -99,10 +99,10 @@ mask = direction_mask(grid, direction; half_angle=pi/18)
 ```julia
 grid = make_sph_grid(90, 36)
 
-# Backscatter mask for incidence from +z (same as cap_mask with theta_max=pi-10deg)
+# Backscatter direction of a wave that travels along +z
 mask_z = direction_mask(grid, Vec3(0, 0, -1); half_angle=10*pi/180)
 
-# Backscatter mask for 45-degree incidence in xz-plane
+# Backscatter direction of a wave that travels at 45 degrees to +z in the xz plane
 k_hat = Vec3(sin(pi/4), 0, cos(pi/4))
 mask_45 = direction_mask(grid, -k_hat; half_angle=10*pi/180)
 ```
@@ -150,7 +150,7 @@ configs = build_multiangle_configs(mesh, rwg, k, angles;
 | `grid` | `SphGrid` | -- | Spherical grid (keyword argument, shared across all angles). |
 | `backscatter_cone` | `Float64` | `15.0` | Half-angle of backscatter mask in degrees. |
 | `matrix_free_Q` | `Bool` | `false` | Store a `FarFieldQMatrix` instead of a dense `N x N` matrix for each angle. |
-| `rcs_component` | `Symbol` | `:copol` | Objective component: `:copol`, `:crosspol`, or `:total`. |
+| `rcs_component` | `Symbol` | `:copol` | Field component that counts: `:copol` along the incident polarization, `:crosspol` across it, or `:total` for both. `pol_copolar` carries the directions from the backscatter direction to the rest of the cone. |
 | `max_work_bytes` | `Integer` | `Sys.free_memory()` | Ceiling for simultaneously live raw payload owned by the batch build, including shared radiation data, excitation quadrature, returned configurations, and dense-Q workspace. |
 
 **Angle specification format:**
@@ -159,8 +159,8 @@ Each element of `angles` is a named tuple with fields:
 
 | Field | Type | Description |
 |-------|------|-------------|
-| `theta_inc` | `Float64` | Polar angle of incidence (radians, from +z). |
-| `phi_inc` | `Float64` | Azimuthal angle of incidence (radians, from +x). |
+| `theta_inc` | `Float64` | Angle between +z and the direction in which the wave travels (radians). |
+| `phi_inc` | `Float64` | Azimuth angle of this direction (radians, from +x). |
 | `pol` | `Vec3` | Optional polarization direction. If omitted, a transverse unit polarization is selected automatically. |
 | `weight` | `Float64` | Optional objective weight (default `1.0`). |
 
@@ -207,7 +207,7 @@ Minimize total weighted backscatter RCS using projected L-BFGS with adjoint grad
 | `maxiter` | `Int` | `100` | Maximum L-BFGS iterations. |
 | `tol` | `Float64` | `1e-10` | Gradient-norm convergence tolerance. |
 | `m_lbfgs` | `Int` | `10` | L-BFGS memory length. |
-| `alpha0` | `Float64` | `0.01` | Initial inverse-Hessian scaling. |
+| `alpha0` | `Float64` or `nothing` | `nothing` | Factor of the gradient in steps without curvature information, chosen as in `optimize_lbfgs` by default. |
 | `verbose` | `Bool` | `true` | Print iteration progress. |
 | `reactive` | `Bool` | `false` | `false` = resistive, `true` = reactive loading. |
 | `lb` | real scalar, real vector, or `nothing` | `nothing` | Lower bounds on theta. A scalar applies to every parameter. |
@@ -289,7 +289,7 @@ theta_opt, trace = optimize_multiangle_rcs(
 )
 
 println("Final J: ", trace[end].J)
-println("Objective reduction: ", round(trace[end].J / trace[1].J * 100, digits=1), "%")
+println("Objective reduction: ", round((1 - trace[end].J / trace[1].J) * 100, digits=1), "%")
 ```
 
 ### 5.2 Large Problem (MLFMA Operator)
@@ -360,7 +360,7 @@ theta_opt, trace = optimize_multiangle_rcs(
 
 The `backscatter_cone` parameter controls the angular resolution of the RCS objective:
 
-The code default is 10 degrees. A larger cone includes more neighboring
+The default is 15 degrees. A larger cone includes more neighboring
 directions in the objective, while a smaller cone localizes the sampled region.
 Sweep the cone together with the spherical-grid resolution and verify the final
 pattern on an independently refined grid.
@@ -462,7 +462,7 @@ After studying this chapter, you should be able to:
 
 1. **Multi-angle RCS optimization:**
    - Kazemzadeh, A. (2011). *Nonmagnetic ultrawideband absorber with optimal thickness*. IEEE Transactions on Antennas and Propagation, 59(1), 135--140.
-   - Gustafsson, M., et al. (2012). *Physical limitations on antennas of arbitrary shape*. Proceedings of the Royal Society A, 468(2139), 1--23.
+   - Gustafsson, M., Sohl, C., & Kristensson, G. (2007). *Physical limitations on antennas of arbitrary shape*. Proceedings of the Royal Society A, 463(2086), 2589--2607.
 
 2. **Adjoint methods for electromagnetic design:**
    - Nikolova, N. K., et al. (2004). *Adjoint techniques for sensitivity analysis in high-frequency structure CAD*. IEEE Transactions on Microwave Theory and Techniques, 52(1), 403--419.

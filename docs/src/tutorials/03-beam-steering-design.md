@@ -1,8 +1,8 @@
 # Tutorial 3: Beam-steering design
 
 This tutorial optimizes a reactive impedance pattern on a PEC plate. The
-objective is the fraction of one projected far-field component that falls inside
-a target cone.
+objective is the fraction of the radiated power that goes into a target cone with
+the desired polarization.
 
 Run the gradient checks in [Tutorial 2](02-adjoint-gradient-check.md) before
 using the optimizer on a new formulation.
@@ -49,11 +49,9 @@ J(\boldsymbol\theta)=
      {\mathbf I^\dagger \mathbf Q_{\mathrm{total}}\mathbf I}.
 ```
 
-`Q_target` sums the weighted, projected radiation-vector products within the
-target cone. `Q_total` uses the same grid and polarization projection over the
-full sphere. The ratio is therefore tied to that selected projection; it is not
-the total electromagnetic directivity unless the chosen projection represents
-the desired total field quantity.
+`Q_target` sums the weighted co-polar radiation-vector products within the target
+cone. `Q_total` sums both polarizations over the full sphere. The ratio is
+therefore the co-polar share of the radiated power that goes into the cone.
 
 The quotient rule requires one adjoint contribution for each quadratic form:
 
@@ -123,7 +121,6 @@ samples with $1^\circ$ polar spacing and $5^\circ$ azimuth spacing.
 ```julia
 grid = make_sph_grid(180, 72)
 G = radiation_vectors(mesh, rwg, grid, k; quad_order=3, eta0=eta0)
-polarization = pol_linear_x(grid)
 
 theta_target = deg2rad(30.0)
 phi_target = 0.0
@@ -133,14 +130,12 @@ r_target = Vec3(
     cos(theta_target),
 )
 
-mask = BitVector([
-    acos(clamp(dot(Vec3(grid.rhat[:, q]), r_target), -1.0, 1.0)) <=
-        deg2rad(5.0)
-    for q in eachindex(grid.w)
-])
+mask = direction_mask(grid, r_target; half_angle=deg2rad(5.0))
+polarization = pol_copolar(grid, r_target, Vec3(1.0, 0.0, 0.0))
 
 Q_target = build_Q(G, grid, polarization; mask=mask)
-Q_total = build_Q(G, grid, polarization)
+Q_total = build_Q(G, grid, pol_linear_x(grid)) +
+          build_Q(G, grid, pol_linear_y(grid))
 ```
 
 Keep the radiation operator, grid, polarization matrix, and mask from the same
@@ -184,7 +179,6 @@ theta_opt, trace = optimize_directivity(
     tol=1e-12,
     lb=-500.0,
     ub=500.0,
-    alpha0=1e8,
     verbose=true,
 )
 ```
@@ -257,7 +251,7 @@ Use measured checks instead of visual labels:
 6. Verify selected gradient components over multiple finite-difference steps.
 
 If the line search rejects every trial, evaluate the objective and directional
-derivative at the accepted point, then sweep `alpha0` in both directions. If a
+derivative at the accepted point, then set `alpha0` explicitly and sweep it. If a
 gradient check fails only at the final design, record the step sweep, solve
 residuals, active bounds, and conditioning. Do not add regularization or change
 the finite-difference step until a controlled test shows which factor changes

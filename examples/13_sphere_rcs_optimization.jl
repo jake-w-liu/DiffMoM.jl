@@ -287,7 +287,7 @@ Mp = precompute_patch_mass(mesh, rwg, partition)
 # ── B3. Build Q matrix for backscatter ────────────────
 # Target backscatter direction: -k̂ = +z
 backscatter_half_angle_deg = 15.0
-pol_grid = pol_linear_x(grid)
+pol_grid = pol_copolar(grid, -khat, pol)
 mask_bs = direction_mask(
     grid, -khat; half_angle=deg2rad(backscatter_half_angle_deg))
 Q_bs = build_Q(G_mat, grid, pol_grid; mask=mask_bs)

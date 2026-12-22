@@ -77,8 +77,6 @@ struct ImpedanceLoadedAdjointOperator{T<:AbstractMatrix{ComplexF64},
     parent::ImpedanceLoadedOperator{T,S}
 end
 
-# Four bounded factors and two Int-indexable reductions stay in normal range.
-# The matrices are borrowed and mutable, so inspect their current storage.
 @inline function _composite_extreme_component(value::Real)
     iszero(value) && return false
     magnitude = abs(Float64(value))
@@ -86,22 +84,6 @@ end
 end
 @inline _composite_extreme_factor(value::Number) =
     _composite_extreme_component(real(value)) || _composite_extreme_component(imag(value))
-_composite_values_require_exact(values) = any(_composite_extreme_factor, values)
-function _composite_values_require_exact(
-        values::AbstractArray{T}) where {T<:Union{Float32,Float64,ComplexF32,ComplexF64}}
-    # A complete OR reduction lets ordinary dense storage use SIMD. Keep the
-    # same component bounds, including nonfinite values, as the scalar guard.
-    required = false
-    @inbounds @simd for index in eachindex(values)
-        real_magnitude = abs(Float64(real(values[index])))
-        imag_magnitude = abs(Float64(imag(values[index])))
-        required |= ((!iszero(real_magnitude)) & (real_magnitude < 2.0^-128)) |
-                    !(real_magnitude < 2.0^129) |
-                    ((!iszero(imag_magnitude)) & (imag_magnitude < 2.0^-128)) |
-                    !(imag_magnitude < 2.0^129)
-    end
-    return required
-end
 _composite_stored_values(::AbstractMatrix) = nothing
 _composite_stored_values(matrix::StridedMatrix) = matrix
 _composite_stored_values(matrix::SparseArrays.AbstractSparseMatrixCSC) = nonzeros(matrix)
@@ -110,18 +92,24 @@ _composite_stored_values(matrix::Diagonal) = matrix.diag
 _composite_stored_values(matrix::Union{LinearAlgebra.Adjoint,LinearAlgebra.Transpose,
                                      LinearAlgebra.Symmetric,LinearAlgebra.Hermitian}) =
     _composite_stored_values(parent(matrix))
-function _composite_product_requires_exact(A::ImpedanceLoadedOperator, input, alpha_scale)
-    _composite_extreme_factor(alpha_scale) && return true
-    _composite_values_require_exact(input) && return true
+
+# The input and the parameters stay below 2^400 in an ordinary product. Overflow
+# then shows in the result, and underflow matters only if almost nothing is left
+# of the whole result. The matrices are borrowed and mutable, so they are
+# inspected at that moment and not when the operator is built.
+const _COMPOSITE_SAFE_EXPONENT = 400
+
+function _composite_has_extreme_matrix(A::ImpedanceLoadedOperator)
     values = _composite_stored_values(A.Z_base)
     # An arbitrary matrix-free base retains its own product safeguards.
-    values === nothing || !_composite_values_require_exact(values) || return true
+    values === nothing || !_outside_safe_scale(
+        _largest_component(values), _COMPOSITE_SAFE_EXPONENT) || return true
     @inbounds for patch in eachindex(A.theta)
         iszero(A.theta[patch]) && continue
-        _composite_extreme_factor(A.theta[patch]) && return true
         values = _composite_stored_values(A.Mp[patch])
         values === nothing && (values = A.Mp[patch])
-        _composite_values_require_exact(values) && return true
+        _outside_safe_scale(
+            _largest_component(values), _COMPOSITE_SAFE_EXPONENT) && return true
     end
     return false
 end
@@ -306,48 +294,85 @@ end
         value, previous, alpha_scale, beta_scale, false, row)
 end
 
+# total += factor * M * x (or M' * x). The two stored types touch only the rows
+# of their patch, so many small patches cost no more than their entries.
+function _composite_add_patch!(
+        total::Vector{ComplexF64},
+        work::Vector{ComplexF64},
+        matrix::LocalMassMatrix,
+        factor::ComplexF64,
+        input::AbstractVector{ComplexF64},
+        ::Val{ADJOINT}) where {ADJOINT}
+    targets, sources = ADJOINT ? (matrix.cols, matrix.rows) :
+                       (matrix.rows, matrix.cols)
+    @inbounds for position in eachindex(matrix.vals)
+        value = ADJOINT ? conj(matrix.vals[position]) : matrix.vals[position]
+        total[targets[position]] +=
+            factor * (value * input[sources[position]])
+    end
+    return nothing
+end
+
+function _composite_add_patch!(
+        total::Vector{ComplexF64},
+        work::Vector{ComplexF64},
+        matrix::SparseArrays.AbstractSparseMatrixCSC,
+        factor::ComplexF64,
+        input::AbstractVector{ComplexF64},
+        ::Val{ADJOINT}) where {ADJOINT}
+    rows = rowvals(matrix)
+    values = nonzeros(matrix)
+    @inbounds for column in axes(matrix, 2), position in nzrange(matrix, column)
+        if ADJOINT
+            total[column] +=
+                factor * (conj(values[position]) * input[rows[position]])
+        else
+            total[rows[position]] += factor * (values[position] * input[column])
+        end
+    end
+    return nothing
+end
+
+function _composite_add_patch!(
+        total::Vector{ComplexF64},
+        work::Vector{ComplexF64},
+        matrix::AbstractMatrix,
+        factor::ComplexF64,
+        input::AbstractVector{ComplexF64},
+        ::Val{ADJOINT}) where {ADJOINT}
+    mul!(work, ADJOINT ? adjoint(matrix) : matrix, input)
+    @inbounds for row in eachindex(total)
+        total[row] += factor * work[row]
+    end
+    return nothing
+end
+
 function _composite_unscaled_product!(
         A::ImpedanceLoadedOperator,
         input::AbstractVector{ComplexF64},
         adjoint_mode::Val{ADJOINT}) where {ADJOINT}
+    largest_input = _largest_component(input)
+    (_outside_safe_scale(largest_input, _COMPOSITE_SAFE_EXPONENT) ||
+     _outside_safe_scale(
+         _largest_component(A.theta), _COMPOSITE_SAFE_EXPONENT)) &&
+        return false
     try
-        if ADJOINT
-            mul!(A.work_total, adjoint(A.Z_base), input)
-        else
-            mul!(A.work_total, A.Z_base, input)
-        end
-        all(isfinite, A.work_total) || return false
-
+        mul!(A.work_total, ADJOINT ? adjoint(A.Z_base) : A.Z_base, input)
         @inbounds for patch in eachindex(A.theta)
             iszero(A.theta[patch]) && continue
-            if ADJOINT
-                mul!(A.work_term, adjoint(A.Mp[patch]), input)
-            else
-                mul!(A.work_term, A.Mp[patch], input)
-            end
-            factor = _composite_patch_factor(A, patch, adjoint_mode)
-            for row in eachindex(A.work_total)
-                contribution = factor * A.work_term[row]
-                combined = A.work_total[row] + contribution
-                real_magnitude =
-                    abs(real(A.work_total[row])) + abs(real(contribution))
-                imag_magnitude =
-                    abs(imag(A.work_total[row])) + abs(imag(contribution))
-                if !isfinite(combined) ||
-                   !isfinite(real_magnitude) ||
-                   !isfinite(imag_magnitude) ||
-                   _scaled_sum_requires_exact(
-                       A.work_total[row], contribution, combined)
-                    return false
-                end
-                A.work_total[row] = combined
-            end
+            _composite_add_patch!(
+                A.work_total, A.work_term, A.Mp[patch],
+                ComplexF64(_composite_patch_factor(A, patch, adjoint_mode)),
+                input, adjoint_mode)
         end
     catch error
         error isa OverflowError || rethrow()
         return false
     end
-    return true
+    all(isfinite, A.work_total) || return false
+    return iszero(largest_input) ||
+           _largest_component(A.work_total) >= _TINY_RESULT ||
+           !_composite_has_extreme_matrix(A)
 end
 
 @noinline function _composite_scaled_product_bigfloat!(
@@ -446,8 +471,7 @@ function _composite_mul!(
     overwrite = iszero(beta_scale)
     lock(A.work_lock)
     try
-        if !_composite_product_requires_exact(A, input_read, alpha_scale) &&
-           _composite_unscaled_product!(A, input_read, adjoint_mode)
+        if _composite_unscaled_product!(A, input_read, adjoint_mode)
             @inbounds for row in eachindex(A.work_total)
                 A.work_term[row] = _composite_scaled_output(
                     A.work_total[row], y[row],

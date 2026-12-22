@@ -5,8 +5,13 @@ using CSV, DataFrames, DiffMoM
 
 files = copy(ARGS)
 empty!(ARGS)
-for file in files
-    println("\nFull validation file: ", file)
-    include(joinpath(@__DIR__, file))
+# One test set per file, so that one run reports the failures of all files.
+@testset "Full validation group" begin
+    for file in files
+        println("\nFull validation file: ", file)
+        @testset "$file" begin
+            include(joinpath(@__DIR__, file))
+        end
+    end
 end
 println("Full validation group passed; peak RSS bytes: ", Sys.maxrss())

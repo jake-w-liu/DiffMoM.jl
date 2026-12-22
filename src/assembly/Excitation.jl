@@ -177,6 +177,10 @@ Voltage source in a thin gap along a line of RWG edges, such as the feed line
 of a strip antenna. The edges must form one connected line or one closed loop,
 in any order. All of them get the same voltage.
 
+The line must cross the whole conductor. If it ends inside the metal, current
+flows around its end and short-circuits the port. The assembly then gives a
+warning.
+
 A positive voltage drives current from `T+` to `T-` of the first listed edge.
 The other edges follow this direction, whichever of their triangles is `T+`.
 
@@ -3327,55 +3331,70 @@ function assemble_plane_wave(mesh::TriMesh, rwg::RWGData,
     return v
 end
 
-# Signs that give every edge of a port the current direction of the first listed
-# edge, from its T+ to its T-. Which triangle of an edge is T+ follows from the
-# triangle numbering, so neighboring edges can point in opposite directions.
+# Signs that give every function of a port the current direction of the first
+# listed one, from its T+ to its T-. Which triangle of an edge is T+ follows from
+# the triangle numbering, so neighboring functions can point in opposite
+# directions.
 #
-# Walk along the line of edges. The triangle that holds an edge in the walking
-# direction is then always on the same side of the line, because all triangles
-# of a valid mesh wind the same way.
+# The gap separates the metal into two sides. Triangles around a vertex inside
+# the line of edges are on the same side if they share an edge without a gap.
+# Every listed function leads from one side to the other. An unlisted function
+# at the same edge, where three or more surfaces meet, stays on its side.
 function _port_edge_signs(rwg::RWGData, edges::Vector{Int})
     length(edges) == 1 && return [1]
-    edges_at = Dict{Int,Vector{Int}}()
-    for edge in edges, vertex in view(rwg.evert, :, edge)
-        push!(get!(() -> Int[], edges_at, vertex), edge)
+    vertices(n) = minmax(rwg.evert[1, n], rwg.evert[2, n])
+    gap = Set(vertices(edge) for edge in edges)
+    functions = filter(n -> vertices(n) in gap, 1:rwg.nedges)
+    neighbors = Dict{Int,Vector{Tuple{Int,Bool}}}()
+    function link!(first, second, crosses)
+        push!(get!(() -> Tuple{Int,Bool}[], neighbors, first), (second, crosses))
+        push!(get!(() -> Tuple{Int,Bool}[], neighbors, second), (first, crosses))
     end
-    all(neighbors -> length(neighbors) <= 2, values(edges_at)) ||
-        throw(ArgumentError("PortExcitation edges must not branch."))
+    for n in functions
+        link!(rwg.tplus[n], rwg.tminus[n], n in edges)
+    end
 
-    other_end(edge, vertex) =
-        rwg.evert[1, edge] == vertex ? rwg.evert[2, edge] : rwg.evert[1, edge]
-    # Vertex at which the walk enters each edge.
-    entry = Dict(edges[1] => rwg.evert[1, edges[1]])
-    pending = [edges[1]]
-    while !isempty(pending)
-        edge = pop!(pending)
-        for vertex in view(rwg.evert, :, edge), next in edges_at[vertex]
-            haskey(entry, next) && continue
-            entry[next] = vertex == entry[edge] ? other_end(next, vertex) : vertex
-            push!(pending, next)
+    gap_edges = Dict{Int,Int}()
+    cuts = Dict{Int,Int}()
+    for edge in gap, vertex in edge
+        gap_edges[vertex] = get(gap_edges, vertex, 0) + 1
+        count(n -> vertices(n) == edge, functions) == 1 &&
+            (cuts[vertex] = get(cuts, vertex, 0) + 1)
+    end
+    all(<=(2), values(cuts)) ||
+        throw(ArgumentError("PortExcitation edges must not branch."))
+    holder = Dict{Tuple{Int,Int},Int}()
+    for t in 1:ntriangles(rwg.mesh), vertex in view(rwg.mesh.tri, :, t)
+        get(gap_edges, vertex, 0) >= 2 || continue
+        for other in view(rwg.mesh.tri, :, t)
+            (other == vertex || minmax(vertex, other) in gap) && continue
+            link!(t, get!(holder, (vertex, other), t), false)
         end
     end
-    length(entry) == length(edges) ||
+
+    first_triangle = rwg.tplus[edges[1]]
+    opposite = Dict(first_triangle => false)
+    pending = [first_triangle]
+    while !isempty(pending)
+        t = pop!(pending)
+        for (next, crosses) in neighbors[t]
+            value = xor(opposite[t], crosses)
+            if !haskey(opposite, next)
+                opposite[next] = value
+                push!(pending, next)
+            elseif opposite[next] != value
+                throw(ArgumentError(
+                    "PortExcitation edges must separate two sides of the " *
+                    "metal. Where three or more surfaces meet, list the " *
+                    "functions of one side only."))
+            end
+        end
+    end
+    all(edge -> haskey(opposite, rwg.tplus[edge]), edges) ||
         throw(ArgumentError(
             "PortExcitation edges must form one connected line. Combine " *
             "separate gaps with make_multi_excitation."))
-
-    holds(t, from, to) = any(1:3) do i
-        rwg.mesh.tri[i, t] == from && rwg.mesh.tri[mod1(i + 1, 3), t] == to
-    end
-    plus_holds = map(edges) do edge
-        from = entry[edge]
-        to = other_end(edge, from)
-        plus = holds(rwg.tplus[edge], from, to)
-        minus = plus ? holds(rwg.tminus[edge], from, to) :
-                       holds(rwg.tminus[edge], to, from)
-        minus && throw(ArgumentError(
-            "The triangles at port edge $edge wind in opposite senses. " *
-            "Repair the mesh orientation first."))
-        plus
-    end
-    return [plus == plus_holds[1] ? 1 : -1 for plus in plus_holds]
+    return [opposite[rwg.tplus[edge]] ? -1 : 1 for edge in edges]
 end
 
 # RWG edges of a gap source with their signed lengths. A coefficient I_e carries
@@ -3392,12 +3411,39 @@ function _gap_source_weights(rwg::RWGData, source::_GapSource)
     return edges, _port_edge_signs(rwg, edges) .* rwg.len[edges]
 end
 
+# Ends of a line of gap edges that lie inside the metal, where no edge of the
+# conductor starts.
+function _inner_port_ends(rwg::RWGData, edges::Vector{Int})
+    gap = unique(minmax(rwg.evert[1, n], rwg.evert[2, n]) for n in edges)
+    ends = filter(unique(Iterators.flatten(gap))) do vertex
+        count(edge -> vertex in edge, gap) == 1
+    end
+    isempty(ends) && return ends
+    # Number of triangles at each mesh edge that starts at such a vertex
+    triangles = Dict{Tuple{Int,Int},Int}()
+    for corners in eachcol(rwg.mesh.tri), vertex in corners
+        vertex in ends || continue
+        for other in corners
+            other == vertex && continue
+            triangles[(vertex, other)] = get(triangles, (vertex, other), 0) + 1
+        end
+    end
+    border = Set(first(edge) for (edge, number) in triangles if number == 1)
+    return filter(vertex -> !(vertex in border), ends)
+end
+
 # The voltage V puts the field V/g into a gap of width g along each edge. The
 # RWG function of the edge has unit normal component there, so -<f_e, E^inc>
 # tends to -V * len[e] as the gap vanishes.
 function assemble_gap_source(rwg::RWGData, source::_GapSource)
     v = zeros(ComplexF64, rwg.nedges)
     edges, weights = _gap_source_weights(rwg, source)
+    if source isa PortExcitation
+        inner = _inner_port_ends(rwg, edges)
+        isempty(inner) ||
+            @warn "The port ends inside the metal, so current can flow around " *
+                  "the gap. List all edges across the conductor." mesh_vertices=inner
+    end
     v[edges] = -source.voltage .* weights
     return v
 end

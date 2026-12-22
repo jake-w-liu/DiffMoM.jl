@@ -161,21 +161,6 @@ function scattered_field_2d(
     return E_scat
 end
 
-"""
-    jacobian_scattered_field_2d(
-        vie_result, r_obs; max_work_bytes=Sys.free_memory())
-
-Compute the Jacobian J[m,p] = ∂E_scat(r_obs[m])/∂χ_p.
-
-Uses implicit differentiation: Z E = E^inc ⟹ ∂E/∂χ_p = k₀² E_p Z⁻¹ D[:,p].
-For reciprocal D, evaluates the equivalent factor
-W = (I - k₀² diag(χ)D)⁻¹ = Z⁻ᵀ through the cached LU factorization.
-
-Returns (J, G_obs) where J is M_rx × N_cells.
-`max_work_bytes` covers three ComplexF64 rectangular matrices on the ordinary
-path or `G_obs`, `J`, and both 4352-bit rectangular solve arrays when the
-stored VIE factor uses exact arithmetic.
-"""
 function _jacobian_scattered_field_work_bytes_2d(
         observation_count::Int,
         cell_count::Int,
@@ -197,6 +182,21 @@ function _jacobian_scattered_field_work_bytes_2d(
     return Int(total)
 end
 
+"""
+    jacobian_scattered_field_2d(
+        vie_result, r_obs; max_work_bytes=Sys.free_memory())
+
+Compute the Jacobian J[m,p] = ∂E_scat(r_obs[m])/∂χ_p.
+
+Uses implicit differentiation: Z E = E^inc ⟹ ∂E/∂χ_p = k₀² E_p Z⁻¹ D[:,p].
+For reciprocal D, evaluates the equivalent factor
+W = (I - k₀² diag(χ)D)⁻¹ = Z⁻ᵀ through the cached LU factorization.
+
+Returns (J, G_obs) where J is M_rx × N_cells.
+`max_work_bytes` covers three ComplexF64 rectangular matrices on the ordinary
+path or `G_obs`, `J`, and both 4352-bit rectangular solve arrays when the
+stored VIE factor uses exact arithmetic.
+"""
 function jacobian_scattered_field_2d(
         vr::VIEResult2D, r_obs::AbstractVector{Vec2};
         max_work_bytes::Integer=_default_max_dense_payload_bytes())

@@ -321,7 +321,7 @@ function optimize_directivity(
     maxiter=100,
     tol=1e-6,
     m_lbfgs=10,
-    alpha0=0.01,
+    alpha0=nothing,
     lb=nothing,
     ub=nothing,
     regularization_alpha=0.0,
@@ -349,15 +349,15 @@ function optimize_directivity(
 - `maxiter`: Maximum iterations (default 100).
 - `tol`: Gradient‑norm tolerance (default 1e-6).
 - `m_lbfgs`: L‑BFGS memory size (default 10).
-- `alpha0`: Initial inverse‑Hessian scaling for L‑BFGS (default 0.01). Used as the diagonal scaling `gamma` in the two‑loop recursion before any curvature pairs are available.
+- `alpha0`: Factor of the gradient in steps without curvature information. By default (`nothing`), such a step changes the parameter with the largest slope by a tenth of the largest parameter, and by at least 10 Ω.
 - `lb`, `ub`: Box constraints (lower and upper bounds); `nothing` for unconstrained (default).
 - `regularization_alpha`: Tikhonov regularization parameter (default 0.0). Non‑zero values add $\alpha \mathbf{R}$ to the system matrix.
 - `regularization_R`: Custom regularization matrix; if `nothing` (default), a mass‑based regularizer is used when `regularization_alpha > 0`.
-- `preconditioner_M`: Explicit preconditioner matrix for parameter‑space conditioning (default `nothing`).
-- `preconditioning`: `:off` (default), `:on`, or `:auto`. Controls parameter‑space preconditioning (see Chapter 5).
-- `auto_precondition_n_threshold`: Patch‑count threshold for auto‑preconditioning (default 256).
+- `preconditioner_M`: Matrix $\mathbf{M}$ of the left preconditioner $\mathbf{M}^{-1}\mathbf{Z}$ (default `nothing`).
+- `preconditioning`: `:off` (default), `:on`, or `:auto`. Builds $\mathbf{M}$ from the patch mass matrices (see Chapter 5).
+- `auto_precondition_n_threshold`: Number of unknowns from which `:auto` switches the preconditioner on (default 256).
 - `iterative_solver`: Boolean flag that influences auto‑preconditioning decisions in `select_preconditioner` (default `false`). Does **not** switch the solver; use `solver` for that.
-- `auto_precondition_eps_rel`: Relative tolerance for auto‑preconditioning (default 1e-6).
+- `auto_precondition_eps_rel`: Relative diagonal shift of the automatically built preconditioner (default 1e-6).
 - `solver`: Solver dispatch -- `:direct` (LU, default) or `:gmres`.
 - `nf_preconditioner`: Near‑field preconditioner for GMRES (default `nothing`).
 - `gmres_tol`: GMRES convergence tolerance (default 1e-8).
@@ -387,7 +387,7 @@ The optimizers enforce simple bounds $\theta_p \in [\mathtt{lb}_p, \mathtt{ub}_p
 
 ### 5.1 Setting Up a Beam‑Steering Problem
 
-The following script sets up and solves a reactive beam‑steering problem for a $4\lambda \times 4\lambda$ plate:
+The following script sets up and solves a reactive beam‑steering problem for a $2\lambda \times 2\lambda$ plate. It needs about 1 GB of memory:
 
 ```julia
 using DiffMoM
@@ -397,7 +397,7 @@ using DiffMoM
 # ------------------------------
 λ = 1.0
 k = 2π / λ
-mesh = make_rect_plate(4λ, 4λ, 40, 40)   # 40×40 triangles
+mesh = make_rect_plate(2λ, 2λ, 20, 20)   # 20×20 cells, 800 triangles
 rwg = build_rwg(mesh)
 N = rwg.nedges
 println("Number of unknowns N = ", N)
@@ -425,18 +425,16 @@ v = assemble_v_plane_wave(mesh, rwg, k_vec, E0, pol; quad_order=3)
 Z_efie = assemble_Z_efie(mesh, rwg, k)
 
 # ------------------------------
-# Q matrices: target cone ±10° around steering angle θ_steer = 30°
+# Q matrices: cone of ±10° around the steering direction (θ, φ) = (30°, 0°)
 # ------------------------------
-θ_steer = 30.0   # degrees
-cone_halfwidth = 10.0   # degrees
-grid = make_sph_grid(64, 128)
+steering = Vec3(sind(30.0), 0.0, cosd(30.0))
+grid = make_sph_grid(48, 96)
 G = radiation_vectors(mesh, rwg, grid, k; quad_order=3)
-pol_ff = pol_linear_x(grid)
-θ0 = deg2rad(θ_steer)
-Δθ = deg2rad(cone_halfwidth)
-mask_target = abs.(grid.theta .- θ0) .<= Δθ
+pol_ff = pol_copolar(grid, steering, pol)
+mask_target = direction_mask(grid, steering; half_angle=deg2rad(10.0))
 Q_target = build_Q(G, grid, pol_ff; mask=mask_target)
-Q_total = build_Q(G, grid, pol_ff)   # whole sphere
+Q_total = build_Q(G, grid, pol_linear_x(grid)) +
+          build_Q(G, grid, pol_linear_y(grid))   # whole sphere, both polarizations
 
 # ------------------------------
 # Initial parameters (zero reactance → PEC reference)
@@ -562,7 +560,7 @@ which is a generalized eigenvalue problem. The gradient‑based approach iterati
 
 ### 10.3 Coding Exercises
 
-1. **Basic ratio optimization**: Run the example from Section 5.1 for a smaller plate ($2\lambda \times 2\lambda$) and visualize the optimization trace. Does the directivity ratio converge monotonically?
+1. **Basic ratio optimization**: Run the example from Section 5.1 and visualize the optimization trace. Does the directivity ratio converge monotonically?
 2. **Target‑region sweep**: Vary the target cone half‑width (5°, 10°, 20°) and run optimizations for each. Compare the final directivity values and far‑field patterns. Explain the trade‑off between beam width and peak directivity.
 3. **Gradient verification**: Write a finite‑difference check for the ratio gradient. Perturb each parameter by $\epsilon = 10^{-8}$ and compare with the adjoint gradient from `optimize_directivity`. Ensure relative error $< 10^{-5}$.
 
@@ -592,18 +590,18 @@ If you can confidently check all items, you have mastered ratio‑objective opti
 
 1. **Directivity and ratio objectives in antenna design**:
    - Balanis, C. A. (2016). *Antenna theory: analysis and design* (4th ed.). Wiley. (Chapter 2 covers directivity definitions.)
-   - Haupt, R. L., & Werner, D. H. (2007). *Genetic algorithms in electromagnetics*. Wiley. (Includes examples of ratio‑based fitness functions.)
+   - Haupt, R. L., & Werner, D. H. (2007). *Genetic algorithms in electromagnetics*. Wiley.
 
-2. **Quotient‑rule gradients in adjoint optimization**:
-   - Nomura, S., et al. (2007). *Shape optimization for steady‑state heat conduction problems using a topology optimization technique*. International Journal of Heat and Mass Transfer, 50(13–14), 2853–2865. (Early application of quotient‑rule gradients in PDE‑constrained optimization.)
-   - Deng, Y., & Liu, Z. (2020). *Adjoint‑based optimization of photonic devices with robustness considerations*. Optics Express, 28(18), 26632–26644.
+2. **Ratio objectives and adjoint gradients**:
+   - Dinkelbach, W. (1967). *On nonlinear fractional programming*. Management Science, 13(7), 492–498. (Replaces the ratio by a sequence of differences.)
+   - Lalau-Keraly, C. M., et al. (2013). *Adjoint shape optimization applied to electromagnetic design*. Optics Express, 21(18), 21693.
 
 3. **Beam‑steering metasurfaces**:
    - Yu, N., et al. (2011). *Light propagation with phase discontinuities: generalized laws of reflection and refraction*. Science, 334(6054), 333–337.
    - Pfeiffer, C., & Grbic, A. (2013). *Metamaterial Huygens' surfaces: tailoring wave fronts with reflectionless sheets*. Physical Review Letters, 110(19), 197401.
 
-4. **Numerical stability of adjoint methods**:
-   - Giles, M. B., & Pierce, N. A. (2000). *An introduction to the adjoint approach to design*. Flow, Turbulence and Combustion, 65(3–4), 393–415. (Discusses cancellation issues in adjoint right‑hand sides.)
+4. **Continuous and discrete adjoint methods**:
+   - Giles, M. B., & Pierce, N. A. (2000). *An introduction to the adjoint approach to design*. Flow, Turbulence and Combustion, 65(3–4), 393–415.
    - Nadarajah, S. K., & Jameson, A. (2000). *A comparison of the continuous and discrete adjoint approach to automatic aerodynamic optimization*. AIAA Paper 2000–0667.
 
 ---

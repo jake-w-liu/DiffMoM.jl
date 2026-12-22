@@ -75,6 +75,11 @@ modes, R = reflection_coefficients(
     mesh, rwg, I, k, lattice;
     quad_order=3, N_orders=3, E0=1.0, pol=SVector(1.0, 0.0, 0.0))
 
+# Meep measures the total flux, so the powers count both polarizations of each order.
+_, R_vectors = reflection_coefficient_vectors(
+    mesh, rwg, I, k, lattice; quad_order=3, N_orders=3, E0=1.0)
+fractions = reflected_power_fractions(modes, R_vectors, k)
+
 idx00 = findfirst(m -> m.m == 0 && m.n == 0, modes)
 R00 = R[idx00]
 
@@ -82,7 +87,7 @@ R00 = R[idx00]
 N_rwg = rwg.nedges
 Z_zero = zeros(ComplexF64, N_rwg, N_rwg)
 pb = power_balance(
-    Vector{ComplexF64}(I), Z_zero, dx_cell * dy_cell, k, modes, R;
+    Vector{ComplexF64}(I), Z_zero, dx_cell * dy_cell, k, modes, R_vectors;
     transmission=:closure, incident_order=(0, 0))
 
 println("  |R₀₀| = $(round(abs(R00), sigdigits=4))")
@@ -121,7 +126,7 @@ for i in eachindex(modes)
         "kz_real" => kz_real,
         "R_re" => real(R[i]), "R_im" => imag(R[i]),
         "R_abs2" => abs2(R[i]),
-        "power_fraction" => mode.propagating ? abs2(R[i]) * kz_real / k : 0.0,
+        "power_fraction" => fractions[i],
     ))
 end
 

@@ -396,7 +396,7 @@ The behavior in this chapter is covered by the repository's test suite and a sta
 
 Run the material-model suite directly with:
 
-```julia
+```bash
 julia --project=. test/test_material_models3d.jl
 ```
 

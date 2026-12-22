@@ -111,6 +111,18 @@ S11 = port_reflection(rwg, I, port)
 `make_delta_gap(edge, voltage, gap_length)` works the same way for a feed line
 that is a single edge.
 
+Where three or more surfaces meet, for example at the foot of a tab on a ground
+plane, several functions belong to the same edge. The gap then lies between the
+tab and the other surfaces. List every function at the foot that contains a
+triangle of the tab:
+
+```julia
+rwg = build_rwg(mesh; allow_junctions=true)
+feed = filter(at_foot) do n
+    in_tab(rwg.tplus[n]) || in_tab(rwg.tminus[n])
+end
+```
+
 ### Dipoles and loops
 
 `make_dipole` accepts `type=:electric` or `type=:magnetic`. The moment units are
@@ -202,7 +214,7 @@ period and must not repeat the endpoint. Both grids need at least two points.
 theta_deg = collect(0.0:2.0:180.0)
 phi_deg = collect(0.0:5.0:355.0)
 Ftheta = zeros(ComplexF64, length(theta_deg), length(phi_deg))
-Fphi = similar(Ftheta)
+Fphi = zero(Ftheta)
 
 pattern = make_pattern_feed(
     theta_deg,

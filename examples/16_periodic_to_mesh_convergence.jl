@@ -141,8 +141,9 @@ function evaluate_mesh_case(Nx::Int, Ny::Int, rho_ref::Vector{Float64};
     modes_opt, R_opt = reflection_coefficients(mesh, rwg, Vector{ComplexF64}(I_opt), k, lattice;
                                                pol=pol_inc, E0=1.0)
     spec_idx = find_specular_index(modes_opt)
-    pb_opt = power_balance(Vector{ComplexF64}(I_opt), Z_pen_opt, dx_cell * dy_cell, k, modes_opt, R_opt;
-                           transmission=:floquet)
+    _, R_vec_opt = reflection_coefficient_vectors(mesh, rwg, Vector{ComplexF64}(I_opt), k, lattice; E0=1.0)
+    pb_opt = power_balance(Vector{ComplexF64}(I_opt), Z_pen_opt, dx_cell * dy_cell, k, modes_opt, R_vec_opt;
+                           transmission=:floquet, pol=pol_inc)
 
     # PEC reference on this mesh (for mesh-consistent reduction metrics)
     Z_pen_pec = assemble_Z_penalty(Mt, rho_bar_pec, config)
@@ -153,8 +154,9 @@ function evaluate_mesh_case(Nx::Int, Ny::Int, rho_ref::Vector{Float64};
     modes_pec, R_pec = reflection_coefficients(mesh, rwg, Vector{ComplexF64}(I_pec), k, lattice;
                                                pol=pol_inc, E0=1.0)
     spec_idx_pec = find_specular_index(modes_pec)
-    pb_pec = power_balance(Vector{ComplexF64}(I_pec), Z_pen_pec, dx_cell * dy_cell, k, modes_pec, R_pec;
-                           transmission=:floquet)
+    _, R_vec_pec = reflection_coefficient_vectors(mesh, rwg, Vector{ComplexF64}(I_pec), k, lattice; E0=1.0)
+    pb_pec = power_balance(Vector{ComplexF64}(I_pec), Z_pen_pec, dx_cell * dy_cell, k, modes_pec, R_vec_pec;
+                           transmission=:floquet, pol=pol_inc)
 
     return (
         Nx=Nx, Ny=Ny, Nt=Nt, N_rwg=N,

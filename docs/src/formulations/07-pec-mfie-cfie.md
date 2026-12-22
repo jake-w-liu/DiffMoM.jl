@@ -97,7 +97,7 @@ res.I_coeffs ≈ I
 ## 4. Accuracy and Limitations
 
 - RWG-tested MFIE and CFIE solutions are generally less accurate than EFIE solutions on the same mesh; Ergül & Gürel attribute this mainly to the discretization of the identity operator (Ergül & Gürel 2009; Gürel & Ergül 2009). In the sphere benchmark below, the MFIE matches the EFIE at $ka = 1$ and has about 1.7 times its error at $ka = 3$. Accurate integration of the touching-pair terms matters: with an ungraded 7-point outer rule the MFIE error at $ka = 1$ on 480 and 1920 unknowns is $3.2\times10^{-2}$ and $1.1\times10^{-2}$ instead of $2.3\times10^{-2}$ and $5.6\times10^{-3}$.
-- Only closed surfaces are accepted. Open surfaces, junctions, and impedance (IBC) loading are not part of the MFIE/CFIE path; use the EFIE for those. With `assemble_full_Z` it models thin resistive or reactive sheets, which transmit part of the wave. Opaque bodies with a surface impedance are not supported.
+- Only closed surfaces are accepted. Open surfaces, junctions, and impedance (IBC) loading are not part of the MFIE/CFIE path; use the EFIE for those, with `allow_junctions=true` where three or more surfaces meet at an edge. With `assemble_full_Z` it models thin resistive or reactive sheets, which transmit part of the wave. Opaque bodies with a surface impedance are not supported.
 
 ---
 

@@ -123,22 +123,23 @@ end
             (iterative_solver || system_size >= threshold))
 end
 
-function _optimizer_conditioning_matrix_count(
-        parameter_count::Int,
-        regularized::Bool,
-        preconditioned::Bool)
-    # R_mat is retained when regularization is enabled. Preconditioning keeps
-    # the selected matrix, its validated physical copy and LU factors, the
-    # transformed patch matrices, and one conditioned-system validation copy.
-    preconditioner_count = preconditioned ?
-        _checked_optimizer_count_add(
-            parameter_count, 4, "optimizer conditioning matrix") : 0
-    return _checked_optimizer_count_add(
-        regularized ? 1 : 0,
-        preconditioner_count,
-        "optimizer conditioning matrix",
-    )
-end
+# Dense matrices that conditioning adds to the workspace. Regularization keeps
+# its matrix. Preconditioning keeps the selected matrix and its LU factors. The
+# check of each conditioned system needs a copy of the original system, the
+# magnitudes of the preconditioner, and buffers for a block of columns.
+_optimizer_conditioning_matrix_count(regularized::Bool, preconditioned::Bool) =
+    (regularized ? 1 : 0) + (preconditioned ? 6 : 0)
+
+# The adjoint solution μ of the preconditioned system M⁻¹Z gives λ = M⁻ᴴμ for
+# the original system, so gradients use the original patch matrices. No dense
+# product M⁻¹Mₚ has to be stored for any patch.
+_original_adjoint_solution(::Nothing, preconditioner, solution, label;
+                           exact_fallback_check=nothing) = solution
+_original_adjoint_solution(factor, preconditioner, solution, label;
+                           exact_fallback_check=nothing) =
+    _solve_factored_linear_system(
+        adjoint(factor), adjoint(preconditioner), solution, label;
+        exact_fallback_check=exact_fallback_check)
 
 function _print_optimizer_gmres(preconditioner)
     if preconditioner === nothing
@@ -237,8 +238,16 @@ function _validate_optimizer_bounds(lb, ub, P::Int)
     return nothing
 end
 
+function _validate_step_scale(alpha0::Union{Nothing,Float64})
+    isnothing(alpha0) || (isfinite(alpha0) && alpha0 > 0.0) ||
+        throw(ArgumentError(
+            "alpha0 must be finite and positive, or nothing, got $alpha0"))
+    return nothing
+end
+
 function _validate_optimizer_controls(; maxiter::Int, tol::Float64,
-                                      m_lbfgs::Int, alpha0::Float64,
+                                      m_lbfgs::Int,
+                                      alpha0::Union{Nothing,Float64},
                                       regularization_alpha::Float64,
                                       preconditioning::Symbol,
                                       auto_precondition_n_threshold::Int,
@@ -253,8 +262,7 @@ function _validate_optimizer_controls(; maxiter::Int, tol::Float64,
         throw(ArgumentError("tol must be finite and nonnegative, got $tol"))
     m_lbfgs >= 0 ||
         throw(ArgumentError("m_lbfgs must be nonnegative, got $m_lbfgs"))
-    (isfinite(alpha0) && alpha0 > 0.0) ||
-        throw(ArgumentError("alpha0 must be finite and positive, got $alpha0"))
+    _validate_step_scale(alpha0)
     (isfinite(regularization_alpha) && regularization_alpha >= 0.0) ||
         throw(ArgumentError(
             "regularization_alpha must be finite and nonnegative, got $regularization_alpha"))
@@ -629,6 +637,7 @@ end
     current::Vector{ComplexF64},
     label::AbstractString;
     reactive::Bool,
+    preconditioner_M::Union{Nothing,Matrix{ComplexF64}}=nothing,
     exact_fallback_check=nothing,
 )
     _run_exact_fallback_check(exact_fallback_check)
@@ -652,6 +661,11 @@ end
         end
         adjoint_system = Matrix{Complex{BigFloat}}(adjoint(system))
         ldiv!(lu!(adjoint_system), target_big)
+        if preconditioner_M !== nothing
+            # `system` is M⁻¹Z. A second solve gives the adjoint solution of Z.
+            copyto!(adjoint_system, adjoint(preconditioner_M))
+            ldiv!(lu!(adjoint_system), target_big)
+        end
         all(isfinite, target_big) ||
             error("$label high-precision directivity adjoint solve produced non-finite values")
 
@@ -908,6 +922,35 @@ end
     return derivative
 end
 
+# A parameter at a bound whose gradient points out of the box.
+@inline function _optimizer_blocked(gradient, theta, lb, ub, parameter::Int)
+    value = gradient[parameter]
+    return (lb !== nothing && value > 0.0 &&
+            theta[parameter] <= _optimizer_bound_value(lb, parameter)) ||
+           (ub !== nothing && value < 0.0 &&
+            theta[parameter] >= _optimizer_bound_value(ub, parameter))
+end
+
+# Factor of a step along the gradient, for iterations without curvature pairs.
+# The gradient is an objective per ohm, so no fixed factor suits all problems.
+# The default changes the parameter with the largest slope by a tenth of the
+# largest parameter, and by at least 10 Ω.
+function _optimizer_step_scale(
+        alpha0::Union{Nothing,Float64},
+        gradient::AbstractVector{Float64},
+        theta::AbstractVector{Float64},
+        lb,
+        ub)
+    isnothing(alpha0) || return alpha0
+    slope = 0.0
+    @inbounds for parameter in eachindex(gradient, theta)
+        _optimizer_blocked(gradient, theta, lb, ub, parameter) && continue
+        slope = max(slope, abs(gradient[parameter]))
+    end
+    iszero(slope) && return 1.0
+    return min(max(0.1 * maximum(abs, theta), 10.0) / slope, floatmax(Float64))
+end
+
 function _optimizer_projected_gradient_norm(
         gradient::AbstractVector{Float64},
         theta::AbstractVector{Float64},
@@ -918,15 +961,8 @@ function _optimizer_projected_gradient_norm(
             "optimizer gradient and parameter lengths must match"))
     projected_norm = 0.0
     @inbounds for parameter in eachindex(gradient, theta)
-        value = gradient[parameter]
-        blocked_at_lower = lb !== nothing &&
-            theta[parameter] <= _optimizer_bound_value(lb, parameter) &&
-            value > 0.0
-        blocked_at_upper = ub !== nothing &&
-            theta[parameter] >= _optimizer_bound_value(ub, parameter) &&
-            value < 0.0
-        (blocked_at_lower || blocked_at_upper) && continue
-        projected_norm = hypot(projected_norm, value)
+        _optimizer_blocked(gradient, theta, lb, ub, parameter) && continue
+        projected_norm = hypot(projected_norm, gradient[parameter])
     end
     return projected_norm
 end
@@ -941,6 +977,9 @@ Options:
   reactive:  if true, impedance is Z_s = iθ (reactive/lossless)
   maximize:  if true, maximize J = I†QI instead of minimizing
   lb, ub:    box constraints on θ (projected L-BFGS-B)
+  alpha0:    factor of the gradient in steps without curvature information. By
+    default such a step changes the parameter with the largest slope by a tenth
+    of the largest parameter, and by at least 10 Ω
   solver:    `:direct` (default) for LU, `:gmres` for GMRES
   nf_preconditioner: an `AbstractPreconditionerData` for GMRES preconditioning, or `nothing`
   gmres_tol: GMRES relative tolerance (default 1e-8)
@@ -962,7 +1001,7 @@ function optimize_lbfgs(Z_efie::Matrix{ComplexF64},
                         maxiter::Int=100,
                         tol::Float64=1e-10,
                         m_lbfgs::Int=10,
-                        alpha0::Float64=0.01,
+                        alpha0::Union{Nothing,Float64}=nothing,
                         verbose::Bool=true,
                         reactive::Bool=false,
                         maximize::Bool=false,
@@ -1011,7 +1050,7 @@ function optimize_lbfgs(Z_efie::Matrix{ComplexF64},
         iterative_solver,
     )
     conditioning_matrix_count = _optimizer_conditioning_matrix_count(
-        P, regularized, preconditioned)
+        regularized, preconditioned)
     conditioned = regularized || preconditioned
     history_parameter_vectors, history_float_count =
         _optimizer_history_payload_counts(maxiter, m_lbfgs)
@@ -1036,7 +1075,8 @@ function optimize_lbfgs(Z_efie::Matrix{ComplexF64},
             P;
             matrix_count=3 + (conditioned ? 1 : 0) +
                          conditioning_matrix_count,
-            complex_vector_count=5 + (conditioned ? 1 : 0),
+            complex_vector_count=7 + (conditioned ? 1 : 0) +
+                                 (preconditioned ? 1 : 0),
             parameter_vector_count=iteration_parameter_vectors,
             integer_vector_count=2 + (preconditioned ? 1 : 0),
             additional_float_count=history_float_count,
@@ -1048,7 +1088,8 @@ function optimize_lbfgs(Z_efie::Matrix{ComplexF64},
             P;
             matrix_count=1 + (conditioned ? 1 : 0) +
                          conditioning_matrix_count,
-            complex_vector_count=5 + (conditioned ? 1 : 0),
+            complex_vector_count=5 + (conditioned ? 1 : 0) +
+                                 (preconditioned ? 3 : 0),
             parameter_vector_count=iteration_parameter_vectors,
             integer_vector_count=preconditioned ? 1 : 0,
             additional_float_count=history_float_count,
@@ -1071,7 +1112,8 @@ function optimize_lbfgs(Z_efie::Matrix{ComplexF64},
             N_sys,
             P;
             ieee_matrix_count=4 + conditioning_matrix_count,
-            ieee_vector_count=6 + (conditioned ? 1 : 0),
+            ieee_vector_count=8 + (conditioned ? 1 : 0) +
+                              (preconditioned ? 1 : 0),
             integer_vector_count=4 + (preconditioned ? 1 : 0),
             parameter_vector_count=iteration_parameter_vectors,
             additional_float_count=history_float_count,
@@ -1121,12 +1163,9 @@ function optimize_lbfgs(Z_efie::Matrix{ComplexF64},
     verbose && (preconditioning == :auto || preconditioner_M !== nothing || precond_enabled) &&
         println("  preconditioning: ", precond_enabled ? "ON ($precond_reason)" : "OFF ($precond_reason)")
 
-    Mp_eff, precond_fac = transform_patch_matrices(
-        Mp;
-        preconditioner_M=precond_M_eff,
-        exact_fallback_check=enforce_exact_workspace,
-        max_output_bytes=max_workspace_bytes,
-    )
+    precond_fac = precond_M_eff === nothing ? nothing :
+        _conditioning_factorization(
+            precond_M_eff; exact_fallback_check=enforce_exact_workspace)
     rhs_eff_base = precond_fac === nothing ?
                    Vector{ComplexF64}(v) :
                    _solve_factored_linear_system(
@@ -1234,7 +1273,11 @@ function optimize_lbfgs(Z_efie::Matrix{ComplexF64},
         _assert_finite_optimizer_vector(lambda, "adjoint solution")
 
         # Gradient of J (true objective)
-        g = gradient_impedance(Mp_eff, I_coeffs, lambda; reactive=reactive)
+        lambda = _original_adjoint_solution(
+            precond_fac, precond_M_eff, lambda,
+            "optimizer adjoint solution of the original system";
+            exact_fallback_check=enforce_exact_workspace)
+        g = gradient_impedance(Mp, I_coeffs, lambda; reactive=reactive)
         _assert_finite_optimizer_vector(g, "objective gradient")
         # For minimization: g = g_true; for maximization: g = -g_true
         rmul!(g, sense)
@@ -1274,8 +1317,9 @@ function optimize_lbfgs(Z_efie::Matrix{ComplexF64},
         # Scale-safe two-loop recursion. Ratios are evaluated directly so a
         # representable quotient is not lost through an overflowing reciprocal
         # or an underflowed/overflowed dot product.
+        step_scale = _optimizer_step_scale(alpha0, g, theta, lb, ub)
         r, history_valid = _optimizer_lbfgs_inverse_product(
-            g, s_list, y_list, alpha0)
+            g, s_list, y_list, step_scale)
         if !history_valid
             empty!(s_list)
             empty!(y_list)
@@ -1288,7 +1332,7 @@ function optimize_lbfgs(Z_efie::Matrix{ComplexF64},
         # Check if L-BFGS direction is descent; if not, reset to steepest descent
         if !_optimizer_dot_is_negative(g, d)
             copyto!(d, g)
-            rmul!(d, -1.0)
+            rmul!(d, -step_scale)
             empty!(s_list)
             empty!(y_list)
         end
@@ -1408,6 +1452,8 @@ Options:
   gmres_tol: GMRES relative tolerance (default 1e-8)
   gmres_maxiter: maximum GMRES iterations (default 200)
   gmres_memory: Krylov restart/memory parameter (default 20)
+  alpha0:    factor of the gradient in steps without curvature information,
+    chosen as in `optimize_lbfgs` by default
 
 Returns `(theta_opt, trace)`. Trace records cover every evaluated accepted
 state, including the returned state after the final permitted update, and
@@ -1422,7 +1468,7 @@ function optimize_directivity(Z_efie::Matrix{ComplexF64},
                               maxiter::Int=100,
                               tol::Float64=1e-6,
                               m_lbfgs::Int=10,
-                              alpha0::Float64=0.01,
+                              alpha0::Union{Nothing,Float64}=nothing,
                               verbose::Bool=true,
                               reactive::Bool=false,
                               lb=nothing,
@@ -1475,7 +1521,7 @@ function optimize_directivity(Z_efie::Matrix{ComplexF64},
         iterative_solver,
     )
     conditioning_matrix_count = _optimizer_conditioning_matrix_count(
-        P, regularized, preconditioned)
+        regularized, preconditioned)
     conditioned = regularized || preconditioned
     history_parameter_vectors, history_float_count =
         _optimizer_history_payload_counts(maxiter, m_lbfgs)
@@ -1500,7 +1546,8 @@ function optimize_directivity(Z_efie::Matrix{ComplexF64},
             P;
             matrix_count=3 + (conditioned ? 1 : 0) +
                          conditioning_matrix_count,
-            complex_vector_count=7 + (conditioned ? 1 : 0),
+            complex_vector_count=9 + (conditioned ? 1 : 0) +
+                                 (preconditioned ? 2 : 0),
             parameter_vector_count=iteration_parameter_vectors,
             integer_vector_count=2 + (preconditioned ? 1 : 0),
             additional_float_count=history_float_count,
@@ -1512,7 +1559,8 @@ function optimize_directivity(Z_efie::Matrix{ComplexF64},
             P;
             matrix_count=1 + (conditioned ? 1 : 0) +
                          conditioning_matrix_count,
-            complex_vector_count=7 + (conditioned ? 1 : 0),
+            complex_vector_count=7 + (conditioned ? 1 : 0) +
+                                 (preconditioned ? 4 : 0),
             parameter_vector_count=iteration_parameter_vectors,
             integer_vector_count=preconditioned ? 1 : 0,
             additional_float_count=history_float_count,
@@ -1535,7 +1583,8 @@ function optimize_directivity(Z_efie::Matrix{ComplexF64},
             N_sys,
             P;
             ieee_matrix_count=4 + conditioning_matrix_count,
-            ieee_vector_count=8 + (conditioned ? 1 : 0),
+            ieee_vector_count=10 + (conditioned ? 1 : 0) +
+                              (preconditioned ? 2 : 0),
             integer_vector_count=4 + (preconditioned ? 1 : 0),
             parameter_vector_count=iteration_parameter_vectors,
             additional_float_count=history_float_count,
@@ -1579,12 +1628,9 @@ function optimize_directivity(Z_efie::Matrix{ComplexF64},
     verbose && (preconditioning == :auto || preconditioner_M !== nothing || precond_enabled) &&
         println("  preconditioning: ", precond_enabled ? "ON ($precond_reason)" : "OFF ($precond_reason)")
 
-    Mp_eff, precond_fac = transform_patch_matrices(
-        Mp;
-        preconditioner_M=precond_M_eff,
-        exact_fallback_check=enforce_exact_workspace,
-        max_output_bytes=max_workspace_bytes,
-    )
+    precond_fac = precond_M_eff === nothing ? nothing :
+        _conditioning_factorization(
+            precond_M_eff; exact_fallback_check=enforce_exact_workspace)
     rhs_eff_base = precond_fac === nothing ?
                    Vector{ComplexF64}(v) :
                    _solve_factored_linear_system(
@@ -1708,19 +1754,28 @@ function optimize_directivity(Z_efie::Matrix{ComplexF64},
             end
             _assert_finite_optimizer_vector(lam_t, "target adjoint solution")
             _assert_finite_optimizer_vector(lam_a, "total-power adjoint solution")
-            g_f = gradient_impedance(Mp_eff, I_c, lam_t; reactive=reactive)
-            g_g = gradient_impedance(Mp_eff, I_c, lam_a; reactive=reactive)
+            lam_t = _original_adjoint_solution(
+                precond_fac, precond_M_eff, lam_t,
+                "target adjoint solution of the original system";
+                exact_fallback_check=enforce_exact_workspace)
+            lam_a = _original_adjoint_solution(
+                precond_fac, precond_M_eff, lam_a,
+                "total-power adjoint solution of the original system";
+                exact_fallback_check=enforce_exact_workspace)
+            g_f = gradient_impedance(Mp, I_c, lam_t; reactive=reactive)
+            g_g = gradient_impedance(Mp, I_c, lam_a; reactive=reactive)
             _combine_directivity_gradient!(g_f, g_g, J_ratio, g_val)
         catch err
             err isa OverflowError || rethrow()
             J_ratio, g_f = _directivity_ratio_gradient_bigfloat(
                 Z,
-                Mp_eff,
+                Mp,
                 Q_target,
                 Q_total,
                 I_c,
                 "accepted iterate";
                 reactive=reactive,
+                preconditioner_M=precond_M_eff,
                 exact_fallback_check=enforce_exact_workspace,
             )
         end
@@ -1758,8 +1813,9 @@ function optimize_directivity(Z_efie::Matrix{ComplexF64},
             end
         end
 
+        step_scale = _optimizer_step_scale(alpha0, g_lbfgs, theta, lb, ub)
         r, history_valid = _optimizer_lbfgs_inverse_product(
-            g_lbfgs, s_list, y_list, alpha0)
+            g_lbfgs, s_list, y_list, step_scale)
         if !history_valid
             empty!(s_list)
             empty!(y_list)
@@ -1773,7 +1829,7 @@ function optimize_directivity(Z_efie::Matrix{ComplexF64},
         # reset to steepest descent and clear the memory — matches optimize_lbfgs.
         if !_optimizer_dot_is_negative(g_lbfgs, d)
             copyto!(d, g_lbfgs)
-            rmul!(d, -1.0)
+            rmul!(d, -step_scale)
             empty!(s_list)
             empty!(y_list)
         end

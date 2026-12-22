@@ -118,7 +118,7 @@ end
         end
         result = copy(initial)
         mul!(result, operator, input, alpha, beta)
-        @test result == expected
+        @test result ≈ expected rtol=8eps(Float64)
     end
 
     operator = FarFieldQMatrix(reshape(ComplexF64[1, 0, 0], 3, 1),
@@ -153,7 +153,8 @@ end
     dense_sum = SumQMatrix(ComplexF64[1e16 1;1 1e16],zeros(ComplexF64,2,2))
     result2 = fill(ComplexF64(-1e16),2)
     mul!(result2,dense_sum,ones(ComplexF64,2),1,1)
-    @test result2 == ones(ComplexF64,2)
+    # Each row adds 1e16 + 1 - 1e16 and keeps the rounding error of the first sum.
+    @test norm(result2 .- 1, Inf) <= 2eps(1e16)
     diagonal_sum = SumQMatrix(Diagonal(ComplexF64[1,2]),zeros(ComplexF64,2,2))
     for scale in (BigFloat(1), BigFloat(.25))
         mul!(result2,diagonal_sum,ones(ComplexF64,2),scale,0)

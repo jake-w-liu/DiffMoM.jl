@@ -41,4 +41,44 @@ using DiffMoM
     @test initial == [35.0]
 end
 
+# The gradient per ohm is tiny, so a step of a fixed multiple of it stays at the
+# starting point wherever the objective has no usable curvature.
+@testset "The default step suits objectives of any scale" begin
+    k = 2pi
+    mesh = make_rect_plate(1.0, 1.0, 8, 8)
+    rwg = build_rwg(mesh)
+    masses = precompute_patch_mass(
+        mesh, rwg, PatchPartition([1 + t % 3 for t in 1:ntriangles(mesh)], 3))
+    Z = assemble_Z_efie(mesh, rwg, k)
+    v = assemble_excitation(mesh, rwg, make_plane_wave(Vec3(0, 0, -k), 1.0, Vec3(1, 0, 0)))
+    grid = make_sph_grid(16, 24)
+    fields = radiation_vectors(mesh, rwg, grid, k)
+    beam = Vec3(sin(0.6), 0, cos(0.6))
+    Q = Matrix(build_Q(fields, grid, pol_linear_x(grid); mask=direction_mask(grid, beam; half_angle=0.3)))
+    start = fill(100.0, 3)
+    objective(theta, A) = (I = assemble_full_Z(Z, masses, theta) \ v; real(dot(I, A * I)))
+    options = (verbose=false, lb=zeros(3), ub=fill(500.0, 3))
+
+    # The largest value in the box is at zero resistance.
+    highest = objective(zeros(3), Q)
+    @test highest > 2 * objective(start, Q)
+    for scale in (1.0, 1e6, 1e-6)
+        theta, trace = optimize_lbfgs(Z, masses, v, scale * Q, start; maximize=true, tol=0.0, maxiter=40, options...)
+        @test objective(theta, Q) ≈ highest rtol=1e-3
+        @test length(trace) < 40
+    end
+    low, _ = optimize_lbfgs(Z, masses, v, Q, start; maxiter=40, options...)
+    @test objective(low, Q) < 0.2 * objective(start, Q)
+
+    towards(half_angle) = Matrix(build_Q(fields, grid, pol_linear_x(grid); mask=cap_mask(grid; theta_max=half_angle)))
+    _, trace = optimize_directivity(Z, masses, v, towards(0.5), towards(pi), start;
+        maxiter=40, verbose=false, reactive=true, lb=fill(-500.0, 3), ub=fill(500.0, 3))
+    @test last(trace).J > 1.7 * first(trace).J
+
+    configs = build_multiangle_configs(mesh, rwg, k, [(theta_inc=0.5, phi_inc=0.0)]; grid, backscatter_cone=20.0)
+    _, trace = optimize_multiangle_rcs(Z, masses, configs, start; maxiter=20, options...)
+    @test last(trace).J < 0.2 * first(trace).J
+    @test_throws ArgumentError optimize_lbfgs(Z, masses, v, Q, start; alpha0=0.0, options...)
+end
+
 end # module

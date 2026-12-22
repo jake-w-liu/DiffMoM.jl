@@ -1,12 +1,12 @@
 # 03_beamsteering_physical_unitcell.jl — Physically realizable beam steering
 #
-# Paper-aligned beam-steering demo. Instead of treating every RWG triangle as
-# an independent impedance DOF (a numerical artefact of the Galerkin
-# discretization), this example groups the two triangles sharing each
-# rectangular mesh cell into ONE design variable:
+# Beam-steering demo with printable unit cells. Instead of treating every RWG
+# triangle as an independent impedance DOF (a numerical artefact of the Galerkin
+# discretization), this example groups the triangles of each unit cell into ONE
+# design variable:
 # one rectangular cell ↔ one printable metasurface unit cell ↔ one Im(Z_s).
 #
-# Design grid: Np × Np rectangular unit cells on a 4λ × 4λ aperture.
+# Design grid: Np × Np rectangular unit cells on a 2λ × 2λ aperture.
 # RWG mesh:    Nmesh × Nmesh rectangles → 2·Nmesh² right triangles.
 # Constraint:  Np ≤ Nmesh and Nmesh must be a multiple of Np, so each
 #              printable cell contains (Nmesh/Np)² mesh rectangles whose
@@ -32,9 +32,9 @@ freq  = 3e9
 c0    = 299792458.0
 λ0    = c0 / freq
 k     = 2π / λ0
-Lx = Ly = 4λ0                              # 4λ × 4λ plate
-Nmesh = 12                                 # RWG mesh resolution
-Np    = 12                                 # printable unit-cell grid
+Lx = Ly = 2λ0                              # 2λ × 2λ plate
+Nmesh = 20                                 # RWG mesh resolution, λ/10
+Np    = 10                                 # printable unit-cell grid, λ/5
 @assert Nmesh % Np == 0 "Nmesh must be a multiple of Np"
 
 mesh = make_rect_plate(Lx, Ly, Nmesh, Nmesh)
@@ -72,17 +72,18 @@ Z_efie = assemble_Z_efie(mesh, rwg, k)
 k_vec  = Vec3(0.0, 0.0, -k)
 v      = assemble_excitation(mesh, rwg, make_plane_wave(k_vec, 1.0, Vec3(1.0, 0.0, 0.0)))
 
-# ── 4. Q matrices (same target as paper: θ_s = 30°, φ = 0) ─
+# ── 4. Q matrices (θ_s = 30°, φ = 0) ────────────────
 grid  = make_sph_grid(36, 72)
 G_mat = radiation_vectors(mesh, rwg, grid, k)
-pol   = pol_linear_x(grid)
-Q_total = build_Q(G_mat, grid, pol)
 θs, φs = deg2rad(30), 0.0
 dir_target = Vec3(sin(θs)*cos(φs), sin(θs)*sin(φs), cos(θs))
 mask_target = direction_mask(grid, dir_target; half_angle=deg2rad(5))
+pol = pol_copolar(grid, dir_target, Vec3(1.0, 0.0, 0.0))
 Q_target = build_Q(G_mat, grid, pol; mask=mask_target)
+Q_total  = build_Q(G_mat, grid, pol_linear_x(grid)) +
+           build_Q(G_mat, grid, pol_linear_y(grid))   # total power, both polarizations
 
-# ── 5. Phase-gradient init along x (same convention as paper) ───
+# ── 5. Phase-gradient init along x ──────────────────
 θ_init = zeros(Np^2)
 for iy in 1:Np, ix in 1:Np
     p = (iy - 1) * Np + ix
@@ -96,7 +97,7 @@ println("\n── Optimizing ($(Np^2) DOF, reactive, box = [-500, +500] Ω) ─�
 θ_opt, trace = optimize_directivity(
     Z_efie, Mp, Vector{ComplexF64}(v),
     Q_target, Q_total, θ_init;
-    maxiter=300, tol=1e-12, alpha0=1e8, reactive=true,
+    maxiter=300, tol=1e-12, reactive=true,
     lb=-500.0, ub=+500.0, verbose=true)
 
 # ── 7. Report ───────────────────────────────────────
@@ -109,10 +110,11 @@ I_opt = Z_opt \ v
 J_opt = real(dot(I_opt, Q_target * I_opt)) / real(dot(I_opt, Q_total * I_opt))
 
 println("\n── Result ──")
-println("Directivity ratio at target:")
+println("Share of the radiated power in the 5° cone around the target:")
 println("  PEC baseline: $(round(J_pec*100, digits=3)) %")
 println("  Optimized:    $(round(J_opt*100, digits=3)) %")
 println("  Gain:         ×$(round(J_opt/J_pec, digits=1))")
 println("θ_opt range:    [$(round(minimum(θ_opt),digits=1)), $(round(maximum(θ_opt),digits=1))] Ω")
 println("Saturated cells (|θ|=500): $(count(abs.(θ_opt) .≥ 499.9)) / $(Np^2)")
-println("For paper CSV artifacts, run validation/paper/run_beam_steering_case.jl")
+J_opt >= 5 * J_pec || error(
+    "Optimized beam holds only $(round(J_opt / J_pec, digits=2)) times the PEC share; expected at least 5")

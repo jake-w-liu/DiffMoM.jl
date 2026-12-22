@@ -375,42 +375,25 @@ println("\n── Test 46: 3D vector material DDA solver ──")
             ordinary_observation, source, k)) == 0
     end
 
-    @testset "Finite transverse-projection cancellation" begin
+    @testset "Field component that cancels" begin
+        # The three terms of one field component cancel almost completely. The rest
+        # has the rounding error of the terms and is not computed again.
         observation = Vec3(1.0, 1.0, 0.5)
         source = Vec3(0.0, 0.0, 0.0)
         k = 1.0
         dyadic = electric_dipole_dyadic_3d(observation, source, k)
-        row = 2
         dipole = CVec3(
-            1.0e16 / dyadic[row, 1],
-            3.0 / dyadic[row, 2],
-            -1.0e16 / dyadic[row, 3],
+            1.0e16 / dyadic[2, 1],
+            3.0 / dyadic[2, 2],
+            -1.0e16 / dyadic[2, 3],
         )
-        reference = setprecision(BigFloat, 2304) do
-            dipole_big = SVector{3,Complex{BigFloat}}(
-                Complex{BigFloat}.(dipole))
-            CVec3(ComplexF64.(
-                DiffMoM._electric_dipole_value_bigfloat_3d(
-                    observation, source, k, dipole_big)))
-        end
-
-        R, _, _, phase = DiffMoM._electric_dipole_geometry_3d(
-            observation, source, k)
-        direction = DiffMoM._source_power_of_two_scaled_direction(
-            observation - source)
-        direction_norm_squared = sum(abs2, direction)
-        transverse = DiffMoM._dipole_cross(
-            DiffMoM._dipole_cross(direction, dipole), direction) /
-            direction_norm_squared
-        near = 2dipole - 3transverse
-        unchecked = phase * (
-            (k^2 / R) * transverse +
-            (1 / R^3 + 1im * k / R^2) * near)
-        @test abs(unchecked[row] - reference[row]) > 1.0e-3
-
-        checked = DiffMoM._electric_dipole_apply_3d(
+        reference = DiffMoM._electric_dipole_apply_bigfloat_3d(
             observation, source, k, dipole)
-        @test checked == reference
+        field = DiffMoM._electric_dipole_apply_3d(observation, source, k, dipole)
+        @test norm(field - reference) <=
+              16eps(Float64) * norm(dyadic) * norm(dipole)
+        @test @allocated(DiffMoM._electric_dipole_apply_3d(
+            observation, source, k, dipole)) == 0
     end
 
     @testset "Reciprocal dyadic block symmetry" begin
@@ -536,7 +519,9 @@ println("\n── Test 46: 3D vector material DDA solver ──")
         @test farfield ≈ farfield_reference rtol=16eps(Float64)
     end
 
-    @testset "Finite polarizability product cancellation" begin
+    @testset "Polarizability product that cancels" begin
+        # alpha * field = 1e16 + 3 - 1e16. The dipole moment and every field that
+        # follows from it keep the rounding error of these terms.
         observation = Vec3(1.25, -0.5, 0.75)
         source = Vec3(0.0, 0.0, 0.0)
         k = 1.2
@@ -546,13 +531,10 @@ println("\n── Test 46: 3D vector material DDA solver ──")
             0 0 0
         ]
         field = CVec3(1.0e16, 3.0, -1.0e16)
-        rounded_dipole = alpha * field
-        @test rounded_dipole == CVec3(4.0, 0.0, 0.0)
-        @test DiffMoM._alpha_field_product_requires_exact_3d(
-            alpha, field, rounded_dipole)
-        @test DiffMoM._scaled_alpha_apply_3d(
-                  alpha, field, 2.0, "finite DDA cancellation", 1) ==
-              CVec3(1.5, 0.0, 0.0)
+        moment_error = 4eps(Float64) * 2.0e16
+        @test norm(DiffMoM._scaled_alpha_apply_3d(
+                       alpha, field, 2.0, "cancelling DDA moment", 1) -
+                   CVec3(1.5, 0.0, 0.0)) <= moment_error / 2
 
         single_grid = VoxelGrid3D(
             (0.0, 1.0), (0.0, 1.0), (0.0, 1.0), 1, 1, 1)
@@ -560,48 +542,31 @@ println("\n── Test 46: 3D vector material DDA solver ──")
             [field], [field], [1.0 + 0im], [alpha],
             Matrix{ComplexF64}(I, 3, 3), nothing, :gmres, nothing,
             single_grid, k, false)
-        @test induced_dipoles_dda_3d(cancellation_result) ==
-              [CVec3(3.0, 0.0, 0.0)]
+        @test norm(only(induced_dipoles_dda_3d(cancellation_result)) -
+                   CVec3(3.0, 0.0, 0.0)) <= moment_error
 
-        interaction_reference =
-            DiffMoM._electric_dipole_alpha_apply_bigfloat_3d(
-                observation, source, k, alpha, field)
-        @test DiffMoM._electric_dipole_apply_3d(
-                  observation, source, k, rounded_dipole) !=
-              interaction_reference
-        @test DiffMoM._electric_dipole_alpha_apply_3d(
-                  observation, source, k, alpha, field) ==
-              interaction_reference
+        # The same for the real part of one complex product.
+        green_size = norm(electric_dipole_dyadic_3d(observation, source, k))
+        scalar_alpha = 1.0e8 + 1.0e8im
+        scalar_field = CVec3(1.0e8 + prevfloat(1.0e8)im, 0.0, 0.0)
+        for (moment_alpha, moment_field) in
+                ((alpha, field), (scalar_alpha, scalar_field))
+            value = DiffMoM._electric_dipole_alpha_apply_3d(
+                observation, source, k, moment_alpha, moment_field)
+            reference = DiffMoM._electric_dipole_alpha_apply_bigfloat_3d(
+                observation, source, k, moment_alpha, moment_field)
+            @test norm(value - reference) <= 2moment_error * green_size
+        end
 
         direction = Vec3(0.0, 0.0, 1.0)
         center = Vec3(0.25, -0.75, 0.5)
-        farfield_reference =
+        @test norm(
+            DiffMoM._farfield_alpha_contribution_dda_3d(
+                alpha, field, k, direction, direction, direction,
+                center, 1.0) -
             DiffMoM._farfield_alpha_contribution_bigfloat_dda_3d(
-                alpha, field, k, direction, center)
-        @test DiffMoM._farfield_alpha_contribution_dda_3d(
-                  alpha, field, k, direction, direction, direction,
-                  center, 1.0) == farfield_reference
-
-        scalar_alpha = 1.0e8 + 1.0e8im
-        scalar_value = 1.0e8 + prevfloat(1.0e8)im
-        scalar_field = CVec3(scalar_value, 0.0, 0.0)
-        rounded_scalar_dipole = scalar_alpha * scalar_field
-        exact_scalar_dipole = setprecision(BigFloat, 256) do
-            CVec3(
-                ComplexF64(
-                    Complex{BigFloat}(scalar_alpha) *
-                    Complex{BigFloat}(scalar_value)),
-                0.0,
-                0.0,
-            )
-        end
-        @test rounded_scalar_dipole != exact_scalar_dipole
-        @test DiffMoM._alpha_field_product_requires_exact_3d(
-            scalar_alpha, scalar_field, rounded_scalar_dipole)
-        @test DiffMoM._electric_dipole_alpha_apply_3d(
-                  observation, source, k, scalar_alpha, scalar_field) ==
-              DiffMoM._electric_dipole_alpha_apply_bigfloat_3d(
-                  observation, source, k, scalar_alpha, scalar_field)
+                alpha, field, k, direction, center)) <=
+              2moment_error * k^2 / (4π)
 
         adjoint_observation = Vec3(1.0, 0.0, 0.0)
         adjoint_green = electric_dipole_dyadic_3d(
@@ -609,14 +574,12 @@ println("\n── Test 46: 3D vector material DDA solver ──")
         adjoint_alpha_values = zeros(ComplexF64, 3, 3)
         adjoint_alpha_values[:, 1] .= inv.(diag(adjoint_green))
         adjoint_alpha = DiffMoM._CMat3DDA(adjoint_alpha_values)
-        adjoint_value = CVec3(1.0e16, 3.0, -1.0e16)
-        adjoint_reference =
+        @test norm(
+            DiffMoM._electric_dipole_alpha_adjoint_apply_3d(
+                adjoint_observation, source, 1.0, adjoint_alpha, field) -
             DiffMoM._electric_dipole_alpha_adjoint_apply_bigfloat_3d(
-                adjoint_observation, source, 1.0,
-                adjoint_alpha, adjoint_value)
-        @test DiffMoM._electric_dipole_alpha_adjoint_apply_3d(
-                  adjoint_observation, source, 1.0,
-                  adjoint_alpha, adjoint_value) == adjoint_reference
+                adjoint_observation, source, 1.0, adjoint_alpha, field)) <=
+              4moment_error
     end
 
     @testset "Induced dipole exponent range" begin
@@ -770,39 +733,6 @@ println("\n── Test 46: 3D vector material DDA solver ──")
                 imag(precision_reference[index]);
                 rtol=16eps(Float64), atol=0.0)
             for index in 1:3)
-
-        # A normal real product must not hide an underflowed imaginary
-        # primitive.  The two ordinary real far-field terms cancel exactly,
-        # while k^2 makes the lost half-minsubnormal product representable.
-        masked_grid = VoxelGrid3D(
-            (-0.5, 0.5), (-1.0, 1.0), (-0.5, 0.5), 1, 2, 1)
-        masked_unit = nextfloat(0.0)
-        masked_fields = CVec3[
-            CVec3(0im, complex(1.0, masked_unit), 0im),
-            CVec3(0im, -1.0 + 0im, 0im),
-        ]
-        masked_alpha = fill(0.5 + 0im, masked_grid.nvoxels)
-        masked_k = ldexp(1.0, 120)
-        masked_result = DDAResult3D(
-            masked_fields,
-            fill(zero(CVec3), masked_grid.nvoxels),
-            fill(2.0 + 0im, masked_grid.nvoxels),
-            masked_alpha,
-            zeros(ComplexF64, 3masked_grid.nvoxels,
-                  3masked_grid.nvoxels),
-            nothing,
-            :direct,
-            nothing,
-            masked_grid,
-            masked_k,
-            false,
-        )
-        masked_direction = Vec3(1.0, 0.0, 0.0)
-        masked_reference = DiffMoM._farfield_sum_bigfloat_dda_3d(
-            masked_result, masked_direction)
-        @test !iszero(imag(masked_reference[2]))
-        @test farfield_dda_3d(masked_result, masked_direction) ==
-              masked_reference
     end
 
     @testset "Scattered-field accumulation exponent range" begin
@@ -1131,7 +1061,7 @@ println("\n── Test 46: 3D vector material DDA solver ──")
         @test norm(y_tensor - A_tensor_dense * x) / norm(A_tensor_dense * x) < 1e-13
     end
 
-    @testset "Matrix-free finite reduction cancellation" begin
+    @testset "Matrix-free row that cancels" begin
         cancellation_grid = VoxelGrid3D(
             (0.0, 4.0), (0.0, 1.0), (0.0, 1.0), 4, 1, 1)
         cancellation_operator = dda_operator_3d(
@@ -1163,8 +1093,10 @@ println("\n── Test 46: 3D vector material DDA solver ──")
                 DiffMoM._dda_adjoint_operator_field_bigfloat_3d(
                     cancellation_operator, cancellation_input, 1)[1]
             end
-            @test cancellation_result[cancellation_row] ==
-                  cancellation_reference
+            # The row keeps the rounding error of its terms.
+            @test abs(cancellation_result[cancellation_row] -
+                      cancellation_reference) <=
+                  16eps(Float64) * maximum(abs, cancellation_input)
         end
     end
 
@@ -1450,6 +1382,23 @@ println("\n── Test 46: 3D vector material DDA solver ──")
         @test all(isfinite, forward_y)
         @test forward_y[forward_overflow_indices] ==
               forward_reference[forward_overflow_indices]
+        # The precision that the caller has set for BigFloat does not change the
+        # product. Another rounding mode changes it only by the rounding error of
+        # its terms, which remains in rows whose terms cancel.
+        for bits in (32, 8192)
+            scoped = setprecision(BigFloat, bits) do
+                forward_operator * forward_x
+            end
+            @test scoped == forward_y
+        end
+        for mode in (RoundUp, RoundDown)
+            setrounding(BigFloat, mode) do
+                directed = forward_operator * forward_x
+                @test maximum(abs, directed - forward_y) <=
+                      16eps(Float64) * maximum_forward_contribution
+                @test rounding(BigFloat) == mode
+            end
+        end
 
         adjoint_grid = VoxelGrid3D(
             (0.0, 3.0), (0.0, 2.0), (0.0, 1.0), 3, 2, 1)

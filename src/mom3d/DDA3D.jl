@@ -29,45 +29,11 @@ const _DDA_ACCUMULATION_FALLBACK_PRECISION = 2304
 # confining the allocation-heavy path to exceptional exponent ranges.
 const _DDA_SCALED_OUTPUT_FALLBACK_PRECISION = 4352
 const _DDA_SCALED_OUTPUT_SAFE_EXPONENT = 128
-
-@inline function _dda_accumulation_magnitudes(
-        value::SVector{L,T}) where {L,T<:Number}
-    real_magnitude = SVector{L,Float64}(ntuple(
-        component -> abs(Float64(real(value[component]))), L))
-    imag_magnitude = SVector{L,Float64}(ntuple(
-        component -> abs(Float64(imag(value[component]))), L))
-    return real_magnitude, imag_magnitude
-end
-
-@inline function _dda_add_accumulation_magnitudes(
-        real_magnitude::SVector{L,Float64},
-        imag_magnitude::SVector{L,Float64},
-        value::SVector{L,T}) where {L,T<:Number}
-    next_real = SVector{L,Float64}(ntuple(
-        component -> real_magnitude[component] +
-                     abs(Float64(real(value[component]))), L))
-    next_imag = SVector{L,Float64}(ntuple(
-        component -> imag_magnitude[component] +
-                     abs(Float64(imag(value[component]))), L))
-    return next_real, next_imag
-end
-
-@inline function _dda_accumulation_requires_exact(
-        value::SVector{L,T},
-        real_magnitude::SVector{L,Float64},
-        imag_magnitude::SVector{L,Float64},
-        term_count::Int) where {L,T<:Number}
-    @inbounds for component in 1:L
-        (!isfinite(real_magnitude[component]) ||
-         !isfinite(imag_magnitude[component]) ||
-         _matrixfree_complex_reduction_requires_exact(
-             value[component],
-             real_magnitude[component],
-             imag_magnitude[component],
-             term_count)) && return true
-    end
-    return false
-end
+# The largest component of a factor decides whether a product can leave the
+# Float64 range. A component that is only rounding noise beside the others needs
+# no extended precision: its error is as small as that of the others.
+const _DDA_SAFE_FACTOR_EXPONENT = 200
+const _DDA_SAFE_MOMENT_EXPONENT = 500
 
 @inline _dda_index(voxel::Int, comp::Int) = 3 * (voxel - 1) + comp
 
@@ -769,14 +735,6 @@ function dda_operator_3d(grid::VoxelGrid3D, k0::Real, eps_r;
     return DDAOperator3D(grid, k, epsv, alpha, radiative_correction)
 end
 
-"""
-    electric_dipole_dyadic_3d(r, rp, k0)
-
-Free-space electric dipole dyadic for the package convention `exp(+i omega t)`.
-It maps normalized dipole moment `q = p / eps0` at `rp` to electric field at
-`r`. The singular self term is not defined and must be handled by the chosen
-polarizability model.
-"""
 @inline function _electric_dipole_geometry_3d(r::Vec3, rp::Vec3, k::Float64)
     all(isfinite, r) && all(isfinite, rp) ||
         throw(ArgumentError(
@@ -829,116 +787,21 @@ end
     k::Float64,
 ) = _source_radial_phase_precision(k, r, rp)
 
-@inline function _scale_dipole_component_3d(value::Float64,
-                                             amplitude::Float64,
-                                             k::Float64, k_power::Int,
-                                             R::Float64, R_power::Int)
-    (iszero(value) || iszero(amplitude) || (k_power > 0 && iszero(k))) &&
-        return copysign(0.0, value)
-
-    value_fraction, value_exponent = frexp(value)
-    amplitude_fraction, amplitude_exponent = frexp(amplitude)
-    R_fraction, R_exponent = frexp(R)
-    fraction = value_fraction * amplitude_fraction
-    exponent = value_exponent + amplitude_exponent - R_power * R_exponent
-
-    if k_power > 0
-        k_fraction, k_exponent = frexp(k)
-        @inbounds for _ in 1:k_power
-            fraction *= k_fraction
-        end
-        exponent += k_power * k_exponent
-    end
-    @inbounds for _ in 1:R_power
-        fraction /= R_fraction
-    end
-    return ldexp(fraction, exponent)
-end
-
-@inline function _scale_dipole_value_3d(value::ComplexF64,
-                                         amplitude::Float64,
-                                         k::Float64, k_power::Int,
-                                         R::Float64, R_power::Int)
-    return ComplexF64(
-        _scale_dipole_component_3d(
-            real(value), amplitude, k, k_power, R, R_power),
-        _scale_dipole_component_3d(
-            imag(value), amplitude, k, k_power, R, R_power),
-    )
-end
-
-@inline function _scale_dipole_vector_3d(value::CVec3,
-                                          amplitude::Float64,
-                                          k::Float64, k_power::Int,
-                                          R::Float64, R_power::Int)
-    return CVec3(
-        _scale_dipole_value_3d(value[1], amplitude, k, k_power, R, R_power),
-        _scale_dipole_value_3d(value[2], amplitude, k, k_power, R, R_power),
-        _scale_dipole_value_3d(value[3], amplitude, k, k_power, R, R_power),
-    )
-end
-
 @inline _complex_component_scale_3d(value::ComplexF64) =
     max(abs(real(value)), abs(imag(value)))
 
-@inline function _floating_product_requires_exact_3d(
-        left::ComplexF64,
-        right::ComplexF64,
-        product::ComplexF64=left * right)
-    (iszero(left) || iszero(right)) && return false
-    # Inspect primitive components before forming the complex product.  A
-    # normal real component can otherwise hide an imaginary product that has
-    # rounded to zero; a later Green-function or far-field scale can make that
-    # lost component representable again.
-    (_ieee_dense_extreme_factor(left, Float64) ||
-     _ieee_dense_extreme_factor(right, Float64)) && return true
-    isfinite(product) || return true
-    scale = _complex_component_scale_3d(product)
-    (iszero(scale) || scale < floatmin(Float64)) && return true
-    real_magnitude, imag_magnitude =
-        _electric_dipole_product_magnitudes_3d(left, right)
-    return _matrixfree_complex_reduction_requires_exact(
-        product, real_magnitude, imag_magnitude, 2)
-end
+@inline _alpha_scale_3d(alpha::Number) = _largest_component(ComplexF64(alpha))
+@inline _alpha_scale_3d(alpha::SMatrix) = _largest_component(alpha)
 
 @inline function _alpha_field_product_requires_exact_3d(
-        alpha::Number,
+        alpha,
         field::SVector{N,ComplexF64},
-        result::SVector{N,ComplexF64}=ComplexF64(alpha) * field) where {N}
-    coefficient = ComplexF64(alpha)
-    @inbounds for component in 1:N
-        _floating_product_requires_exact_3d(
-            coefficient, field[component], result[component]) && return true
-    end
-    return false
-end
-
-@inline function _alpha_field_product_requires_exact_3d(
-        alpha::SMatrix{N,N,ComplexF64,L},
-        field::SVector{N,ComplexF64},
-        result::SVector{N,ComplexF64}=alpha * field) where {N,L}
-    @inbounds for row in 1:N
-        real_magnitude = 0.0
-        imag_magnitude = 0.0
-        for column in 1:N
-            coefficient = alpha[row, column]
-            field_value = field[column]
-            term = coefficient * field_value
-            _floating_product_requires_exact_3d(
-                coefficient, field_value, term) && return true
-            product_real, product_imag =
-                _electric_dipole_product_magnitudes_3d(
-                    coefficient, field_value)
-            real_magnitude += product_real
-            imag_magnitude += product_imag
-        end
-        (!isfinite(result[row]) ||
-         !isfinite(real_magnitude) ||
-         !isfinite(imag_magnitude) ||
-         _matrixfree_complex_reduction_requires_exact(
-             result[row], real_magnitude, imag_magnitude, 2N)) && return true
-    end
-    return false
+        result::SVector{N,ComplexF64}) where {N}
+    return !all(isfinite, result) ||
+           _outside_safe_scale(
+               _alpha_scale_3d(alpha), _DDA_SAFE_FACTOR_EXPONENT) ||
+           _outside_safe_scale(
+               _largest_component(field), _DDA_SAFE_FACTOR_EXPONENT)
 end
 
 @inline function _alpha_apply_bigfloat_vector_3d(
@@ -1006,33 +869,6 @@ function _electric_dipole_value_bigfloat_3d(
     return expfac * (
         (kb^2 / R) * transverse_vector +
         (inv(R^3) + Complex{BigFloat}(0, 1) * kb / R^2) * near_vector)
-end
-
-# A cancelling output component does not require recomputing the other two.
-# Keep the same cross-product order and precision as the full vector kernel.
-function _electric_dipole_component_bigfloat_3d(
-        r::Vec3, rp::Vec3, k::Float64,
-        q::SVector{3,Complex{BigFloat}}, component::Int)
-    displacement = SVector{3,BigFloat}(ntuple(
-        axis -> BigFloat(r[axis]) - BigFloat(rp[axis]), 3))
-    norm_squared = sum(abs2, displacement)
-    distance = sqrt(norm_squared)
-    distance > 0 || error(
-        "electric_dipole_dyadic_3d requires distinct finite points.")
-    second = component == 1 ? 2 : component == 2 ? 3 : 1
-    third = component == 1 ? 3 : component == 2 ? 1 : 2
-    inner_second = displacement[third] * q[component] -
-                   displacement[component] * q[third]
-    inner_third = displacement[component] * q[second] -
-                  displacement[second] * q[component]
-    transverse = (inner_second * displacement[third] -
-                  inner_third * displacement[second]) / norm_squared
-    near = 2q[component] - 3transverse
-    kb = BigFloat(k)
-    phase = exp(Complex{BigFloat}(0, -kb * distance)) /
-            (4 * BigFloat(pi))
-    return phase * ((kb^2 / distance) * transverse +
-        (inv(distance^3) + Complex{BigFloat}(0, 1) * kb / distance^2) * near)
 end
 
 function _electric_dipole_apply_bigfloat_3d(r::Vec3, rp::Vec3, k::Float64,
@@ -1122,389 +958,6 @@ function _electric_dipole_alpha_adjoint_apply_bigfloat_3d(
     end
 end
 
-# The four triple products in one transverse component can lose a small but
-# representable residual across the two nested cross products. A twofold
-# Float64 expansion recovers that residual without allocating on the guarded
-# finite-exponent path; still smaller residuals use the BigFloat fallback.
-@inline function _electric_dipole_double_add_3d(
-        first::NTuple{2,Float64},
-        second::NTuple{2,Float64})
-    leading, leading_error = _two_sum(first[1], second[1])
-    trailing = first[2] + second[2]
-    return _two_sum(leading, leading_error + trailing)
-end
-
-@inline function _electric_dipole_two_product_3d(
-        first::Float64,
-        second::Float64)
-    leading = first * second
-    return leading, fma(first, second, -leading)
-end
-
-@inline function _electric_dipole_triple_product_3d(
-        first::Float64,
-        second::Float64,
-        third::Float64)
-    product, product_error =
-        _electric_dipole_two_product_3d(first, second)
-    leading = product * third
-    trailing = fma(product, third, -leading) + product_error * third
-    return _two_sum(leading, trailing)
-end
-
-@inline function _electric_dipole_transverse_expansion_3d(
-        direction::Vec3,
-        q::CVec3,
-        component::Int,
-        part)
-    second = component == 1 ? 2 : component == 2 ? 3 : 1
-    third = component == 1 ? 3 : component == 2 ? 1 : 2
-    accumulator = (0.0, 0.0)
-    accumulator = _electric_dipole_double_add_3d(
-        accumulator,
-        _electric_dipole_triple_product_3d(
-            direction[second], direction[second], part(q[component])))
-    accumulator = _electric_dipole_double_add_3d(
-        accumulator,
-        _electric_dipole_triple_product_3d(
-            direction[third], direction[third], part(q[component])))
-    accumulator = _electric_dipole_double_add_3d(
-        accumulator,
-        _electric_dipole_triple_product_3d(
-            -direction[component], direction[second], part(q[second])))
-    return _electric_dipole_double_add_3d(
-        accumulator,
-        _electric_dipole_triple_product_3d(
-            -direction[component], direction[third], part(q[third])))
-end
-
-@inline function _electric_dipole_double_divide_3d(
-        numerator::NTuple{2,Float64},
-        denominator::NTuple{2,Float64})
-    leading = numerator[1] / denominator[1]
-    product = _electric_dipole_two_product_3d(
-        denominator[1], leading)
-    product = _electric_dipole_double_add_3d(
-        product, (denominator[2] * leading, 0.0))
-    remainder = _electric_dipole_double_add_3d(
-        numerator, (-product[1], -product[2]))
-    correction = (remainder[1] + remainder[2]) / denominator[1]
-    return leading + correction
-end
-
-@inline function _electric_dipole_compensated_transverse_component_3d(
-        direction::Vec3,
-        q::CVec3,
-        inner_cross::CVec3,
-        denominator::NTuple{2,Float64},
-        component::Int)
-    double_error_factor = 1024eps(Float64)^2
-    real_expansion = _electric_dipole_transverse_expansion_3d(
-        direction, q, component, real)
-    imag_expansion = _electric_dipole_transverse_expansion_3d(
-        direction, q, component, imag)
-    real_numerator = real_expansion[1] + real_expansion[2]
-    imag_numerator = imag_expansion[1] + imag_expansion[2]
-    real_magnitude, imag_magnitude =
-        _electric_dipole_transverse_magnitudes_3d(
-            direction, q, component)
-    # This generous second-order bound certifies the fixed-size expansion; it
-    # is not the requested accuracy of the returned field.
-    second = component == 1 ? 2 : component == 2 ? 3 : 1
-    third = component == 1 ? 3 : component == 2 ? 1 : 2
-    real_structural_zero =
-        (iszero(real(inner_cross[second])) ||
-         iszero(direction[third])) &&
-        (iszero(real(inner_cross[third])) ||
-         iszero(direction[second]))
-    imag_structural_zero =
-        (iszero(imag(inner_cross[second])) ||
-         iszero(direction[third])) &&
-        (iszero(imag(inner_cross[third])) ||
-         iszero(direction[second]))
-    real_resolved = real_structural_zero ||
-        !_ieee_product_component_is_suspicious(
-            real_numerator, real_magnitude, double_error_factor)
-    imag_resolved = imag_structural_zero ||
-        !_ieee_product_component_is_suspicious(
-            imag_numerator, imag_magnitude, double_error_factor)
-    value = ComplexF64(
-            _electric_dipole_double_divide_3d(
-                real_expansion, denominator),
-            _electric_dipole_double_divide_3d(
-                imag_expansion, denominator),
-    )
-    return value, real_resolved && imag_resolved
-end
-
-@inline function _electric_dipole_compensated_transverse_3d(
-        direction::Vec3,
-        q::CVec3)
-    denominator = (0.0, 0.0)
-    @inbounds for component in 1:3
-        denominator = _electric_dipole_double_add_3d(
-            denominator,
-            _electric_dipole_two_product_3d(
-                direction[component], direction[component]))
-    end
-    inner_cross = _dipole_cross(direction, q)
-    first, first_resolved =
-        _electric_dipole_compensated_transverse_component_3d(
-            direction, q, inner_cross, denominator, 1)
-    second, second_resolved =
-        _electric_dipole_compensated_transverse_component_3d(
-            direction, q, inner_cross, denominator, 2)
-    third, third_resolved =
-        _electric_dipole_compensated_transverse_component_3d(
-            direction, q, inner_cross, denominator, 3)
-    return CVec3(first, second, third),
-           first_resolved && second_resolved && third_resolved
-end
-
-@inline function _electric_dipole_transverse_magnitudes_3d(
-        direction::Vec3,
-        q::CVec3,
-        component::Int)
-    second = component == 1 ? 2 : component == 2 ? 3 : 1
-    third = component == 1 ? 3 : component == 2 ? 1 : 2
-    diagonal = direction[second]^2 + direction[third]^2
-    second_coefficient = direction[component] * direction[second]
-    third_coefficient = direction[component] * direction[third]
-    real_magnitude =
-        abs(diagonal * real(q[component])) +
-        abs(second_coefficient * real(q[second])) +
-        abs(third_coefficient * real(q[third]))
-    imag_magnitude =
-        abs(diagonal * imag(q[component])) +
-        abs(second_coefficient * imag(q[second])) +
-        abs(third_coefficient * imag(q[third]))
-    return real_magnitude, imag_magnitude
-end
-
-@inline function _electric_dipole_two_term_requires_exact_3d(
-        value::ComplexF64,
-        first::ComplexF64,
-        second::ComplexF64)
-    real_magnitude = abs(real(first)) + abs(real(second))
-    imag_magnitude = abs(imag(first)) + abs(imag(second))
-    error_factor = _ieee_product_error_factor(Float64, 2, 2)
-    return _ieee_product_component_is_suspicious(
-               real(value), real_magnitude, error_factor) ||
-           _ieee_product_component_is_suspicious(
-               imag(value), imag_magnitude, error_factor)
-end
-
-@inline function _electric_dipole_product_magnitudes_3d(
-        left::ComplexF64,
-        right::ComplexF64)
-    real_magnitude =
-        abs(real(left) * real(right)) +
-        abs(imag(left) * imag(right))
-    imag_magnitude =
-        abs(real(left) * imag(right)) +
-        abs(imag(left) * real(right))
-    return real_magnitude, imag_magnitude
-end
-
-@inline function _electric_dipole_product_requires_exact_3d(
-        value::ComplexF64,
-        left::ComplexF64,
-        right::ComplexF64)
-    _floating_product_requires_exact_3d(left, right, value) && return true
-    real_magnitude, imag_magnitude =
-        _electric_dipole_product_magnitudes_3d(left, right)
-    error_factor = _ieee_product_error_factor(Float64, 2, 1)
-    return _ieee_product_component_is_suspicious(
-               real(value), real_magnitude, error_factor) ||
-           _ieee_product_component_is_suspicious(
-               imag(value), imag_magnitude, error_factor)
-end
-
-@inline function _electric_dipole_field_sum_requires_exact_3d(
-        value::ComplexF64,
-        transverse_coefficient::ComplexF64,
-        transverse::ComplexF64,
-        near_coefficient::ComplexF64,
-        near::ComplexF64)
-    transverse_real, transverse_imag =
-        _electric_dipole_product_magnitudes_3d(
-            transverse_coefficient, transverse)
-    near_real, near_imag = _electric_dipole_product_magnitudes_3d(
-        near_coefficient, near)
-    error_factor = _ieee_product_error_factor(Float64, 2, 2)
-    return _ieee_product_component_is_suspicious(
-               real(value), transverse_real + near_real, error_factor) ||
-           _ieee_product_component_is_suspicious(
-               imag(value), transverse_imag + near_imag, error_factor)
-end
-
-@inline function _electric_dipole_cross_component_structural_zero_3d(
-        direction::Vec3,
-        inner_cross::CVec3,
-        component::Int,
-        part)
-    second = component == 1 ? 2 : component == 2 ? 3 : 1
-    third = component == 1 ? 3 : component == 2 ? 1 : 2
-    return (iszero(part(inner_cross[second])) ||
-            iszero(direction[third])) &&
-           (iszero(part(inner_cross[third])) ||
-            iszero(direction[second]))
-end
-
-@inline function _electric_dipole_component_imbalance_3d(
-        value::ComplexF64)
-    real_magnitude = abs(real(value))
-    imag_magnitude = abs(imag(value))
-    scale = max(real_magnitude, imag_magnitude)
-    iszero(scale) && return false
-    return min(real_magnitude, imag_magnitude) <= 64eps(Float64) * scale
-end
-
-@inline function _electric_dipole_field_sum_may_cancel_3d(
-        value::ComplexF64,
-        first::ComplexF64,
-        second::ComplexF64)
-    magnitude = abs(first) + abs(second)
-    (!isfinite(magnitude) ||
-     (!iszero(magnitude) &&
-      abs(value) <= 64eps(Float64) * magnitude)) && return true
-    return _electric_dipole_component_imbalance_3d(value)
-end
-
-@inline function _electric_dipole_moment_requires_certificate_3d(
-        first_magnitude::Float64,
-        second_magnitude::Float64,
-        third_magnitude::Float64)
-    largest = max(first_magnitude, second_magnitude, third_magnitude)
-    smallest = Inf
-    for magnitude in
-            (first_magnitude, second_magnitude, third_magnitude)
-        iszero(magnitude) && continue
-        smallest = min(smallest, magnitude)
-    end
-    iszero(largest) && return false
-    # Leave a guard below the 53-bit significand before the nested projection
-    # is admitted to the compensated path.
-    return largest > ldexp(1.0, 128) ||
-           smallest < ldexp(1.0, -128) ||
-           smallest <= ldexp(largest, -40)
-end
-
-@noinline function _electric_dipole_apply_exceptional_3d(
-        r::Vec3,
-        rp::Vec3,
-        k::Float64,
-        q::CVec3,
-        R::Float64,
-        expfac::ComplexF64,
-        q_scale::Float64,
-        moment_requires_certificate::Bool)
-    displacement = r - rp
-    projection_direction = _source_power_of_two_scaled_direction(
-        displacement)
-    projection_norm_squared = sum(abs2, projection_direction)
-    inner_cross = _dipole_cross(projection_direction, q)
-    transverse_numerator = _dipole_cross(
-        inner_cross, projection_direction)
-    transverse_direct = transverse_numerator / projection_norm_squared
-    near_direct = 2q - 3transverse_direct
-    transverse_coefficient = ComplexF64(k^2 / R)
-    near_coefficient = ComplexF64(1 / R^3 + 1im * k / R^2)
-    transverse_term = transverse_coefficient * transverse_direct
-    near_term = near_coefficient * near_direct
-    unphased_value = transverse_term + near_term
-    ordinary_value = expfac * unphased_value
-
-    if moment_requires_certificate
-        @inbounds for component in q
-            _source_scaling_extreme_value(component) &&
-                return _electric_dipole_apply_bigfloat_3d(r, rp, k, q)
-        end
-
-        needs_compensated_transverse = false
-        transverse_error_factor =
-            _ieee_product_error_factor(Float64, 4, 3)
-        q_real_scale = max(
-            abs(real(q[1])), abs(real(q[2])), abs(real(q[3])))
-        q_imag_scale = max(
-            abs(imag(q[1])), abs(imag(q[2])), abs(imag(q[3])))
-        @inbounds for component in 1:3
-            real_structural_zero =
-                _electric_dipole_cross_component_structural_zero_3d(
-                    projection_direction, inner_cross, component, real)
-            imag_structural_zero =
-                _electric_dipole_cross_component_structural_zero_3d(
-                    projection_direction, inner_cross, component, imag)
-            needs_compensated_transverse |=
-                !real_structural_zero && !iszero(q_real_scale) &&
-                abs(real(transverse_numerator[component])) <=
-                    3transverse_error_factor * q_real_scale
-            needs_compensated_transverse |=
-                !imag_structural_zero && !iszero(q_imag_scale) &&
-                abs(imag(transverse_numerator[component])) <=
-                    3transverse_error_factor * q_imag_scale
-        end
-        if needs_compensated_transverse
-            transverse_direct, resolved =
-                _electric_dipole_compensated_transverse_3d(
-                    projection_direction, q)
-            resolved ||
-                return _electric_dipole_apply_bigfloat_3d(r, rp, k, q)
-            near_direct = 2q - 3transverse_direct
-            transverse_term = transverse_coefficient * transverse_direct
-            near_term = near_coefficient * near_direct
-            unphased_value = transverse_term + near_term
-            ordinary_value = expfac * unphased_value
-        end
-    end
-
-    needs_exact = false
-    @inbounds for component in 1:3
-        near_first = 2q[component]
-        near_second = -3transverse_direct[component]
-        needs_exact |= _electric_dipole_two_term_requires_exact_3d(
-            near_direct[component], near_first, near_second)
-        if _electric_dipole_component_imbalance_3d(
-                near_term[component])
-            needs_exact |= _electric_dipole_product_requires_exact_3d(
-                near_term[component], near_coefficient,
-                near_direct[component])
-        end
-        if _electric_dipole_field_sum_may_cancel_3d(
-                unphased_value[component], transverse_term[component],
-                near_term[component])
-            needs_exact |= _electric_dipole_field_sum_requires_exact_3d(
-                unphased_value[component],
-                transverse_coefficient, transverse_direct[component],
-                near_coefficient, near_direct[component])
-        end
-        if _electric_dipole_component_imbalance_3d(
-                ordinary_value[component])
-            needs_exact |= _electric_dipole_product_requires_exact_3d(
-                ordinary_value[component], expfac,
-                unphased_value[component])
-        end
-    end
-    needs_exact &&
-        return _electric_dipole_apply_bigfloat_3d(r, rp, k, q)
-    all(isfinite, ordinary_value) && return ordinary_value
-
-    q_normalized = q / q_scale
-    transverse_vector = _dipole_cross(
-        _dipole_cross(projection_direction, q_normalized),
-        projection_direction) / projection_norm_squared
-    near_vector = 2q_normalized - 3transverse_vector
-    transverse = _scale_dipole_vector_3d(
-        transverse_vector, q_scale, k, 2, R, 1)
-    near_real = _scale_dipole_vector_3d(
-        near_vector, q_scale, k, 0, R, 3)
-    near_imag = _scale_dipole_vector_3d(
-        near_vector, q_scale, k, 1, R, 2)
-    value = expfac * (transverse + near_real + 1im * near_imag)
-    all(isfinite, value) && return value
-    return _electric_dipole_apply_bigfloat_3d(r, rp, k, q)
-end
-
 @inline function _electric_dipole_apply_with_geometry_3d(
     r::Vec3,
     rp::Vec3,
@@ -1513,44 +966,23 @@ end
     R::Float64,
     expfac::ComplexF64,
 )
-    first_magnitude = abs(q[1])
-    second_magnitude = abs(q[2])
-    third_magnitude = abs(q[3])
-    q_scale = max(first_magnitude, second_magnitude, third_magnitude)
-    if !isfinite(q_scale)
-        all(isfinite, q) ||
-            throw(ArgumentError("electric dipole moment must be finite."))
-        q_scale = max(
-            _complex_component_scale_3d(q[1]),
-            _complex_component_scale_3d(q[2]),
-            _complex_component_scale_3d(q[3]),
-        )
-    end
-    iszero(q_scale) && return CVec3(
-        0.0 + 0im, 0.0 + 0im, 0.0 + 0im)
+    all(isfinite, q) ||
+        throw(ArgumentError("electric dipole moment must be finite."))
+    q_scale = _largest_component(q)
+    iszero(q_scale) && return zero(CVec3)
+    _outside_safe_scale(q_scale, _DDA_SAFE_MOMENT_EXPONENT) &&
+        return _electric_dipole_apply_bigfloat_3d(r, rp, k, q)
 
-    displacement = r - rp
-    projection_direction = _source_power_of_two_scaled_direction(
-        displacement)
-    projection_norm_squared = sum(abs2, projection_direction)
-    inner_cross = _dipole_cross(projection_direction, q)
-    transverse_numerator = _dipole_cross(
-        inner_cross, projection_direction)
-    transverse_direct = transverse_numerator / projection_norm_squared
-    near_direct = 2q - 3transverse_direct
-    ordinary_value = expfac * (
-        (k^2 / R) * transverse_direct +
-        (1 / R^3 + 1im * k / R^2) * near_direct)
-
-    moment_requires_certificate =
-        _electric_dipole_moment_requires_certificate_3d(
-            first_magnitude, second_magnitude, third_magnitude)
-    if all(isfinite, ordinary_value) && !moment_requires_certificate
-        return ordinary_value
-    end
-    return _electric_dipole_apply_exceptional_3d(
-        r, rp, k, q, R, expfac, q_scale,
-        moment_requires_certificate)
+    # The double cross product keeps the transverse part accurate when the
+    # moment is almost parallel to the line between the two points.
+    direction = _source_power_of_two_scaled_direction(r - rp)
+    transverse = _dipole_cross(_dipole_cross(direction, q), direction) /
+                 sum(abs2, direction)
+    value = expfac * (
+        (k^2 / R) * transverse +
+        (1 / R^3 + 1im * k / R^2) * (2q - 3transverse))
+    return all(isfinite, value) ? value :
+           _electric_dipole_apply_bigfloat_3d(r, rp, k, q)
 end
 
 @inline function _electric_dipole_alpha_block_3d(
@@ -1631,6 +1063,14 @@ end
         r, rp, k, alpha, value)
 end
 
+"""
+    electric_dipole_dyadic_3d(r, rp, k0)
+
+Free-space electric dipole dyadic for the package convention `exp(+i omega t)`.
+It maps normalized dipole moment `q = p / eps0` at `rp` to electric field at
+`r`. The singular self term is not defined and must be handled by the chosen
+polarizability model.
+"""
 function electric_dipole_dyadic_3d(r::Vec3, rp::Vec3, k0::Real)
     k = _finite_nonnegative_k0_3d(k0)
     return _electric_dipole_alpha_block_3d(r, rp, k, 1.0 + 0im)
@@ -1701,47 +1141,7 @@ end
     end
 end
 
-@inline function _dda_single_cancelling_component(
-        value::CVec3, real_magnitude::Vec3, imag_magnitude::Vec3,
-        term_count::Int)
-    selected = 0
-    for component in 1:3
-        requires_exact = !isfinite(real_magnitude[component]) ||
-            !isfinite(imag_magnitude[component]) ||
-            _matrixfree_complex_reduction_requires_exact(
-                value[component], real_magnitude[component],
-                imag_magnitude[component], term_count)
-        requires_exact || continue
-        iszero(selected) || return -1
-        selected = component
-    end
-    return selected
-end
-
-@noinline function _dda_operator_component_bigfloat_3d(
-        A::DDAOperator3D, x::AbstractVector{ComplexF64},
-        voxel::Int, component::Int)
-    return setprecision(BigFloat, _DDA_ACCUMULATION_FALLBACK_PRECISION) do
-        total = Complex{BigFloat}(x[_dda_index(voxel, component)])
-        for source in 1:A.grid.nvoxels
-            source == voxel && continue
-            alpha = A.alpha[source]
-            iszero(alpha) && continue
-            moment = _alpha_apply_bigfloat_vector_3d(
-                alpha, _read_field_component(x, source))
-            total -= _electric_dipole_component_bigfloat_3d(
-                A.grid.centers[voxel], A.grid.centers[source], A.k0,
-                moment, component)
-        end
-        converted = ComplexF64(total)
-        isfinite(converted) || throw(OverflowError(
-            "DDA operator output at voxel $voxel is outside the " *
-            "representable ComplexF64 range."))
-        return converted
-    end
-end
-
-# The cancellation kernel owns fixed-precision MPFR values for one matvec.
+# The extended-range kernel owns fixed-precision MPFR values for one matvec.
 # Reuse their significands instead of allocating immutable BigFloat products
 # for every source/target pair. No workspace is shared with the operator.
 const _DDAWideScratch = NTuple{46,BigFloat}
@@ -1875,8 +1275,7 @@ function _dda_wide_interaction_component!(s::_DDAWideScratch, component::Int)
 end
 
 function _dda_operator_wide_3d!(s::_DDAWideScratch, A::DDAOperator3D,
-        x::AbstractVector{ComplexF64}, voxel::Int, selected::Int)
-    components = selected > 0 ? (selected:selected) : (1:3)
+        x::AbstractVector{ComplexF64}, voxel::Int)
     for component in 1:3
         value = x[_dda_index(voxel, component)]
         _dda_wide_set!(s[39+2component], real(value))
@@ -1888,7 +1287,7 @@ function _dda_operator_wide_3d!(s::_DDAWideScratch, A::DDAOperator3D,
         iszero(alpha) && continue
         _dda_wide_moment!(s, alpha, _read_field_component(x, source))
         _dda_wide_geometry!(s, A.grid.centers[voxel], A.grid.centers[source], A.k0)
-        for component in components
+        for component in 1:3
             _dda_wide_interaction_component!(s, component)
             _dda_wide_sub!(s[39+2component], s[39+2component], s[39])
             _dda_wide_sub!(s[40+2component], s[40+2component], s[40])
@@ -1973,8 +1372,6 @@ function LinearAlgebra.mul!(y::AbstractVector{ComplexF64},
     # allocations while removing per-access bounds checks.
     @inbounds for i in 1:N
         Ei = _read_field_component(xread, i)
-        real_magnitude, imag_magnitude =
-            _dda_accumulation_magnitudes(Ei)
         ri = A.grid.centers[i]
         needs_fallback = false
         try
@@ -1982,50 +1379,23 @@ function LinearAlgebra.mul!(y::AbstractVector{ComplexF64},
                 i == j && continue
                 alphaj = A.alpha[j]
                 iszero(alphaj) && continue
-                contribution = _electric_dipole_alpha_apply_3d(
+                Ei -= _electric_dipole_alpha_apply_3d(
                     ri, A.grid.centers[j], A.k0, alphaj,
                     _read_field_component(xread, j))
-                next_Ei = Ei - contribution
-                real_magnitude, imag_magnitude =
-                    _dda_add_accumulation_magnitudes(
-                        real_magnitude, imag_magnitude, contribution)
-                if !all(isfinite, next_Ei) ||
-                   !all(isfinite, real_magnitude) ||
-                   !all(isfinite, imag_magnitude)
-                    needs_fallback = true
-                    break
-                end
-                Ei = next_Ei
             end
         catch err
             err isa OverflowError || rethrow()
             needs_fallback = true
         end
-        if needs_fallback
+        # Only a sum that leaves the Float64 range is repeated. A component that
+        # vanishes by symmetry keeps its rounding error, which is as small as
+        # that of the other components.
+        if needs_fallback || !all(isfinite, Ei)
             if reuse_wide
                 wide_scratch === nothing && (wide_scratch = _dda_wide_scratch())
-                Ei = _dda_operator_wide_3d!(wide_scratch, A, xread, i, 0)
+                Ei = _dda_operator_wide_3d!(wide_scratch, A, xread, i)
             else
                 Ei = _dda_operator_field_bigfloat_3d(A, xread, i)
-            end
-        else
-            component = _dda_single_cancelling_component(
-                Ei, real_magnitude, imag_magnitude, N)
-            if component > 0
-                exact_component = if reuse_wide
-                    wide_scratch === nothing && (wide_scratch = _dda_wide_scratch())
-                    _dda_operator_wide_3d!(wide_scratch, A, xread, i, component)[component]
-                else
-                    _dda_operator_component_bigfloat_3d(A, xread, i, component)
-                end
-                Ei = Base.setindex(Ei, exact_component, component)
-            elseif component < 0
-                if reuse_wide
-                    wide_scratch === nothing && (wide_scratch = _dda_wide_scratch())
-                    Ei = _dda_operator_wide_3d!(wide_scratch, A, xread, i, 0)
-                else
-                    Ei = _dda_operator_field_bigfloat_3d(A, xread, i)
-                end
             end
         end
 
@@ -2072,40 +1442,21 @@ function LinearAlgebra.mul!(y::AbstractVector{ComplexF64},
         alphai = A.alpha[i]
         if !iszero(alphai)
             ri = A.grid.centers[i]
-            acc = CVec3(0.0 + 0im, 0.0 + 0im, 0.0 + 0im)
-            real_magnitude, imag_magnitude =
-                _dda_accumulation_magnitudes(Ei)
             needs_fallback = false
             try
                 for j in 1:N
                     i == j && continue
-                    xj = _read_field_component(xread, j)
-                    contribution =
-                        _electric_dipole_alpha_adjoint_apply_3d(
-                        ri, A.grid.centers[j], A.k0, alphai, xj)
-                    next_acc = acc + contribution
-                    real_magnitude, imag_magnitude =
-                        _dda_add_accumulation_magnitudes(
-                            real_magnitude, imag_magnitude, contribution)
-                    if !all(isfinite, next_acc)
-                        needs_fallback = true
-                        break
-                    end
-                    acc = next_acc
+                    Ei -= _electric_dipole_alpha_adjoint_apply_3d(
+                        ri, A.grid.centers[j], A.k0, alphai,
+                        _read_field_component(xread, j))
                 end
             catch err
                 err isa OverflowError || rethrow()
                 needs_fallback = true
             end
-            combined = Ei - acc
-            needs_fallback |= !all(isfinite, combined) ||
-                _dda_accumulation_requires_exact(
-                    combined, real_magnitude, imag_magnitude, N)
-            if needs_fallback
+            if needs_fallback || !all(isfinite, Ei)
                 Ei = _dda_adjoint_operator_field_bigfloat_3d(
                     A, xread, i)
-            else
-                Ei = combined
             end
         end
 
@@ -2472,15 +1823,6 @@ function induced_dipoles_dda_3d(res::DDAResult3D)
     return q
 end
 
-"""
-    scattered_field_dda_3d(
-        result, r_obs; max_output_bytes=Sys.free_memory())
-
-Compute scattered electric field at observation points by summing the radiated
-field of all induced dipoles. Observation points must not coincide with voxel
-centers. `max_output_bytes` caps the raw payload of the returned vector before
-result or observation validation.
-"""
 @noinline function _scattered_field_sum_bigfloat_dda_3d(
         res::DDAResult3D,
         observation::Vec3)
@@ -2517,28 +1859,20 @@ function _scattered_field_sum_dda_3d(
         res::DDAResult3D,
         observation::Vec3)
     total = zero(CVec3)
-    real_magnitude,imag_magnitude=zero(Vec3),zero(Vec3)
     try
         @inbounds for j in 1:res.grid.nvoxels
             iszero(res.alpha[j]) && continue
             contribution = _electric_dipole_alpha_apply_3d(
                 observation, res.grid.centers[j], res.k0,
                 res.alpha[j], res.E_total[j])
-            next_total = total + contribution
-            all(isfinite, next_total) ||
-                return _scattered_field_sum_bigfloat_dda_3d(
-                    res, observation)
-            total = next_total
-            real_magnitude,imag_magnitude=_dda_add_accumulation_magnitudes(
-                real_magnitude,imag_magnitude,contribution)
+            total += contribution
         end
     catch err
         err isa OverflowError || rethrow()
         return _scattered_field_sum_bigfloat_dda_3d(res, observation)
     end
-    _dda_accumulation_requires_exact(total,real_magnitude,imag_magnitude,res.grid.nvoxels) &&
-        return _scattered_field_sum_bigfloat_dda_3d(res,observation)
-    return total
+    return all(isfinite, total) ? total :
+           _scattered_field_sum_bigfloat_dda_3d(res, observation)
 end
 
 @inline function _validate_dda_observation_points_3d(
@@ -2552,6 +1886,15 @@ end
     return nothing
 end
 
+"""
+    scattered_field_dda_3d(
+        result, r_obs; max_output_bytes=Sys.free_memory())
+
+Compute scattered electric field at observation points by summing the radiated
+field of all induced dipoles. Observation points must not coincide with voxel
+centers. `max_output_bytes` caps the raw payload of the returned vector before
+result or observation validation.
+"""
 function scattered_field_dda_3d(
         res::DDAResult3D, r_obs::AbstractVector{Vec3};
         max_output_bytes::Integer=_default_max_dense_payload_bytes())
@@ -2726,7 +2069,6 @@ function _farfield_sum_dda_3d(
         supplied_direction)
     projection_norm_squared = sum(abs2, projection_direction)
     total = zero(CVec3)
-    real_magnitude,imag_magnitude=zero(Vec3),zero(Vec3)
     try
         @inbounds for j in 1:res.grid.nvoxels
             iszero(res.alpha[j]) && continue
@@ -2735,22 +2077,15 @@ function _farfield_sum_dda_3d(
                 supplied_direction, normalized_direction,
                 projection_direction, res.grid.centers[j],
                 projection_norm_squared)
-            next_total = total + contribution
-            all(isfinite, next_total) ||
-                return _farfield_sum_bigfloat_dda_3d(
-                    res, supplied_direction)
-            total = next_total
-            real_magnitude,imag_magnitude=_dda_add_accumulation_magnitudes(
-                real_magnitude,imag_magnitude,contribution)
+            total += contribution
         end
     catch err
         err isa OverflowError || rethrow()
         return _farfield_sum_bigfloat_dda_3d(
             res, supplied_direction)
     end
-    _dda_accumulation_requires_exact(total,real_magnitude,imag_magnitude,res.grid.nvoxels) &&
-        return _farfield_sum_bigfloat_dda_3d(res,supplied_direction)
-    return total
+    return all(isfinite, total) ? total :
+           _farfield_sum_bigfloat_dda_3d(res, supplied_direction)
 end
 
 """

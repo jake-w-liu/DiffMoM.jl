@@ -45,3 +45,14 @@ nonpublic_qualified_accesses = Set(
 )
 @test nonpublic_qualified_accesses == Set(_NONPUBLIC_QUALIFIED_ACCESS_ALLOWLIST)
 @test Docs.hasdoc(DiffMoM, :planewave_dda_3d)
+# A docstring belongs to the definition right below it. A helper that is written
+# between the two takes the text away from the public function.
+misplaced_docstrings = [
+    String(signature[1]) => binding.var
+    for (binding, documentation) in Docs.meta(DiffMoM)
+    for docstring in values(documentation.docs)
+    for signature in (match(r"\A\s*(\w+!?)\(", join(docstring.text)),)
+    if signature !== nothing && Symbol(signature[1]) !== binding.var &&
+       Base.isexported(DiffMoM, Symbol(signature[1]))
+]
+@test isempty(misplaced_docstrings)

@@ -134,12 +134,12 @@ end
     end
     cfg = DensityConfig(3.0, 1., 0.5)
     @test gradient_density([fill(0x1p60, 1, 1)], [1.], [1.], [0x1p-540], cfg) ==
-          [6 * 0x1p-1020]
+          [-6 * 0x1p-1020]
     vals = Float32[2^25, 1, -2^25, 1]
     x = ones(Float32, 4)
     for M in (Matrix(Diagonal(vals)), sparse(Diagonal(vals)),
               LocalMassMatrix(4, collect(1:4), collect(1:4), vals))
-        @test gradient_density([M], x, x, [1.], DensityConfig(1., 1., 0.5)) == [4.0]
+        @test gradient_density([M], x, x, [1.], DensityConfig(1., 1., 0.5)) == [-4.0]
         @test gradient_impedance([M], x, x) == [4.0]
     end
     a = Int64(1) << 34
@@ -316,7 +316,7 @@ end
         for M in (Matrix(Diagonal(values)),sparse(Diagonal(values)),local_mass,Diagonal(values)),
             (λ,x) in ((left,right),(right,left))
             @test only(gradient_impedance([M],x,λ)) == expected
-            @test only(gradient_density([M],x,λ,[1.],DensityConfig(1.,1.,0.5))) == expected
+            @test only(gradient_density([M],x,λ,[1.],DensityConfig(1.,1.,0.5))) == -expected
         end
     end
 end
@@ -352,9 +352,9 @@ end
         A = fill(q,1,1)
         expected = Float64(2*big(imag(q)))
         @test only(gradient_impedance([A],[1.],w)) == expected
-        @test only(gradient_density([A],[1.],w,[1.],cfg)) == expected
+        @test only(gradient_density([A],[1.],w,[1.],cfg)) == -expected
         @test only(gradient_impedance([sparse([1.;;])],w,[q])) == expected
-        @test only(gradient_density([sparse([1.;;])],w,[q],[1.],cfg)) == expected
+        @test only(gradient_density([sparse([1.;;])],w,[q],[1.],cfg)) == -expected
         target = inv(conj(big(q)))
         @test only(solve_adjoint_rhs(A,ComplexF64[1])) ≈ target rtol=1e-14
         for M in (A, sparse(A), LocalMassMatrix(1,[1],[1],[q]), Diagonal([q]))

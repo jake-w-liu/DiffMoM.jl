@@ -3,7 +3,8 @@
 # Q_mn = Σ_q w_q (p†·g_m)* (p†·g_n)
 # J(θ) = I† Q I  (radiated power in selected direction/polarization)
 
-export FarFieldQMatrix, SumQMatrix, build_Q, build_Q_operator, apply_Q, pol_linear_x, pol_linear_y, cap_mask, direction_mask
+export FarFieldQMatrix, SumQMatrix, build_Q, build_Q_operator, apply_Q
+export pol_linear_x, pol_linear_y, pol_copolar, cap_mask, direction_mask
 
 function _validate_hermitian_objective_matrix(
         Q::AbstractMatrix,
@@ -22,28 +23,23 @@ function _validate_hermitian_objective_matrix(
     return nothing
 end
 
-# A primitive G'WGx term contains at most six input factors. Restricting each
-# to ±128 binary exponents keeps the product, complex-component additions,
-# and any addressable reduction count inside the normal Float64 exponent range.
-const _FARFIELD_Q_SAFE_FACTOR_EXPONENT = 128
+# A term of G'WGx has five operator factors and one input factor. While the
+# largest component of every array stays inside these limits, no sum overflows and
+# whatever underflows is far below the last digit of the largest result. Small
+# entries next to ordinary ones, such as rounding noise, are harmless.
+const _FARFIELD_Q_SAFE_FACTOR_EXPONENT = 64
+const _FARFIELD_Q_SAFE_INPUT_EXPONENT = 400
 
-@inline function _farfield_q_extreme_factor(value::Number)
-    scale = max(abs(real(value)), abs(imag(value)))
-    isfinite(scale) || return true
-    iszero(scale) && return false
-    value_exponent = exponent(scale)
-    return value_exponent < -_FARFIELD_Q_SAFE_FACTOR_EXPONENT ||
-           value_exponent > _FARFIELD_Q_SAFE_FACTOR_EXPONENT
-end
-
-function _farfield_q_has_extreme_operator_factor(
+_farfield_q_has_extreme_operator_factor(
         G_mat::Matrix{ComplexF64},
         weights::Vector{Float64},
-        pol::Matrix{ComplexF64})
-    return any(_farfield_q_extreme_factor, G_mat) ||
-           any(_farfield_q_extreme_factor, weights) ||
-           any(_farfield_q_extreme_factor, pol)
-end
+        pol::Matrix{ComplexF64}) =
+    _outside_safe_scale(
+        _largest_component(G_mat), _FARFIELD_Q_SAFE_FACTOR_EXPONENT) ||
+    _outside_safe_scale(
+        _largest_component(weights), _FARFIELD_Q_SAFE_FACTOR_EXPONENT) ||
+    _outside_safe_scale(
+        _largest_component(pol), _FARFIELD_Q_SAFE_FACTOR_EXPONENT)
 
 """
     FarFieldQMatrix
@@ -62,14 +58,14 @@ struct FarFieldQMatrix <: AbstractMatrix{ComplexF64}
     mask::Union{Nothing,BitVector}
     N::Int
     work::Vector{ComplexF64}
-    error_bounds::Vector{ComplexF64}
+    field::Vector{ComplexF64}
     work_lock::ReentrantLock
     extreme_operator_factor::Bool
-    function FarFieldQMatrix(G_mat,weights,pol,mask,N,work,error_bounds,
+    function FarFieldQMatrix(G_mat,weights,pol,mask,N,work,field,
             work_lock,extreme_operator_factor)
         # Preserve the default constructor's field conversions before checking
         # ownership: conversion may create disjoint copies of borrowed inputs.
-        operator = new(G_mat,weights,pol,mask,N,work,error_bounds,
+        operator = new(G_mat,weights,pol,mask,N,work,field,
                        work_lock,extreme_operator_factor)
         _q_validate_owned_graph(operator)
         return operator
@@ -83,7 +79,8 @@ FarFieldQMatrix(G_mat::Matrix{ComplexF64},
                 N::Int) =
     FarFieldQMatrix(
         G_mat, weights, pol, mask, N,
-        zeros(ComplexF64, N), zeros(ComplexF64, N), ReentrantLock(),
+        zeros(ComplexF64, N), zeros(ComplexF64, 3length(weights)),
+        ReentrantLock(),
         _farfield_q_has_extreme_operator_factor(
             G_mat, weights, pol))
 
@@ -96,7 +93,7 @@ FarFieldQMatrix(G_mat::Matrix{ComplexF64},
                 work_lock::ReentrantLock) =
     FarFieldQMatrix(
         G_mat, weights, pol, mask, N, work,
-        zeros(ComplexF64, N), work_lock,
+        zeros(ComplexF64, 3length(weights)), work_lock,
         _farfield_q_has_extreme_operator_factor(
             G_mat, weights, pol))
 
@@ -151,30 +148,6 @@ end
         total = next_total
     end
     return total, false
-end
-
-@inline function _farfield_q_projection_with_bounds(
-        polarization::SVector{3,ComplexF64},
-        radiation::SVector{3,ComplexF64})
-    projection = zero(ComplexF64)
-    real_bound = 0.0
-    imag_bound = 0.0
-    @inbounds for component in 1:3
-        polarization_value = polarization[component]
-        radiation_value = radiation[component]
-        polarization_real = real(polarization_value)
-        polarization_imag = imag(polarization_value)
-        radiation_real = real(radiation_value)
-        radiation_imag = imag(radiation_value)
-        projection += conj(polarization_value) * radiation_value
-        real_bound +=
-            abs(polarization_real * radiation_real) +
-            abs(polarization_imag * radiation_imag)
-        imag_bound +=
-            abs(polarization_real * radiation_imag) +
-            abs(polarization_imag * radiation_real)
-    end
-    return projection, real_bound, imag_bound
 end
 
 @inline function _farfield_q_projection_bigfloat(
@@ -340,115 +313,47 @@ function _farfield_q_product_checked!(
     return result
 end
 
-@inline function _farfield_q_vector3_has_extreme_factor(
-        values::SVector{3,ComplexF64})
-    return _farfield_q_extreme_factor(values[1]) ||
-           _farfield_q_extreme_factor(values[2]) ||
-           _farfield_q_extreme_factor(values[3])
-end
-
-@inline function _farfield_q_certificate_term_count(
-        column_count::Int,
-        quadrature_count::Int)
-    # This deliberately overestimates the longest rounding chain through the
-    # two projections and the input/quadrature reductions.  The downstream
-    # helper contributes a further 16eps factor.
-    limit = (typemax(Int) - 256) ÷ 16
-    if column_count > limit ||
-       quadrature_count > limit - column_count
-        return typemax(Int)
-    end
-    return 16 * (column_count + quadrature_count) + 256
-end
-
-function _farfield_q_product_certified!(
+# Q*x in two matrix products: the field of x in every direction, then its
+# weighted co-polar part projected back. The error is that of any Float64 sum, so
+# a row that vanishes by symmetry holds rounding noise. The checked kernel is only
+# for numbers that could overflow or underflow.
+function _farfield_q_product!(
         result::Vector{ComplexF64},
         Q::FarFieldQMatrix,
         input::AbstractVector{ComplexF64},
-        defer_exact::Val{DEFER}=Val(false)) where {DEFER}
-    # Accumulate componentwise absolute bounds alongside the ordinary
-    # factorized product.  If the rounded output is not safely separated from
-    # its forward-error envelope, recompute through the exact BigFloat-aware
-    # kernel.  This keeps the common path allocation-free without paying the
-    # per-operation cancellation checks at every inner-loop instruction.
+        defer_exact::Val=Val(false))
+    largest_input = _largest_component(input)
     if Q.extreme_operator_factor ||
-       any(_farfield_q_extreme_factor, input)
+       _outside_safe_scale(largest_input, _FARFIELD_Q_SAFE_INPUT_EXPONENT)
         return _farfield_q_product_checked!(result, Q, input, defer_exact)
     end
 
-    fill!(result, zero(ComplexF64))
-    fill!(Q.error_bounds, zero(ComplexF64))
-    quadrature_count = length(Q.weights)
-    @inbounds for q in 1:quadrature_count
-        Q.mask !== nothing && !Q.mask[q] && continue
-        weight = Q.weights[q]
-        _farfield_q_extreme_factor(weight) &&
-            return _farfield_q_product_checked!(result, Q, input, defer_exact)
+    field = Q.field
+    mul!(field, Q.G_mat, input)
+    smallest = _largest_component(field)
+    @inbounds for q in eachindex(Q.weights)
         offset = 3 * (q - 1)
         polarization = SVector{3,ComplexF64}(
             Q.pol[1, q], Q.pol[2, q], Q.pol[3, q])
-        _farfield_q_vector3_has_extreme_factor(polarization) &&
-            return _farfield_q_product_checked!(result, Q, input, defer_exact)
-
-        projected_input = zero(ComplexF64)
-        projected_real_bound = 0.0
-        projected_imag_bound = 0.0
-        for n in 1:Q.N
-            radiation = SVector{3,ComplexF64}(
-                Q.G_mat[offset + 1, n],
-                Q.G_mat[offset + 2, n],
-                Q.G_mat[offset + 3, n])
-            _farfield_q_vector3_has_extreme_factor(radiation) &&
-                return _farfield_q_product_checked!(result, Q, input, defer_exact)
-            projection, projection_real_bound, projection_imag_bound =
-                _farfield_q_projection_with_bounds(
-                    polarization, radiation)
-            input_value = input[n]
-            projected_input += projection * input_value
-            input_real = abs(real(input_value))
-            input_imag = abs(imag(input_value))
-            projected_real_bound +=
-                projection_real_bound * input_real +
-                projection_imag_bound * input_imag
-            projected_imag_bound +=
-                projection_real_bound * input_imag +
-                projection_imag_bound * input_real
+        amplitude = zero(ComplexF64)
+        if Q.mask === nothing || Q.mask[q]
+            amplitude = Q.weights[q] * dot(polarization, SVector{3,ComplexF64}(
+                field[offset + 1], field[offset + 2], field[offset + 3]))
         end
-
-        absolute_weight = abs(weight)
-        for m in 1:Q.N
-            radiation = SVector{3,ComplexF64}(
-                Q.G_mat[offset + 1, m],
-                Q.G_mat[offset + 2, m],
-                Q.G_mat[offset + 3, m])
-            projection, projection_real_bound, projection_imag_bound =
-                _farfield_q_projection_with_bounds(
-                    polarization, radiation)
-            result[m] +=
-                weight * conj(projection) * projected_input
-
-            previous_bound = Q.error_bounds[m]
-            real_bound = real(previous_bound) + absolute_weight *
-                (projection_real_bound * projected_real_bound +
-                 projection_imag_bound * projected_imag_bound)
-            imag_bound = imag(previous_bound) + absolute_weight *
-                (projection_real_bound * projected_imag_bound +
-                 projection_imag_bound * projected_real_bound)
-            Q.error_bounds[m] = ComplexF64(real_bound, imag_bound)
+        for component in 1:3
+            field[offset + component] = polarization[component] * amplitude
         end
     end
+    smallest = min(smallest, _largest_component(field))
+    mul!(result, adjoint(Q.G_mat), field)
+    smallest = min(smallest, _largest_component(result))
 
-    term_count = _farfield_q_certificate_term_count(
-        Q.N, quadrature_count)
-    @inbounds for row in eachindex(result)
-        value = result[row]
-        bounds = Q.error_bounds[row]
-        if !isfinite(value) ||
-           !isfinite(bounds) ||
-           _matrixfree_complex_reduction_requires_exact(
-               value, real(bounds), imag(bounds), term_count)
-            return _farfield_q_product_checked!(result, Q, input, defer_exact)
-        end
+    # The arrays may have changed since the operator was built. Overflow shows in
+    # the result, and underflow leaves almost nothing of one of the three stages.
+    underflowed = smallest < _TINY_RESULT && !iszero(largest_input) &&
+        _farfield_q_has_extreme_operator_factor(Q.G_mat, Q.weights, Q.pol)
+    if underflowed || !all(isfinite, result)
+        return _farfield_q_product_checked!(result, Q, input, defer_exact)
     end
     return result
 end
@@ -506,9 +411,11 @@ function _farfield_q_scaled_product_precision(Q, input, alpha, beta, previous)
     return bits
 end
 
-function _q_validate_external_workspace(result, input, first, second, check_input)
-    (length(first) == length(result) && length(second) == length(result)) ||
-        throw(DimensionMismatch("Q product workspace lengths must match the output"))
+function _q_validate_external_workspace(
+        result, input, first, second, check_input,
+        second_length=length(result))
+    (length(first) == length(result) && length(second) == second_length) ||
+        throw(DimensionMismatch("Q product workspaces have the wrong lengths"))
     (Base.mightalias(first, second) ||
      Base.mightalias(result, first) || Base.mightalias(result, second) ||
      (check_input &&
@@ -519,14 +426,8 @@ function _q_validate_external_workspace(result, input, first, second, check_inpu
 end
 _q_validate_workspace_tree(::AbstractMatrix, result, input, check_input) = nothing
 _q_validate_workspace_tree(Q::FarFieldQMatrix, result, input, check_input) =
-    _q_validate_external_workspace(result,input,Q.work,Q.error_bounds,check_input)
-
-function _farfield_q_product!(
-        result::Vector{ComplexF64},
-        Q::FarFieldQMatrix,
-        input::AbstractVector{ComplexF64})
-    return _farfield_q_product_certified!(result, Q, input)
-end
+    _q_validate_external_workspace(
+        result,input,Q.work,Q.field,check_input,size(Q.G_mat,1))
 
 @noinline function _farfield_q_scaled_output_bigfloat(
         value::ComplexF64,
@@ -554,12 +455,13 @@ end
     end
 end
 
-@inline function _farfield_q_try_scaled_output(
+@inline function _farfield_q_scaled_output(
         value::ComplexF64,
         previous::ComplexF64,
         alpha_scale::Number,
         beta_scale::Number,
-        overwrite::Bool)
+        overwrite::Bool,
+        row::Int)
     needs_fallback =
         _farfield_q_scale_requires_exact(alpha_scale) ||
         _ieee_dense_extreme_factor(value, Float64) ||
@@ -568,36 +470,20 @@ end
          (_farfield_q_scale_requires_exact(beta_scale) ||
           _ieee_dense_extreme_factor(previous, Float64) ||
           _ieee_dense_extreme_factor(beta_scale, Float64)))
-    needs_fallback && return zero(ComplexF64), true
-    alpha_term = alpha_scale * value
-    if overwrite
-        converted = ComplexF64(alpha_term)
-        return converted, !isfinite(converted)
+    if !needs_fallback
+        alpha_term = alpha_scale * value
+        beta_term = overwrite ? zero(alpha_term) : beta_scale * previous
+        combined = alpha_term + beta_term
+        converted = ComplexF64(combined)
+        isfinite(converted) &&
+            (overwrite || !_scaled_sum_requires_exact(
+                alpha_term, beta_term, combined)) &&
+            return converted
     end
-    beta_term = beta_scale * previous
-    combined = alpha_term + beta_term
-    magnitude_sum =
-        max(abs(real(alpha_term)), abs(imag(alpha_term))) +
-        max(abs(real(beta_term)), abs(imag(beta_term)))
-    converted = ComplexF64(combined)
-    if isfinite(converted) && isfinite(magnitude_sum) &&
-       !_scaled_sum_requires_exact(alpha_term, beta_term, combined)
-        return converted, false
-    end
-    return converted, true
+    return _farfield_q_scaled_output_bigfloat(
+        value, previous, alpha_scale, beta_scale, overwrite, row)
 end
 
-@inline function _farfield_q_scaled_output(
-        value::ComplexF64, previous::ComplexF64,
-        alpha_scale::Number, beta_scale::Number,
-        overwrite::Bool, row::Int)
-    converted, requires_exact = _farfield_q_try_scaled_output(
-        value, previous, alpha_scale, beta_scale, overwrite)
-    return requires_exact ? _farfield_q_scaled_output_bigfloat(
-        value, previous, alpha_scale, beta_scale, overwrite, row) : converted
-end
-
-const _SUM_Q_PRODUCT_FALLBACK_PRECISION = 4608
 const _SUM_Q_SCALED_OUTPUT_FALLBACK_PRECISION = 4352
 
 struct SumQMatrix{A<:AbstractMatrix{ComplexF64},B<:AbstractMatrix{ComplexF64}} <: AbstractMatrix{ComplexF64}
@@ -627,7 +513,7 @@ function _q_collect_owned_storage!(reads,writes,seen,Q::FarFieldQMatrix)
     seen[Q] = nothing
     append!(reads,(Q.G_mat,Q.weights,Q.pol))
     Q.mask === nothing || push!(reads,Q.mask)
-    append!(writes,(Q.work,Q.error_bounds))
+    append!(writes,(Q.work,Q.field))
 end
 function _q_collect_owned_storage!(reads,writes,seen,Q::SumQMatrix)
     haskey(seen,Q) && return
@@ -695,36 +581,13 @@ Base.eltype(::SumQMatrix) = ComplexF64
 LinearAlgebra.ishermitian(Q::SumQMatrix) =
     LinearAlgebra.ishermitian(Q.A) && LinearAlgebra.ishermitian(Q.B)
 
-@noinline function _sum_q_entry_bigfloat(
-        value_a::ComplexF64,
-        value_b::ComplexF64,
-        row::Int,
-        column::Int)
-    return setprecision(BigFloat, _SUM_Q_PRODUCT_FALLBACK_PRECISION) do
-        total = Complex{BigFloat}(value_a) + Complex{BigFloat}(value_b)
-        converted = ComplexF64(total)
-        isfinite(converted) ||
-            throw(OverflowError(
-                "SumQMatrix entry is outside the representable " *
-                "ComplexF64 range at index ($row, $column)."))
-        return converted
-    end
-end
-
 function Base.getindex(Q::SumQMatrix, row::Int, column::Int)
-    value_a = Q.A[row, column]
-    value_b = Q.B[row, column]
-    combined = value_a + value_b
-    real_magnitude = abs(real(value_a)) + abs(real(value_b))
-    imag_magnitude = abs(imag(value_a)) + abs(imag(value_b))
-    if isfinite(combined) &&
-       isfinite(real_magnitude) &&
-       isfinite(imag_magnitude) &&
-       !_scaled_sum_requires_exact(value_a, value_b, combined)
-        return combined
-    end
-    return _sum_q_entry_bigfloat(
-        value_a, value_b, row, column)
+    combined = Q.A[row, column] + Q.B[row, column]
+    isfinite(combined) ||
+        throw(OverflowError(
+            "SumQMatrix entry is outside the representable " *
+            "ComplexF64 range at index ($row, $column)."))
+    return combined
 end
 
 @noinline function _sum_q_scaled_product_bigfloat!(
@@ -837,21 +700,18 @@ function _sum_q_child_products!(
     return all(isfinite, Q.work_a) && all(isfinite, Q.work_b)
 end
 
-@inline function _sum_q_matrix_has_extreme_factor(matrix::Matrix{ComplexF64})
-    return any(value -> _ieee_dense_extreme_factor(value, Float64), matrix)
-end
+@inline _sum_q_matrix_has_extreme_factor(matrix::Matrix{ComplexF64}) =
+    _outside_safe_scale(
+        _largest_component(matrix), _FARFIELD_Q_SAFE_INPUT_EXPONENT)
 
-@inline function _sum_q_matrix_has_extreme_factor(
-        matrix::SparseArrays.AbstractSparseMatrixCSC{ComplexF64})
-    return any(
-        value -> _ieee_dense_extreme_factor(value, Float64),
-        nonzeros(matrix))
-end
+@inline _sum_q_matrix_has_extreme_factor(
+        matrix::SparseArrays.AbstractSparseMatrixCSC{ComplexF64}) =
+    _outside_safe_scale(
+        _largest_component(nonzeros(matrix)), _FARFIELD_Q_SAFE_INPUT_EXPONENT)
 
+# Its product notices by itself when the arrays have changed.
 @inline _sum_q_matrix_has_extreme_factor(matrix::FarFieldQMatrix) =
-    matrix.extreme_operator_factor ||
-    _farfield_q_has_extreme_operator_factor(
-        matrix.G_mat, matrix.weights, matrix.pol)
+    matrix.extreme_operator_factor
 
 @inline function _sum_q_matrix_has_extreme_factor(matrix::SumQMatrix)
     return _sum_q_matrix_has_extreme_factor(matrix.A) ||
@@ -952,26 +812,11 @@ end
 _q_wide_product_row(Q::SumQMatrix, row, input) =
     _q_wide_product_row(Q.A,row,input)+_q_wide_product_row(Q.B,row,input)
 
-@inline function _sum_q_combination_requires_fallback(
-        first::ComplexF64, second::ComplexF64, combined::ComplexF64)
-    _scaled_sum_requires_exact(first, second, combined) && return true
-    @inbounds for component in 1:2
-        first_part = component == 1 ? real(first) : imag(first)
-        second_part = component == 1 ? real(second) : imag(second)
-        combined_part = component == 1 ? real(combined) : imag(combined)
-        magnitude = abs(first_part) + abs(second_part)
-        (!isfinite(magnitude) ||
-         (!iszero(magnitude) && abs(combined_part) < floatmin(Float64))) &&
-            return true
-    end
-    return false
-end
-
 @inline function _sum_q_requires_exact_product(
         Q::SumQMatrix, input::AbstractVector{ComplexF64})
-    any(value -> _ieee_dense_extreme_factor(value, Float64), input) &&
-        return true
-    return _sum_q_matrix_has_extreme_factor(Q.A) ||
+    return _outside_safe_scale(
+               _largest_component(input), _FARFIELD_Q_SAFE_INPUT_EXPONENT) ||
+           _sum_q_matrix_has_extreme_factor(Q.A) ||
            _sum_q_matrix_has_extreme_factor(Q.B)
 end
 
@@ -1020,41 +865,8 @@ function LinearAlgebra.mul!(result::AbstractVector{ComplexF64},
                             _sum_q_requires_exact_product(Q, xread) ||
                             !_sum_q_child_products!(Q, xread)
         if !fallback_required
-            @inbounds for row in eachindex(Q.work_a)
-                value_a = Q.work_a[row]
-                value_b = Q.work_b[row]
-                combined = value_a + value_b
-                real_magnitude = abs(real(value_a)) + abs(real(value_b))
-                imag_magnitude = abs(imag(value_a)) + abs(imag(value_b))
-                if !isfinite(combined) ||
-                   !isfinite(real_magnitude) ||
-                   !isfinite(imag_magnitude) ||
-                   _sum_q_combination_requires_fallback(
-                       value_a, value_b, combined)
-                    fallback_required = true
-                    break
-                end
-                Q.work_a[row] = combined
-            end
-        end
-
-        if !fallback_required
-            @inbounds for row in eachindex(Q.work_a)
-                converted, needs_exact = _farfield_q_try_scaled_output(
-                    Q.work_a[row],result[row],alpha_scale,beta_scale,overwrite)
-                if needs_exact
-                    if exact_entries_supported
-                        fallback_required = true
-                        break
-                    end
-                    # Opaque children expose their completed finite products.
-                    # Preserve that existing contract for wider Number scales
-                    # without requiring an unavailable child entry expansion.
-                    converted = _sum_q_scaled_output(
-                        Q.work_a[row],result[row],alpha_scale,beta_scale,overwrite,row)
-                end
-                Q.work_b[row] = converted
-            end
+            Q.work_a .+= Q.work_b
+            fallback_required = !all(isfinite, Q.work_a)
         end
         if fallback_required
             exact_entries_supported ||
@@ -1064,6 +876,12 @@ function LinearAlgebra.mul!(result::AbstractVector{ComplexF64},
             _sum_q_scaled_product_bigfloat!(
                 Q.work_b, Q, xread, result,
                 alpha_scale, beta_scale, overwrite)
+        else
+            @inbounds for row in eachindex(Q.work_a)
+                Q.work_b[row] = _sum_q_scaled_output(
+                    Q.work_a[row], result[row], alpha_scale,
+                    beta_scale, overwrite, row)
+            end
         end
         copyto!(result, Q.work_b)
     finally
@@ -1143,13 +961,13 @@ end
 function Base.getindex(Q::FarFieldQMatrix, m::Int, n::Int)
     1 <= m <= Q.N || throw(BoundsError(Q, (m, n)))
     1 <= n <= Q.N || throw(BoundsError(Q, (m, n)))
-    NΩ = length(Q.weights)
-    val = zero(ComplexF64)
-    @inbounds for q in 1:NΩ
-        if Q.mask !== nothing && !Q.mask[q]
-            continue
-        end
+    total = zero(ComplexF64)
+    largest_weight = largest_polarization = 0.0
+    largest_m = largest_n = 0.0
+    @inbounds for q in eachindex(Q.weights)
+        Q.mask !== nothing && !Q.mask[q] && continue
         offset = 3 * (q - 1)
+        weight = Q.weights[q]
         polarization = SVector{3,ComplexF64}(
             Q.pol[1, q], Q.pol[2, q], Q.pol[3, q])
         radiation_m = SVector{3,ComplexF64}(
@@ -1160,46 +978,21 @@ function Base.getindex(Q::FarFieldQMatrix, m::Int, n::Int)
             Q.G_mat[offset + 1, n],
             Q.G_mat[offset + 2, n],
             Q.G_mat[offset + 3, n])
-        projection_m, projection_m_requires_exact =
-            _farfield_q_projection_checked(
-                polarization, radiation_m)
-        projection_m_requires_exact &&
-            return _farfield_q_entry_bigfloat(Q, m, n)
-        contribution = if m == n
-            projection_squared = abs2(projection_m)
-            ((!iszero(projection_m) && iszero(projection_squared)) ||
-             (!iszero(projection_squared) &&
-              projection_squared < floatmin(Float64))) &&
-                return _farfield_q_entry_bigfloat(Q, m, n)
-            weighted_squared = Q.weights[q] * projection_squared
-            (!isfinite(weighted_squared) ||
-             (!iszero(Q.weights[q]) && !iszero(projection_squared) &&
-              iszero(weighted_squared))) &&
-                return _farfield_q_entry_bigfloat(Q, m, n)
-            ComplexF64(weighted_squared)
-        else
-            projection_n, projection_n_requires_exact =
-                _farfield_q_projection_checked(
-                    polarization, radiation_n)
-            projection_n_requires_exact &&
-                return _farfield_q_entry_bigfloat(Q, m, n)
-            weighted_projection = Q.weights[q] * conj(projection_m)
-            _farfield_q_product_requires_exact(
-                Q.weights[q], conj(projection_m), weighted_projection) &&
-                return _farfield_q_entry_bigfloat(Q, m, n)
-            product = weighted_projection * projection_n
-            _farfield_q_product_requires_exact(
-                weighted_projection, projection_n, product) &&
-                return _farfield_q_entry_bigfloat(Q, m, n)
-            product
-        end
-        next_val = val + contribution
-        (!isfinite(next_val) ||
-         _scaled_sum_requires_exact(val, contribution, next_val)) &&
-            return _farfield_q_entry_bigfloat(Q, m, n)
-        val = next_val
+        total += weight * (dot(radiation_m, polarization) *
+                           dot(polarization, radiation_n))
+        largest_weight = _larger(largest_weight, abs(weight))
+        largest_polarization = _larger(
+            largest_polarization, _largest_component(polarization))
+        largest_m = _larger(largest_m, _largest_component(radiation_m))
+        largest_n = _larger(largest_n, _largest_component(radiation_n))
     end
-    return isfinite(val) ? val : _farfield_q_entry_bigfloat(Q, m, n)
+    extreme = false
+    for largest in (largest_weight, largest_polarization, largest_m, largest_n)
+        extreme |= _outside_safe_scale(
+            largest, _FARFIELD_Q_SAFE_FACTOR_EXPONENT)
+    end
+    return extreme || !isfinite(total) ?
+           _farfield_q_entry_bigfloat(Q, m, n) : total
 end
 
 function LinearAlgebra.mul!(result::AbstractVector{ComplexF64},
@@ -1216,8 +1009,7 @@ function LinearAlgebra.mul!(result::AbstractVector{ComplexF64},
                             beta_scale::Number)
     length(result) == Q.N || throw(DimensionMismatch("result length $(length(result)) != $(Q.N)"))
     length(I_coeffs) == Q.N || throw(DimensionMismatch("input length $(length(I_coeffs)) != $(Q.N)"))
-    _q_validate_external_workspace(
-        result,I_coeffs,Q.work,Q.error_bounds,!iszero(alpha_scale))
+    _q_validate_workspace_tree(Q,result,I_coeffs,!iszero(alpha_scale))
     if iszero(alpha_scale)
         if iszero(beta_scale)
             fill!(result, zero(ComplexF64))
@@ -1240,32 +1032,22 @@ function LinearAlgebra.mul!(result::AbstractVector{ComplexF64},
     overwrite = iszero(beta_scale)
     lock(Q.work_lock)
     try
-        requires_exact = _farfield_q_scale_requires_exact(alpha_scale) ||
-            (!overwrite && _farfield_q_scale_requires_exact(beta_scale))
-        # Defer exceptional products until alpha and beta can join the same
-        # wide reduction; an unscaled Q*x may overflow or round to zero.
-        requires_exact || (requires_exact =
-            _farfield_q_product_certified!(Q.work, Q, input_read, Val(true)) === false)
-        if !requires_exact
-            @inbounds for m in eachindex(result)
-                converted, needs_exact = _farfield_q_try_scaled_output(
-                    Q.work[m], result[m], alpha_scale, beta_scale, overwrite)
-                if needs_exact
-                    requires_exact = true
-                    break
-                end
-                Q.error_bounds[m] = converted
-            end
-        end
-        if requires_exact
+        # Products outside the Float64 range join alpha and beta in one wide
+        # reduction, because Q*x alone may overflow or round to zero.
+        if _farfield_q_scale_requires_exact(alpha_scale) ||
+           (!overwrite && _farfield_q_scale_requires_exact(beta_scale)) ||
+           _farfield_q_product!(Q.work, Q, input_read, Val(true)) === false
             _farfield_q_product_bigfloat!(
                 Q.work, Q, input_read, alpha_scale, beta_scale, result)
-            copyto!(result, Q.work)
         else
-            # Reuse the no-longer-needed certificate buffer so failure never
-            # leaves a partially scaled user output, including aliased input.
-            copyto!(result, Q.error_bounds)
+            @inbounds for m in eachindex(result)
+                Q.work[m] = _farfield_q_scaled_output(
+                    Q.work[m], result[m], alpha_scale,
+                    beta_scale, overwrite, m)
+            end
         end
+        # A failure above leaves the output of the caller untouched.
+        copyto!(result, Q.work)
     finally
         unlock(Q.work_lock)
     end
@@ -1293,121 +1075,6 @@ end
     return result
 end
 
-@inline function _q_neumaier_add(
-        total::Float64, correction::Float64, value::Float64)
-    combined = total + value
-    if abs(total) >= abs(value)
-        correction += (total - combined) + value
-    else
-        correction += (value - combined) + total
-    end
-    return combined, correction
-end
-
-function _farfield_q_entry_compensated(
-        projections::Matrix{ComplexF64},
-        weights::Vector{Float64},
-        mask,
-        row::Int,
-        column::Int)
-    real_total = 0.0
-    real_correction = 0.0
-    imag_total = 0.0
-    imag_correction = 0.0
-    @inbounds for q in eachindex(weights)
-        mask !== nothing && !mask[q] && continue
-        row_projection = conj(projections[q, row])
-        weighted_projection = weights[q] * row_projection
-        _farfield_q_product_requires_exact(
-            weights[q], row_projection, weighted_projection) &&
-            return zero(ComplexF64), true
-        contribution = weighted_projection * projections[q, column]
-        _farfield_q_product_requires_exact(
-            weighted_projection, projections[q, column], contribution) &&
-            return zero(ComplexF64), true
-        real_total, real_correction = _q_neumaier_add(
-            real_total, real_correction, real(contribution))
-        imag_total, imag_correction = _q_neumaier_add(
-            imag_total, imag_correction, imag(contribution))
-        (isfinite(real_total) && isfinite(real_correction) &&
-         isfinite(imag_total) && isfinite(imag_correction)) ||
-            return zero(ComplexF64), true
-    end
-    value = ComplexF64(
-        real_total + real_correction,
-        imag_total + imag_correction,
-    )
-    return value, !isfinite(value)
-end
-
-function _build_q_from_projections!(
-        result::Matrix{ComplexF64},
-        projections::Matrix{ComplexF64},
-        weighted_projections::Matrix{ComplexF64},
-        G_mat::Matrix{ComplexF64},
-        weights::Vector{Float64},
-        pol::Matrix{ComplexF64},
-        mask,
-        N::Int)
-    active_terms = 0
-    @inbounds for q in eachindex(weights)
-        active = mask === nothing || mask[q]
-        active_terms += active && !iszero(weights[q])
-        weight = active ? weights[q] : 0.0
-        for column in 1:N
-            weighted_projections[q, column] =
-                weight * projections[q, column]
-        end
-    end
-    mul!(result, adjoint(projections), weighted_projections)
-
-    # BLAS handles the ordinary O(N²NΩ) product. Recompute an entry when one
-    # component is small enough to have lost a cancellation-sensitive product.
-    # The diagonal supplies a Cauchy-Schwarz bound without another NΩ×N
-    # workspace or a second matrix product.
-    column_has_real = falses(N)
-    column_has_imag = falses(N)
-    @inbounds for column in 1:N, q in eachindex(weights)
-        mask !== nothing && !mask[q] && continue
-        projection = projections[q, column]
-        column_has_real[column] |= !iszero(real(projection))
-        column_has_imag[column] |= !iszero(imag(projection))
-    end
-    error_factor = min(1.0, 32eps(Float64) * max(active_terms, 1))
-    @inbounds for column in 1:N
-        column_norm = sqrt(max(real(result[column, column]), 0.0))
-        for row in 1:column
-            value = result[row, column]
-            row_norm = sqrt(max(real(result[row, row]), 0.0))
-            magnitude_bound = row_norm * column_norm
-            real_component_possible =
-                (column_has_real[row] && column_has_real[column]) ||
-                (column_has_imag[row] && column_has_imag[column])
-            imag_component_possible =
-                (column_has_real[row] && column_has_imag[column]) ||
-                (column_has_imag[row] && column_has_real[column])
-            component_requires_check = row != column &&
-                !iszero(magnitude_bound) &&
-                ((real_component_possible &&
-                  abs(real(value)) <= error_factor * magnitude_bound) ||
-                 (imag_component_possible &&
-                  abs(imag(value)) <= error_factor * magnitude_bound))
-            if !isfinite(value) ||
-               component_requires_check
-                value, requires_exact = _farfield_q_entry_compensated(
-                    projections, weights, mask, row, column)
-                requires_exact &&
-                    (value = _farfield_q_entry_bigfloat_arrays(
-                        G_mat, weights, pol, mask, row, column))
-            end
-            row == column && (value = ComplexF64(real(value), 0.0))
-            result[row, column] = value
-            result[column, row] = conj(value)
-        end
-    end
-    return result
-end
-
 """
     build_Q(G_mat, grid, pol;
             mask=nothing,
@@ -1428,34 +1095,24 @@ function build_Q(
         mask=nothing,
         max_work_bytes::Integer=_default_max_dense_payload_bytes())
     NΩ, N = _validate_q_inputs(G_mat, grid, pol, mask)
-    projection_bytes = _checked_array_payload_bytes(
-        ComplexF64, NΩ, N; label="build_Q projection workspace")
+    active_count = mask === nothing ? NΩ : count(mask)
     matrix_bytes = _checked_array_payload_bytes(
         ComplexF64, N, N; label="build_Q output matrix")
     checked_products = _farfield_q_has_extreme_operator_factor(
         G_mat, grid.w, pol)
-    # The checked path snapshots an optional mask in a BitVector-backed
-    # FarFieldQMatrix while it fills the dense result.  Charge the chunk array
-    # as simultaneous workspace; otherwise a limit equal to the output alone
-    # silently permits extra operation-owned storage.
-    mask_copy_bytes = checked_products && mask !== nothing ?
+    # The checked path copies the mask, the ordinary path stores the projections.
+    workspace_bytes = if !checked_products
+        _checked_array_payload_bytes(
+            ComplexF64, active_count, N; label="build_Q projection workspace")
+    elseif mask !== nothing
         _checked_array_payload_bytes(
             UInt64, cld(NΩ, 8sizeof(UInt64));
-            label="build_Q checked mask workspace") : 0
-    weighted_projection_bytes = checked_products ? 0 : projection_bytes
-    component_flag_bytes = checked_products ? 0 :
-        _checked_array_payload_bytes(
-            UInt64, 2, cld(N, 8sizeof(UInt64));
-            label="build_Q component-flag workspace")
+            label="build_Q checked mask workspace")
+    else
+        0
+    end
     work_bytes = try
-        checked_products ?
-            Base.Checked.checked_add(matrix_bytes, mask_copy_bytes) :
-            Base.Checked.checked_add(
-                Base.Checked.checked_add(
-                    Base.Checked.checked_add(
-                        projection_bytes, weighted_projection_bytes),
-                    component_flag_bytes),
-                matrix_bytes)
+        Base.Checked.checked_add(matrix_bytes, workspace_bytes)
     catch err
         err isa OverflowError || rethrow()
         throw(ArgumentError("build_Q raw-work estimate overflows Int"))
@@ -1463,41 +1120,25 @@ function build_Q(
     _enforce_payload_limit(
         work_bytes, max_work_bytes,
         "build_Q dense output and workspace", "max_work_bytes")
-    if checked_products
-        return _build_q_checked(
-            G_mat, grid.w, pol, mask, N)
-    end
+    checked_products && return _build_q_checked(
+        G_mat, grid.w, pol, mask, N)
 
-    # Compute scalar projections: y_q_n = p†(r̂_q) · g_n(r̂_q)
-    # y is (NΩ, N)
-    y = zeros(ComplexF64, NΩ, N)
-    projection_requires_exact = false
-    for q in 1:NΩ
-        if mask !== nothing && !mask[q]
-            continue
+    # Q = Y'Y with the projections Y_qn = sqrt(w_q) p_q'g_n.
+    weight_roots = sqrt.(grid.w)
+    projections = Matrix{ComplexF64}(undef, active_count, N)
+    @inbounds for n in 1:N
+        row = 0
+        for q in 1:NΩ
+            mask !== nothing && !mask[q] && continue
+            row += 1
+            offset = 3 * (q - 1)
+            projections[row, n] = weight_roots[q] * (
+                conj(pol[1, q]) * G_mat[offset + 1, n] +
+                conj(pol[2, q]) * G_mat[offset + 2, n] +
+                conj(pol[3, q]) * G_mat[offset + 3, n])
         end
-        p = SVector{3,ComplexF64}(pol[1, q], pol[2, q], pol[3, q])  # avoid slice alloc
-        idx = 3 * (q - 1)
-        for n in 1:N
-            gn = SVector{3,ComplexF64}(G_mat[idx+1, n], G_mat[idx+2, n], G_mat[idx+3, n])
-            projection, requires_exact =
-                _farfield_q_projection_checked(p, gn)
-            if requires_exact
-                projection_requires_exact = true
-                break
-            end
-            y[q, n] = projection
-        end
-        projection_requires_exact && break
     end
-
-    # Q_mn = Σ_q w_q conj(y_qm) y_qn.
-    Q = zeros(ComplexF64, N, N)
-    projection_requires_exact &&
-        return _build_q_checked(G_mat, grid.w, pol, mask, N)
-    weighted_y = similar(y)
-    return _build_q_from_projections!(
-        Q, y, weighted_y, G_mat, grid.w, pol, mask, N)
+    return projections' * projections
 end
 
 """
@@ -1511,21 +1152,6 @@ function build_Q_operator(G_mat::Matrix{ComplexF64}, grid::SphGrid,
     _, N = _validate_q_inputs(G_mat, grid, pol, mask)
     mask_copy = mask === nothing ? nothing : BitVector(mask)
     return FarFieldQMatrix(G_mat, copy(grid.w), pol, mask_copy, N)
-end
-
-@noinline function _farfield_q_apply_bigfloat!(
-        result::Vector{ComplexF64},
-        G_mat::Matrix{ComplexF64},
-        weights::Vector{Float64},
-        pol::Matrix{ComplexF64},
-        mask,
-        N::Int,
-        input::Vector{ComplexF64})
-    mask_copy = mask === nothing ? nothing : BitVector(mask)
-    operator = FarFieldQMatrix(
-        G_mat, weights, pol, mask_copy, N,
-        result, ComplexF64[], ReentrantLock(), true)
-    return _farfield_q_product_bigfloat!(result, operator, input)
 end
 
 """
@@ -1546,100 +1172,70 @@ function apply_Q(G_mat::Matrix{ComplexF64}, grid::SphGrid,
             "I_coeffs must contain only finite values"))
 
     result = zeros(ComplexF64, N)
-    extreme_operator_factor =
-        _farfield_q_has_extreme_operator_factor(
-            G_mat, grid.w, pol)
-    if extreme_operator_factor ||
-       any(_farfield_q_extreme_factor, I_coeffs)
-        mask_copy = mask === nothing ? nothing : BitVector(mask)
-        operator = FarFieldQMatrix(
-            G_mat, grid.w, pol, mask_copy, N,
-            result, ComplexF64[], ReentrantLock(),
-            extreme_operator_factor)
-        return _farfield_q_product!(
-            result, operator, I_coeffs)
+    operator = FarFieldQMatrix(
+        G_mat, grid.w, pol,
+        mask === nothing ? nothing : BitVector(mask), N,
+        result, zeros(ComplexF64, 3NΩ), ReentrantLock(),
+        _farfield_q_has_extreme_operator_factor(G_mat, grid.w, pol))
+    return _farfield_q_product!(result, operator, I_coeffs)
+end
+
+"""
+    pol_copolar(grid, direction, polarization)
+
+Co-polar far-field vectors of a beam around `direction`. `polarization` is the
+field vector at the centre of the beam, and only its part across `direction`
+counts. It may be complex, for example for circular polarization. A rotation
+along the great circle from `direction` carries it to every direction of the grid
+(Ludwig's third definition). The result is regular everywhere except opposite to
+`direction`.
+
+For the cross-polar component, pass `cross(direction, polarization)`. Returns a
+`(3, NΩ)` complex matrix of unit vectors.
+
+# Example: x-polarized beam along z
+```julia
+pol = pol_copolar(grid, Vec3(0, 0, 1), Vec3(1, 0, 0))
+```
+"""
+function pol_copolar(grid::SphGrid, direction::Vec3,
+                     polarization::SVector{3,<:Number})
+    NΩ = _validate_sph_grid(grid)
+    all(isfinite, direction) && !all(iszero, direction) ||
+        throw(ArgumentError("direction must be finite and nonzero, got $direction"))
+    all(isfinite, polarization) && !all(iszero, polarization) ||
+        throw(ArgumentError(
+            "polarization must be finite and nonzero, got $polarization"))
+    d = direction / maximum(abs, direction)
+    d /= norm(d)
+    p = SVector{3,ComplexF64}(
+        polarization / maximum(x -> max(abs(real(x)), abs(imag(x))), polarization))
+    p -= dot(d, p) * d
+    norm(p) > 1e-12 ||
+        throw(ArgumentError(
+            "polarization $polarization points along the direction $direction"))
+    p /= norm(p)
+
+    pol = Matrix{ComplexF64}(undef, 3, NΩ)
+    @inbounds for q in 1:NΩ
+        r = Vec3(grid.rhat[1, q], grid.rhat[2, q], grid.rhat[3, q])
+        r /= norm(r)
+        total = d + r
+        # Opposite to `direction` every rotation ends at another vector.
+        value = dot(total, total) < 1e-24 ? p :
+            p - (2 * dot(r, p) / dot(total, total)) * total
+        pol[1, q], pol[2, q], pol[3, q] = value
     end
-    fallback_required = false
-    for q in 1:NΩ
-        if mask !== nothing && !mask[q]
-            continue
-        end
-        p = SVector{3,ComplexF64}(
-            pol[1, q], pol[2, q], pol[3, q])
-        wq = grid.w[q]
-
-        # Compute y_q = p† · E∞(r̂_q) = Σ_n I_n (p† · g_n)
-        yq = zero(ComplexF64)
-        for n in 1:N
-            idx = 3 * (q - 1)
-            gn = SVector{3,ComplexF64}(G_mat[idx+1, n], G_mat[idx+2, n], G_mat[idx+3, n])
-            projection, projection_requires_exact =
-                _farfield_q_projection_checked(p, gn)
-            if projection_requires_exact
-                fallback_required = true
-                break
-            end
-            term = projection * I_coeffs[n]
-            if _farfield_q_product_requires_exact(
-                    projection, I_coeffs[n], term)
-                fallback_required = true
-                break
-            end
-            next_yq = yq + term
-            if !isfinite(next_yq) ||
-               _scaled_sum_requires_exact(yq, term, next_yq)
-                fallback_required = true
-                break
-            end
-            yq = next_yq
-        end
-        fallback_required && break
-
-        # Accumulate: (Q*I)_m += w_q conj(p†·g_m) y_q
-        for m in 1:N
-            idx = 3 * (q - 1)
-            gm = SVector{3,ComplexF64}(G_mat[idx+1, m], G_mat[idx+2, m], G_mat[idx+3, m])
-            projection, projection_requires_exact =
-                _farfield_q_projection_checked(p, gm)
-            if projection_requires_exact
-                fallback_required = true
-                break
-            end
-            weighted_projection = wq * conj(projection)
-            if _farfield_q_product_requires_exact(
-                    wq, conj(projection), weighted_projection)
-                fallback_required = true
-                break
-            end
-            contribution = weighted_projection * yq
-            if _farfield_q_product_requires_exact(
-                    weighted_projection, yq, contribution)
-                fallback_required = true
-                break
-            end
-            next_result = result[m] + contribution
-            if !isfinite(next_result) ||
-               _scaled_sum_requires_exact(
-                   result[m], contribution, next_result)
-                fallback_required = true
-                break
-            end
-            result[m] = next_result
-        end
-        fallback_required && break
-    end
-
-    fallback_required && return _farfield_q_apply_bigfloat!(
-        result, G_mat, grid.w, pol, mask, N, I_coeffs)
-
-    return result
+    return pol
 end
 
 """
     pol_linear_x(grid)
 
-Generate x-polarized far-field polarization vectors (θ̂ component for
-broadside radiation along z).
+Unit vectors `θ̂` of all directions of the grid. In the xz plane, `θ̂` is the
+direction of an x-polarized far field. Close to the z axis, `θ̂` turns with the
+azimuth angle, so a cone around the axis collects half of the power of any linear
+polarization. Use `pol_copolar` for such beams.
 Returns (3, NΩ) complex matrix.
 """
 function pol_linear_x(grid::SphGrid)
@@ -1658,9 +1254,9 @@ end
 """
     pol_linear_y(grid)
 
-Generate the orthogonal far-field polarization vectors (`φ̂` component), which
-correspond to y-polarized broadside radiation and the TE/s-polarized basis for
-the common `φ = 0` incidence plane in periodic workflows.
+Unit vectors `φ̂` of all directions of the grid. In the xz plane, `φ̂` is the
+direction of a y-polarized far field and of the TE (s) polarization of waves
+that are incident in this plane. Close to the z axis, use `pol_copolar`.
 Returns `(3, NΩ)` complex matrix.
 """
 function pol_linear_y(grid::SphGrid)

@@ -126,18 +126,23 @@ Z_{\text{eff}} I = \text{rhs}_{\text{eff}}.
 Adjoint solve (`solve_adjoint`):
 
 ```math
-Z_{\text{eff}}^{\dagger} \lambda = Q I.
+Z_{\text{eff}}^{\dagger} \mu = Q I.
 ```
 
-For impedance gradients, if left preconditioning is active, use transformed
-patch blocks:
+With left preconditioning, $Z_{\text{eff}} = M^{-1} Z_{\text{reg}}$, so
+$\lambda = M^{-\dagger}\mu$ is the adjoint solution of $Z_{\text{reg}}$. Two
+forms give the same impedance gradient:
 
 ```julia
+# Original patch matrices with the adjoint solution mapped back
+g = gradient_impedance(Mp, I, fac' \ mu; reactive=false)
+
+# Transformed patch matrices, one dense N x N matrix per patch
 Mp_eff, _ = transform_patch_matrices(Mp; preconditioner_factor=fac)
-g = gradient_impedance(Mp_eff, I, lambda; reactive=false)
+g = gradient_impedance(Mp_eff, I, mu; reactive=false)
 ```
 
-This matches the implementation pattern in `optimize_lbfgs`.
+`optimize_lbfgs` and `optimize_directivity` use the first form.
 
 ---
 
@@ -209,11 +214,11 @@ Z_eff, rhs_eff, fac = prepare_conditioned_system(
 # Forward / adjoint
 I_coeffs = solve_forward(Z_eff, rhs_eff; solver=:direct)
 Q = Matrix{ComplexF64}(LinearAlgebra.I, rwg.nedges, rwg.nedges)
-lambda = solve_adjoint(Z_eff, Q, I_coeffs; solver=:direct)
+mu = solve_adjoint(Z_eff, Q, I_coeffs; solver=:direct)
 
-# Gradient with transformed patch matrices (if left preconditioning active)
-Mp_eff, _ = transform_patch_matrices(Mp; preconditioner_factor=fac)
-g = gradient_impedance(Mp_eff, I_coeffs, lambda; reactive=false)
+# Gradient; without left preconditioning fac is nothing and mu needs no mapping
+lambda = fac === nothing ? mu : fac' \ mu
+g = gradient_impedance(Mp, I_coeffs, lambda; reactive=false)
 ```
 
 ### GMRES variant with near-field preconditioner
@@ -225,7 +230,7 @@ nf = build_nearfield_preconditioner(Z_eff, mesh, rwg, 0.05;
 I_gmres = solve_forward(Z_eff, rhs_eff;
     solver=:gmres, preconditioner=nf, gmres_tol=1e-8, gmres_maxiter=300)
 
-lambda_gmres = solve_adjoint(Z_eff, Q, I_gmres;
+mu_gmres = solve_adjoint(Z_eff, Q, I_gmres;
     solver=:gmres, preconditioner=nf, gmres_tol=1e-8, gmres_maxiter=300)
 ```
 
@@ -239,8 +244,8 @@ lambda_gmres = solve_adjoint(Z_eff, Q, I_gmres;
 - Using conditioned forward solve but unconditioned adjoint solve
   - causes gradient mismatch.
 
-- Using raw `Mp` with preconditioned `Z_eff`
-  - gradient should use `Mp_eff = M^{-1} Mp` via `transform_patch_matrices`.
+- Using `Mp` together with the adjoint solution `mu` of a preconditioned `Z_eff`
+  - combine `Mp` with `fac' \ mu`, or `mu` with `transform_patch_matrices`.
 
 - Confusing matrix-level and Krylov preconditioners
   - `preconditioner_M` in `prepare_conditioned_system` is not the same as
@@ -270,7 +275,7 @@ lambda_gmres = solve_adjoint(Z_eff, Q, I_gmres;
 - [ ] Select matrix-level preconditioning via `select_preconditioner`.
 - [ ] Build `(Z_eff, rhs_eff, fac)` with `prepare_conditioned_system`.
 - [ ] Use the same `Z_eff` in `solve_forward` and `solve_adjoint`.
-- [ ] Use `transform_patch_matrices` before `gradient_impedance` when left preconditioning is active.
+- [ ] With left preconditioning, pass `Mp` and `fac' \ mu` to `gradient_impedance`.
 - [ ] Distinguish matrix-level conditioning from GMRES near-field preconditioning.
 
 ---

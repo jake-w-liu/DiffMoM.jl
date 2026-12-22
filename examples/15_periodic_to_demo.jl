@@ -105,10 +105,12 @@ for i in prop_idx_pec
     println("    ($(m.m),$(m.n)): R = $(round(R_pec[i], sigdigits=4)), |R| = $(round(abs(R_pec[i]), sigdigits=4))")
 end
 
-# Power balance for PEC with explicit Floquet transmission extraction
+# Power balance for PEC with explicit Floquet transmission extraction. The
+# amplitude vectors contain both polarizations of each order.
 Z_pen_pec = assemble_Z_penalty(Mt, rho_bar_pec, config)
-pb_pec = power_balance(Vector{ComplexF64}(I_pec), Z_pen_pec, dx_cell * dy_cell, k, modes_pec, R_pec;
-                       transmission=:floquet)
+_, R_vec_pec = reflection_coefficient_vectors(mesh, rwg, Vector{ComplexF64}(I_pec), k, lattice; E0=1.0)
+pb_pec = power_balance(Vector{ComplexF64}(I_pec), Z_pen_pec, dx_cell * dy_cell, k, modes_pec, R_vec_pec;
+                       transmission=:floquet, pol=pol_inc)
 println("  Power balance (PEC): P_refl/P_inc=$(round(100*pb_pec.refl_frac, digits=1))%, " *
         "P_abs/P_inc=$(round(100*pb_pec.abs_frac, digits=1))%, " *
         "P_trans/P_inc=$(round(100*pb_pec.trans_frac, digits=1))%, " *
@@ -433,8 +435,9 @@ println("  Saved: $(joinpath(DATA_DIR, "results_r00_angle_sweep.csv"))")
 # ═══════════════════════════════════════════════════════════════════════════
 
 println("\n▸ Power Balance Analysis")
-pb_opt = power_balance(Vector{ComplexF64}(I_opt), Z_pen_opt, dx_cell * dy_cell, k, modes_opt, R_opt;
-                       transmission=:floquet)
+_, R_vec_opt = reflection_coefficient_vectors(mesh, rwg, Vector{ComplexF64}(I_opt), k, lattice; E0=1.0)
+pb_opt = power_balance(Vector{ComplexF64}(I_opt), Z_pen_opt, dx_cell * dy_cell, k, modes_opt, R_vec_opt;
+                       transmission=:floquet, pol=pol_inc)
 
 println("  PEC:       P_refl/P_inc=$(round(100*pb_pec.refl_frac, digits=1))%, " *
         "P_abs/P_inc=$(round(100*pb_pec.abs_frac, digits=1))%, " *
@@ -556,7 +559,7 @@ fig1a = plot_scatter(
     mode="lines+markers", legend="|ΔG(N) − ΔG(ref)|",
     marker_size=8,
     xlabel="Truncation order N", ylabel="Error vs reference",
-    yscale="log", yrange=[-16, 0],
+    yscale="log",
     title="(a) Ewald convergence",
     width=500, height=380, fontsize=14)
 savefig(fig1a, joinpath(FIG_DIR, "fig_results_ewald_convergence.pdf"))

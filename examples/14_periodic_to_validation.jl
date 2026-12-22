@@ -97,7 +97,7 @@ fig_conv = plot_scatter(
     title="Ewald Convergence (d = λ/2)",
     xlabel="Truncation order N",
     ylabel="Error vs reference",
-    yscale="log", yrange=[-16, 0],
+    yscale="log",
     width=500, height=400, fontsize=12)
 savefig(fig_conv, joinpath(FIG_DIR, "heuristic_ewald_convergence.pdf"))
 println("  Saved: $(joinpath(FIG_DIR, "heuristic_ewald_convergence.pdf"))")
@@ -343,7 +343,7 @@ fig_ei = let
         title="E-Independence: Non-Wood Tolerance vs Wood Anomaly",
         xlabel="d / λ",
         ylabel="max |ΔG(E) - ΔG(E_min)| / |ΔG(E_min)|",
-        yscale="log", yrange=[-16, 0],
+        yscale="log",
         width=550, height=400, fontsize=12)
 end
 savefig(fig_ei, joinpath(FIG_DIR, "heuristic_E_independence.pdf"))

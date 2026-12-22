@@ -81,10 +81,14 @@ Only basis functions supported on triangle `t` contribute to `M_t`.
 Assemble the density penalty matrix:
 
 ```
-Z_penalty = sum_t (1 - rho_bar[t]^p) * Z_max * M_t
+Z_penalty = -sum_t (1 - rho_bar[t]^p) * Z_max * M_t
 ```
 
-with `p = config.p`, `Z_max = config.Z_max`.
+with `p = config.p`, `Z_max = config.Z_max`. Triangle `t` is a sheet of
+impedance `(1 - rho_bar[t]^p) * Z_max`. The minus sign is that of
+`assemble_Z_impedance`, because the EFIE matrix tests the scattered field and
+`E_inc + E_sca = Z_s J` holds on the sheet. A `Z_max` with positive real part
+absorbs power, and a positive imaginary part is inductive.
 
 **Parameters:**
 
@@ -99,7 +103,7 @@ with `p = config.p`, `Z_max = config.Z_max`.
 
 Behavior:
 - `rho_bar[t] = 1`: no penalty on triangle `t`.
-- `rho_bar[t] = 0`: maximum penalty `Z_max * M_t`.
+- `rho_bar[t] = 0`: maximum penalty `-Z_max * M_t`.
 
 The density count must equal the mass-matrix count, all mass matrices must
 have one common square shape, and every density must be finite and lie in
@@ -112,7 +116,7 @@ have one common square shape, and every density must be finite and lie in
 Derivative of the penalty matrix with respect to one projected density:
 
 ```
-dZ/drho_bar[t] = -p * rho_bar[t]^(p-1) * Z_max * M_t
+dZ/drho_bar[t] = p * rho_bar[t]^(p-1) * Z_max * M_t
 ```
 
 **Parameters:**

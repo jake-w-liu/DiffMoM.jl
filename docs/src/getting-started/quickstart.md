@@ -86,7 +86,7 @@ quadrature error).
 ## 4) Build a Directional Objective Quickly
 
 ```julia
-pol_ff = pol_linear_x(grid)
+pol_ff = pol_copolar(grid, Vec3(0.0, 0.0, 1.0), Vec3(1.0, 0.0, 0.0))   # x-polarized beam along z
 mask = cap_mask(grid; theta_max=30 * π / 180)
 Q = build_Q(Gmat, grid, pol_ff; mask=mask)
 J = compute_objective(I, Q)   # J = real(I' * Q * I)

@@ -20,7 +20,7 @@ After this chapter, you should be able to:
 
 1. Understand why the Rayleigh small-sphere limit is the right analytical benchmark for local electric fields.
 2. Reproduce the benchmark for `compute_nearfield` and `compute_total_field`.
-3. Interpret the expected error envelope for the MoM solution versus the analytical dipole-limit model.
+3. Tell the error of the mesh from the error of the analytical dipole model.
 4. Distinguish near-/total-field validation from far-field/RCS validation.
 5. Use the example outputs and plots to diagnose local-field regressions.
 
@@ -37,8 +37,8 @@ The benchmark uses an electrically small PEC sphere with
 - free-space wavelength `λ0 ≈ 2.998 m`
 - size parameter `ka ≈ 0.0419`
 
-This satisfies `ka << 1`, so the sphere response is well approximated by the
-Rayleigh electric-dipole limit.
+This satisfies `ka << 1`, so the scattered field is well approximated by the
+field of an electric and a magnetic dipole at the center of the sphere.
 
 ### 1.2 Analytical Fields
 
@@ -48,15 +48,31 @@ The incident field is an exact plane wave:
 \mathbf E^{\mathrm{inc}}(\mathbf r) = \mathbf p E_0 e^{-i \mathbf k \cdot \mathbf r}.
 ```
 
-The scattered field is approximated by the electric field of an induced dipole
-moment
+The scattered field is approximated by the electric field of the two induced
+dipole moments
 
 ```math
-\mathbf p_{\mathrm{eq}} = 4 \pi \epsilon_0 a^3 E_0 \, \hat{\mathbf p}.
+\mathbf p_{\mathrm{eq}} = 4 \pi \epsilon_0 a^3 E_0 \, \hat{\mathbf p},
+\qquad
+\mathbf m_{\mathrm{eq}} = -\frac{2 \pi a^3}{\eta_0}\, \hat{\mathbf k} \times E_0 \hat{\mathbf p}.
 ```
 
-The example evaluates the dipole field in full vector form, including the
-`1/R^3`, `1/R^2`, and `1/R` terms. The total field is then
+With the unit vector `\hat{\mathbf r}` to the observation point at the distance
+`r`, the scattered field for the time factor `e^{+i\omega t}` is
+
+```math
+\mathbf E^{\mathrm{sca}}(\mathbf r) = \frac{e^{-ikr}}{4\pi r} \left\{
+\frac{1}{\epsilon_0}\left[
+k^2 (\hat{\mathbf r}\times\mathbf p_{\mathrm{eq}})\times\hat{\mathbf r}
++ \bigl(3\hat{\mathbf r}(\hat{\mathbf r}\cdot\mathbf p_{\mathrm{eq}})-\mathbf p_{\mathrm{eq}}\bigr)
+\left(\frac{1}{r^2}+\frac{ik}{r}\right)\right]
+- \eta_0 k^2\, \hat{\mathbf r}\times\mathbf m_{\mathrm{eq}}
+\left(1+\frac{1}{ikr}\right)\right\}.
+```
+
+At the observation points below, this field differs from the Mie series by at
+most 1.5%. Without the magnetic dipole, the difference reaches 7% on the
+`z` axis. The total field is then
 
 ```math
 \mathbf E^{\mathrm{tot}}(\mathbf r) = \mathbf E^{\mathrm{inc}}(\mathbf r) + \mathbf E^{\mathrm{sca}}(\mathbf r).
@@ -72,6 +88,8 @@ Rayleigh dipole model is the correct analytical benchmark here because:
 - it is derived for `ka << 1`,
 - it gives a closed-form scattered electric field in space,
 - it tests both `E_sca` and `E_tot` directly.
+
+For larger spheres, use the Mie series instead.
 
 ---
 
@@ -138,8 +156,12 @@ for regression checks and reports after running the example locally.
 The example enforces the following assertions:
 
 - residual `< 1e-10`
-- `max rel_err(E_sca) < 0.35`
-- `max rel_err(E_tot) < 0.10`
+- `max rel_err(E_sca) < 0.10`
+- `max rel_err(E_tot) < 0.05`
+
+Most of the remaining error comes from the mesh. Its flat triangles have their
+corners on the sphere, so the body is slightly smaller than the sphere and its
+dipole moments are a few percent too small.
 
 These are the benchmark's acceptance criteria. Use them as the stable reference
 for docs, CI, or local regression checks instead of copying one machine's exact
@@ -200,8 +222,8 @@ Before treating near-/total-field output as validated, confirm:
 
 - [ ] The example runs to completion.
 - [ ] The residual is below `1e-10`.
-- [ ] `max rel_err(E_sca) < 0.35`.
-- [ ] `max rel_err(E_tot) < 0.10`.
+- [ ] `max rel_err(E_sca) < 0.10`.
+- [ ] `max rel_err(E_tot) < 0.05`.
 - [ ] The CSV and plots are generated as expected.
 
 ---

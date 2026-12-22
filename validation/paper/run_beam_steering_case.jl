@@ -90,6 +90,9 @@ println(
 )
 
 G_mat = radiation_vectors(mesh, rwg, grid, k; quad_order=3, eta0=eta0)
+# These scripts keep the objective of the stored results: the θ component in the cone
+# and over the sphere. For a new design use `pol_copolar` in the cone and both
+# polarizations in the total power, as in examples/03_beamsteering_physical_unitcell.jl.
 pol_mat = pol_linear_x(grid)
 
 steer_rhat = Vec3(

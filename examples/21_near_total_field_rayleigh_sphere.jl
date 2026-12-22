@@ -5,12 +5,12 @@
 #
 # The reference model is:
 #   - incident field: plane wave
-#   - scattered field: electric dipole with p = 4*pi*eps0*a^3*E0*pol
+#   - scattered field: electric dipole p = 4*pi*eps0*a^3*E0 and
+#     magnetic dipole m = -2*pi*a^3*H0
 #   - total field: E_inc + E_sca
 #
-# This is accurate when ka << 1. The example keeps ka small enough that the
-# dipole model is a meaningful benchmark for both compute_nearfield and
-# compute_total_field.
+# For the values below (ka = 0.042), the scattered field of the two dipoles
+# differs from the Mie series by at most 1.5% at the observation points.
 #
 # Run:
 #   julia --project=. examples/21_near_total_field_rayleigh_sphere.jl
@@ -76,19 +76,15 @@ function make_icosphere(radius::Float64; subdivisions::Int=2)
     return TriMesh(xyz, tri)
 end
 
-function rayleigh_dipole_field(r::Vec3, k::Float64, moment::CVec3)
-    eps0 = 8.854187817e-12
-    r_vec = r
-    R = norm(r_vec)
-    if R < 1e-12
-        return CVec3(0.0 + 0im, 0.0 + 0im, 0.0 + 0im)
-    end
-
-    r_hat = r_vec / R
-    term1 = cross(r_hat, moment)
-    term1 = cross(term1, r_hat) * k^2
-    term2 = (3 * r_hat * dot(r_hat, moment) - moment) * (1 / R^2 - 1im * k / R)
-    return (term1 + term2) * exp(-1im * k * R) / (4 * pi * eps0 * R)
+# Electric field of an electric dipole p and a magnetic dipole m at the origin,
+# time factor exp(+jωt).
+function dipole_field(r::Vec3, k::Float64, p::CVec3, m::CVec3, eps0, eta0)
+    R = norm(r)
+    r_hat = r / R
+    electric = k^2 * cross(cross(r_hat, p), r_hat) +
+               (3 * r_hat * dot(r_hat, p) - p) * (1 / R^2 + 1im * k / R)
+    magnetic = -eta0 * k^2 * cross(r_hat, m) * (1 + 1 / (1im * k * R))
+    return (electric / eps0 + magnetic) * exp(-1im * k * R) / (4 * pi * R)
 end
 
 function stack_fields(field_func, points)
@@ -152,9 +148,9 @@ println(@sprintf("  Solve:    %.3f s", t_sol))
 println(@sprintf("  Residual: %.3e", residual))
 
 # Rayleigh analytical reference
-alpha_pec = 4 * pi * eps0 * a^3
-p_vec = alpha_pec * E0 * pol
-p_rayleigh = CVec3(complex(p_vec[1]), complex(p_vec[2]), complex(p_vec[3]))
+H0 = cross(k_vec / k, E0 * pol) / eta0
+p_rayleigh = CVec3(4 * pi * eps0 * a^3 * E0 * pol)
+m_rayleigh = CVec3(-2 * pi * a^3 * H0)
 
 r_over_a = collect(range(1.4, stop=3.0, length=9))
 obs_x = [Vec3(rf * a, 0.0, 0.0) for rf in r_over_a]
@@ -167,18 +163,16 @@ println("\nEvaluating scattered and total fields...")
 E_sca_mom = compute_nearfield(mesh, rwg, I, obs_all, k; quad_order=7, eta0=eta0)
 E_tot_mom = compute_total_field(mesh, rwg, I, pw, obs_all, k; quad_order=7, eta0=eta0)
 
-E_sca_ref = stack_fields(obs_all) do r
-    rayleigh_dipole_field(r, k, p_rayleigh)
-end
+scattered_reference(r) = dipole_field(r, k, p_rayleigh, m_rayleigh, eps0, eta0)
+E_sca_ref = stack_fields(scattered_reference, obs_all)
 E_tot_ref = stack_fields(obs_all) do r
-    E_inc = pol * E0 * exp(-1im * dot(k_vec, r))
-    E_inc + rayleigh_dipole_field(r, k, p_rayleigh)
+    pol * E0 * exp(-1im * dot(k_vec, r)) + scattered_reference(r)
 end
 
 sca_err = rel_error_columns(E_sca_mom, E_sca_ref)
 tot_err = rel_error_columns(E_tot_mom, E_tot_ref)
 
-println("\nReference model: Rayleigh electric dipole for a small PEC sphere")
+println("\nReference model: electric and magnetic dipole of a small PEC sphere")
 println("Incident field is the exact plane wave; scattered field is the dipole approximation.")
 println("Observation points are kept within 3a so the comparison stays in the near zone.")
 println("\n  axis    r/a    rel_err(E_sca)    rel_err(E_tot)")
@@ -331,10 +325,10 @@ savefig(p_err, fig_err_path)
 println("Plot saved: $fig_err_path")
 
 @assert residual < 1e-10
-@assert max_sca_err < 0.35
-@assert max_tot_err < 0.10
+@assert max_sca_err < 0.10
+@assert max_tot_err < 0.05
 
 println("\n" * "="^60)
 println("Done. Near-field and total-field agree with the Rayleigh reference")
-println("within the expected small-ka error envelope.")
+println("within the error of the flat-faceted mesh.")
 println("="^60)

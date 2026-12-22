@@ -369,19 +369,12 @@ end
     _electric_dipole_geometry_requires_exact_3d(ri, rj, k) &&
         return _em_interaction_apply_bigfloat_3d(
             ri, rj, k, q, m, eta0)
-    electric_q=_electric_dipole_apply_3d(ri,rj,k,q)
-    electric_m=magnetic_dipole_electric_field_3d(ri,rj,k,m;eta0=eta0)
-    magnetic_q=electric_dipole_magnetic_field_3d(ri,rj,k,q;eta0=eta0)
-    magnetic_m=_electric_dipole_apply_3d(ri,rj,k,m)
-    E,H=electric_q+electric_m,magnetic_q+magnetic_m
-    for component in 1:3
-        if !isfinite(E[component]) || !isfinite(H[component]) ||
-            _scaled_sum_requires_exact(electric_q[component],electric_m[component],E[component]) ||
-            _scaled_sum_requires_exact(magnetic_q[component],magnetic_m[component],H[component])
-            return _em_interaction_apply_bigfloat_3d(ri,rj,k,q,m,eta0)
-        end
-    end
-    return E, H
+    E = _electric_dipole_apply_3d(ri, rj, k, q) +
+        magnetic_dipole_electric_field_3d(ri, rj, k, m; eta0=eta0)
+    H = electric_dipole_magnetic_field_3d(ri, rj, k, q; eta0=eta0) +
+        _electric_dipole_apply_3d(ri, rj, k, m)
+    all(isfinite, E) && all(isfinite, H) && return E, H
+    return _em_interaction_apply_bigfloat_3d(ri, rj, k, q, m, eta0)
 end
 
 function _em_interaction_apply_bigfloat_3d(
@@ -626,10 +619,7 @@ function LinearAlgebra.mul!(y::AbstractVector{ComplexF64},
     # (1 <= i,j <= N, components 1..6, xread/y length 6N) keeps the loop at zero
     # allocations while removing per-access bounds checks.
     @inbounds for i in 1:N
-        field = _read_em_field6(xread, i)
-        Ei, Hi = _split_em_field(field)
-        real_magnitude, imag_magnitude =
-            _dda_accumulation_magnitudes(field)
+        Ei, Hi = _split_em_field(_read_em_field6(xread, i))
         ri = A.grid.centers[i]
         needs_fallback = false
         try
@@ -640,30 +630,14 @@ function LinearAlgebra.mul!(y::AbstractVector{ComplexF64},
                 Es, Hs = _em_alpha_interaction_apply_3d(
                     ri, A.grid.centers[j], A.k0, alphaj,
                     _read_em_field6(xread, j), A.eta0)
-                next_Ei = Ei - Es
-                next_Hi = Hi - Hs
-                contribution = _join_em_field(Es, Hs)
-                real_magnitude, imag_magnitude =
-                    _dda_add_accumulation_magnitudes(
-                        real_magnitude, imag_magnitude, contribution)
-                if !all(isfinite, next_Ei) || !all(isfinite, next_Hi)
-                    needs_fallback = true
-                    break
-                end
-                Ei = next_Ei
-                Hi = next_Hi
+                Ei -= Es
+                Hi -= Hs
             end
         catch err
             err isa OverflowError || rethrow()
             needs_fallback = true
         end
-        needs_fallback |= _dda_accumulation_requires_exact(
-            _join_em_field(Ei, Hi),
-            real_magnitude,
-            imag_magnitude,
-            N,
-        )
-        if needs_fallback
+        if needs_fallback || !all(isfinite, Ei) || !all(isfinite, Hi)
             Ei, Hi = _split_em_field(
                 _em_dda_operator_field_bigfloat_3d(A, xread, i))
         end
@@ -1173,15 +1147,6 @@ function induced_dipoles_em_dda_3d(res::EMDDAResult3D)
     return q, m
 end
 
-"""
-    scattered_fields_em_dda_3d(
-        result, r_obs; max_output_bytes=Sys.free_memory())
-
-Compute scattered electric and magnetic fields at observation points by
-summing induced electric and magnetic dipoles. Returns `(E_scat, H_scat)`.
-`max_output_bytes` caps the combined raw payload of both returned vectors
-before result or observation validation.
-"""
 @noinline function _scattered_fields_sum_bigfloat_em_dda_3d(
         res::EMDDAResult3D,
         observation::Vec3)
@@ -1217,7 +1182,6 @@ function _scattered_fields_sum_em_dda_3d(
         observation::Vec3)
     total_E = zero(CVec3)
     total_H = zero(CVec3)
-    real_magnitude,imag_magnitude=zero(SVector{6,Float64}),zero(SVector{6,Float64})
     try
         @inbounds for j in 1:res.grid.nvoxels
             iszero(res.alpha[j]) && continue
@@ -1227,26 +1191,27 @@ function _scattered_fields_sum_em_dda_3d(
                     res.alpha[j],
                     _join_em_field(res.E_total[j], res.H_total[j]),
                     res.eta0)
-            next_E = total_E + contribution_E
-            next_H = total_H + contribution_H
-            all(isfinite, next_E) && all(isfinite, next_H) ||
-                return _scattered_fields_sum_bigfloat_em_dda_3d(
-                    res, observation)
-            total_E = next_E
-            total_H = next_H
-            real_magnitude,imag_magnitude=_dda_add_accumulation_magnitudes(
-                real_magnitude,imag_magnitude,_join_em_field(contribution_E,contribution_H))
+            total_E += contribution_E
+            total_H += contribution_H
         end
     catch err
         err isa OverflowError || rethrow()
         return _scattered_fields_sum_bigfloat_em_dda_3d(
             res, observation)
     end
-    _dda_accumulation_requires_exact(_join_em_field(total_E,total_H),real_magnitude,imag_magnitude,res.grid.nvoxels) &&
-        return _scattered_fields_sum_bigfloat_em_dda_3d(res,observation)
-    return total_E, total_H
+    all(isfinite, total_E) && all(isfinite, total_H) && return total_E, total_H
+    return _scattered_fields_sum_bigfloat_em_dda_3d(res, observation)
 end
 
+"""
+    scattered_fields_em_dda_3d(
+        result, r_obs; max_output_bytes=Sys.free_memory())
+
+Compute scattered electric and magnetic fields at observation points by
+summing induced electric and magnetic dipoles. Returns `(E_scat, H_scat)`.
+`max_output_bytes` caps the combined raw payload of both returned vectors
+before result or observation validation.
+"""
 function scattered_fields_em_dda_3d(
         res::EMDDAResult3D, r_obs::AbstractVector{Vec3};
         max_output_bytes::Integer=_default_max_dense_payload_bytes())
@@ -1352,19 +1317,8 @@ end
             projection_direction, m) / projection_norm
         normalized_cross_q = _dipole_cross(
             projection_direction, q) / projection_norm
-        electric_m=-eta*normalized_cross_m
-        magnetic_q=normalized_cross_q/eta
-        electric=projected_q+electric_m
-        magnetic=magnetic_q+projected_m
-        for component in 1:3
-            if _scaled_sum_requires_exact(projected_q[component],electric_m[component],electric[component]) ||
-                _scaled_sum_requires_exact(magnetic_q[component],projected_m[component],magnetic[component])
-                return _em_farfield_alpha_contribution_bigfloat_3d(
-                    alpha,field,k,supplied_direction,center,eta)
-            end
-        end
-        E_contribution=phase*electric
-        H_contribution=phase*magnetic
+        E_contribution = phase * (projected_q - eta * normalized_cross_m)
+        H_contribution = phase * (normalized_cross_q / eta + projected_m)
         prefactor, scale_fraction, scale_exponent =
             _farfield_prefactor_dda_3d(k)
         if iszero(scale_fraction)
@@ -1434,7 +1388,6 @@ function _em_farfield_sum_3d(
     projection_norm = sqrt(projection_norm_squared)
     total_E = zero(CVec3)
     total_H = zero(CVec3)
-    real_magnitude,imag_magnitude=zero(SVector{6,Float64}),zero(SVector{6,Float64})
     try
         @inbounds for j in 1:res.grid.nvoxels
             iszero(res.alpha[j]) && continue
@@ -1446,24 +1399,16 @@ function _em_farfield_sum_3d(
                     normalized_direction, projection_direction,
                     res.grid.centers[j], eta,
                     projection_norm_squared, projection_norm)
-            next_E = total_E + contribution_E
-            next_H = total_H + contribution_H
-            all(isfinite, next_E) && all(isfinite, next_H) ||
-                return _em_farfield_sum_bigfloat_3d(
-                    res, supplied_direction, eta)
-            total_E = next_E
-            total_H = next_H
-            real_magnitude,imag_magnitude=_dda_add_accumulation_magnitudes(
-                real_magnitude,imag_magnitude,_join_em_field(contribution_E,contribution_H))
+            total_E += contribution_E
+            total_H += contribution_H
         end
     catch err
         err isa OverflowError || rethrow()
         return _em_farfield_sum_bigfloat_3d(
             res, supplied_direction, eta)
     end
-    _dda_accumulation_requires_exact(_join_em_field(total_E,total_H),real_magnitude,imag_magnitude,res.grid.nvoxels) &&
-        return _em_farfield_sum_bigfloat_3d(res,supplied_direction,eta)
-    return total_E, total_H
+    all(isfinite, total_E) && all(isfinite, total_H) && return total_E, total_H
+    return _em_farfield_sum_bigfloat_3d(res, supplied_direction, eta)
 end
 
 """

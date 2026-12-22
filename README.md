@@ -166,7 +166,7 @@ res = solve_sonnet_conformal("coupon.son", 10e9;
 - MFIE and CFIE (`α·EFIE + (1−α)·η·MFIE`) for closed PEC surfaces, free of interior resonances in the CFIE case, through dense assembly, ACA, MLFMA, and `solve_scattering(...; formulation=:cfie)`.
 - Excitations for plane waves, dipoles, loops, monopoles, delta gaps, ports, pattern feeds, and multiple-source assembly.
 - Dense direct solves, dense GMRES, matrix-free EFIE operators, ACA H-matrix operators, MLFMA operators, near-field sparse preconditioning, and adjoint GMRES.
-- Mesh generation and I/O for rectangular/circular/parabolic surfaces plus OBJ, STL, and Gmsh MSH import/export, repair, coarsening, refinement, and resolution checks.
+- Mesh generation and I/O for rectangular/circular/parabolic surfaces plus OBJ and STL import/export, Gmsh MSH import, repair, coarsening, refinement, and resolution checks.
 - Far-field, electric and magnetic near-field, total-field, RCS, power/energy diagnostics, Mie-series references, physical optics, PTD edge diffraction, and visualization helpers.
 - Differentiable design tools for impedance gradients, Q-matrix objectives, projected L-BFGS, directivity optimization, multi-angle RCS, density filtering/projection, and density adjoints.
 - 2D TM VIE assembly/solves, 2D Green functions, line/plane-wave excitation, scattered-field Jacobians, and cylindrical Mie references.

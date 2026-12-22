@@ -498,19 +498,19 @@ If you can confidently check all items, you have mastered impedance sensitivitie
 
 1. **Impedance boundary conditions in electromagnetics**:
    - Senior, T. B. A., & Volakis, J. L. (1995). *Approximate boundary conditions in electromagnetics*. IET.
-   - Holloway, C. L., & Kuester, E. F. (2012). *Generalized sheet transition conditions*. IEEE Transactions on Antennas and Propagation, 60(2), 517–528.
+   - Kuester, E. F., Mohamed, M. A., Piket-May, M., & Holloway, C. L. (2003). *Averaged transition conditions for electromagnetic fields at a metafilm*. IEEE Transactions on Antennas and Propagation, 51(10), 2641–2651.
 
 2. **Metasurface modeling and design**:
    - Pfeiffer, C., & Grbic, A. (2013). *Metamaterial Huygens’ surfaces: tailoring wave fronts with reflectionless sheets*. Physical Review Letters, 110(19), 197401.
    - Epstein, A., & Eleftheriades, G. V. (2016). *Huygens’ metasurfaces via the equivalence principle: design and applications*. Journal of the Optical Society of America B, 33(2), A31–A50.
 
 3. **Mass matrices in finite elements**:
-   - Jin, J.‑M. (2014). *The finite element method in electromagnetics* (3rd ed.). Wiley. (Chapter 6 covers mass matrices in vector finite elements.)
+   - Jin, J.-M. (2014). *The finite element method in electromagnetics* (3rd ed.). Wiley. (Covers vector finite elements and their mass matrices.)
    - Peterson, A. F., Ray, S. L., & Mittra, R. (1998). *Computational methods for electromagnetics*. IEEE Press.
 
 4. **Gradient‑based optimization of impedance surfaces**:
    - Díaz‑Rubio, A., et al. (2017). *From the generalized reflection law to the realization of perfect anomalous reflectors*. Science Advances, 3(8), e1602714.
-   - Chen, M., et al. (2020). *Inverse design of a single‑layer wide‑angle metasurface based on gradient optimization*. Optics Express, 28(18), 26536–26550.
+   - Pestourie, R., et al. (2018). *Inverse design of large-area metasurfaces*. Optics Express, 26(26), 33732.
 
 ---
 

@@ -176,11 +176,6 @@ end
     )
     indexed_row = DiffMoM._dda_index(indexed_target, 2)
     indexed_column = DiffMoM._dda_index(indexed_source, 1)
-    unchecked_indexed_value = -DiffMoM._alpha_block(
-        indexed_dyadic, indexed_alpha[indexed_source])[2, 1]
-    @test abs(
-        unchecked_indexed_value -
-        indexed_direct[indexed_row, indexed_column]) > 1.0e-3
     @test indexed_fft[indexed_row, indexed_column] ==
           indexed_direct[indexed_row, indexed_column]
 
@@ -214,13 +209,15 @@ end
         selected = first(columns) + argmax(abs.(entries)) - 1
         input[selected] = -prevfloat(1.0e16) / direct[row, selected]
 
+        # Both products keep the rounding error of the terms of the row, and the
+        # FFT product does not change to the direct one because of it.
         direct_result = direct * input
+        # Only the FFT product overwrites this work array.
+        fill!(fft.conv, 1.0 + 0im)
         fft_result = fft * input
-        raw_fft_value = input[row] - fft.conv[1, 1, 1]
-        @test abs(raw_fft_value - direct_result[row]) > 1.0e-3
-        @test DiffMoM._scaled_sum_requires_exact(
-            input[row], -fft.conv[1, 1, 1], raw_fft_value)
-        @test fft_result == direct_result
+        @test any(!=(1.0 + 0im), fft.conv)
+        rounding = 64eps(Float64) * maximum(abs, input)
+        @test norm(fft_result - direct_result, Inf) <= rounding
 
         initial = ComplexF64[
             0.01index - 0.02im * index for index in eachindex(input)]
@@ -228,7 +225,7 @@ end
         fft_scaled = copy(initial)
         mul!(direct_scaled, direct, input, 0.3 - 0.2im, -0.4 + 0.1im)
         mul!(fft_scaled, fft, input, 0.3 - 0.2im, -0.4 + 0.1im)
-        @test fft_scaled == direct_scaled
+        @test norm(fft_scaled - direct_scaled, Inf) <= rounding
     end
 
     internal_cancellation_grid = VoxelGrid3D(
@@ -263,17 +260,12 @@ end
         end
 
         direct_result = direct * input
+        # Only the FFT product overwrites this work array.
+        fill!(fft.conv, 1.0 + 0im)
         fft_result = fft * input
-        dipole_components = Float64[
-            abs(part)
-            for value in fft.qhat
-            for part in (real(value), imag(value))
-            if !iszero(part)
-        ]
-        @test DiffMoM._fft_dipole_dynamic_range_requires_direct_3d(
-            maximum(dipole_components), minimum(dipole_components),
-            channels, length(fft.conv))
-        @test fft_result == direct_result
+        @test any(!=(1.0 + 0im), fft.conv)
+        rounding = 64eps(Float64) * maximum(abs, input)
+        @test norm(fft_result - direct_result, Inf) <= rounding
 
         initial = ComplexF64[
             -0.03index + 0.01im * index for index in eachindex(input)]
@@ -281,7 +273,7 @@ end
         fft_scaled = copy(initial)
         mul!(direct_scaled, direct, input, -0.2 + 0.1im, 0.4 - 0.3im)
         mul!(fft_scaled, fft, input, -0.2 + 0.1im, 0.4 - 0.3im)
-        @test fft_scaled == direct_scaled
+        @test norm(fft_scaled - direct_scaled, Inf) <= rounding
     end
 
     range_grid = VoxelGrid3D(

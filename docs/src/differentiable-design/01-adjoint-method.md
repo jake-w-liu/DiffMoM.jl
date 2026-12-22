@@ -271,7 +271,7 @@ I = solve_forward(Z, v)
 # Objective matrix Q (e.g., target angular region)
 grid = make_sph_grid(64, 128)
 G_mat = radiation_vectors(mesh, rwg, grid, k)
-pol_ff = pol_linear_x(grid)
+pol_ff = pol_copolar(grid, Vec3(0.0, 0.0, 1.0), Vec3(1.0, 0.0, 0.0))   # x-polarized beam along z
 mask = cap_mask(grid; theta_max=deg2rad(10.0))   # broadside cone ±10°
 Q = build_Q(G_mat, grid, pol_ff; mask=mask)
 
@@ -452,11 +452,11 @@ If you can confidently check all items, you have mastered the adjoint method as 
 ## 13. Further Reading
 
 1. **Classical adjoint method references**:
-   - Nikolova, N. K., & Bakr, M. H. (2005). *Adjoint techniques for sensitivity analysis in high‑frequency structure CAD*. IEEE Transactions on Microwave Theory and Techniques, 53(1), 30–41.
-   - Georgieva, N. K., & Glavic, S. (2002). *Microwave circuit design by sensitivity analysis*. IEEE Transactions on Microwave Theory and Techniques, 50(9), 2105–2113.
+   - Nikolova, N. K., Bandler, J. W., & Bakr, M. H. (2004). *Adjoint techniques for sensitivity analysis in high-frequency structure CAD*. IEEE Transactions on Microwave Theory and Techniques, 52(1), 403–419.
+   - Georgieva, N. K., Glavic, S., Bakr, M. H., & Bandler, J. W. (2002). *Feasible adjoint sensitivity technique for EM design optimization*. IEEE Transactions on Microwave Theory and Techniques, 50(12), 2751–2758.
 
 2. **Adjoint methods in electromagnetics**:
-   - Toivanen, J. I., et al. (2010). *Adjoint variable method for time‑domain integral equations with full‑wave Maxwell’s equations*. IEEE Transactions on Antennas and Propagation, 58(1), 87–95.
+   - Toivanen, J. I., et al. (2009). *Electromagnetic sensitivity analysis and shape optimization using method of moments and automatic differentiation*. IEEE Transactions on Antennas and Propagation, 57(1), 168–175.
    - Hassan, E., et al. (2014). *Topology optimization of metallic antennas*. IEEE Transactions on Antennas and Propagation, 62(5), 2488–2500.
 
 3. **Differentiable programming**:

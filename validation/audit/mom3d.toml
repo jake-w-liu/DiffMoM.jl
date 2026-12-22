@@ -39,6 +39,14 @@ verification = "Three symmetric voxels with z fields[1e16,3,-1e16]: exact far co
 fix = "Ordinary sums carry fixed-size magnitude certificates; exceptional whole fields accumulate original wide contributions adaptively. Electric/magnetic pair contractions detect cancellation before phase/scaling. Wide EM leaf results remain wide until the final sum."
 reverify = "test_dda_output_cancellation.jl checks independent symmetric analytic Green/far-field expressions, complex source phases, electric/magnetic duality and a full one-cell Huygens solve. TEMP/diffmom-reset-dda-output-crc.log and diffmom-reset-emdda-output-final-crc.log."
 
+[[finding]]
+candidate = "Rows and field components that vanish by symmetry are computed again with 2304 to 8704 bits."
+dimension = "performance and implementation"
+status = "changed in 0.4.0; replaces the finite-cancellation safeguard of the previous entry"
+verification = "Version 0.3.1, product with the solution of a symmetric problem against a random vector: DDA 328 times slower, its adjoint 128, FFT DDA 10300 because it changed to the direct product, FFT EM DDA 250, ACA 4086, build_Q 470. GMRES on a symmetric cube took 8.30 s, the direct solver 0.025 s."
+fix = "A sum returns its Float64 rounding error, a few eps times the sizes of its terms. Extended precision remains for numbers that leave the Float64 range."
+reverify = "test_symmetric_products.jl compares every operator with the extended-precision sum within that error, checks that such rows allocate no more than others and that the FFT is used, and keeps the closed forms of the earlier field-sum test."
+
 [[benchmark]]
 name = "ordinary field sum safeguards,64voxels"
 dda_near_baseline_seconds = 4.115e-6

@@ -96,7 +96,7 @@ mutable struct MatrixFreeDielectricSIE3D{
     tmp3::Vector{ComplexF64}
     tmp4::Vector{ComplexF64}
     tmp5::Vector{ComplexF64}
-    row_sizes::Vector{NTuple{3,Float64}}   # workspace of the K products
+    row_sizes::Vector{Float64}   # workspace of the K products
     work_lock::ReentrantLock
 end
 
@@ -136,7 +136,7 @@ function MatrixFreeDielectricSIE3D(
         c_ze_ext, c_ze_int, c_zh_ext, c_zh_int,
         Gram, c_g_e, c_g_h,
         work_J, work_M, tmp1, tmp2, tmp3, tmp4, tmp5,
-        Vector{NTuple{3,Float64}}(undef, length(work_J)),
+        Vector{Float64}(undef, length(work_J)),
         ReentrantLock(),
     )
 end
@@ -167,14 +167,28 @@ end
 
 const _SURFACE_MEDIUM_FALLBACK_PRECISION = 256
 
+# Root of a relative permittivity or permeability for the time factor
+# exp(+iωt). Loss makes the imaginary part negative, and the root of such a
+# value lies in the fourth quadrant. A negative real value is the limit of small
+# loss, so its root is negative imaginary whatever the sign of its zero.
+function _medium_root_3d(value::Complex)
+    root = sqrt(value)
+    return real(value) < 0 && iszero(imag(value)) ?
+        complex(zero(real(root)), -abs(imag(root))) : root
+end
+
+# The separate roots keep k*eta equal to ω times the permeability. The roots of
+# the product and of the quotient do not if the loss angles of the two
+# parameters add up to more than 180 degrees.
 function _dielectric_medium_bigfloat_3d(k0::Float64, eta0::Float64,
                                          eps_r::ComplexF64,
                                          mu_r::ComplexF64)
     return setprecision(BigFloat, _SURFACE_MEDIUM_FALLBACK_PRECISION) do
         eps_b = Complex{BigFloat}(eps_r)
         mu_b = Complex{BigFloat}(mu_r)
-        k_medium = ComplexF64(BigFloat(k0) * sqrt(eps_b * mu_b))
-        eta_medium = ComplexF64(BigFloat(eta0) * sqrt(mu_b / eps_b))
+        eps_root, mu_root = _medium_root_3d(eps_b), _medium_root_3d(mu_b)
+        k_medium = ComplexF64(BigFloat(k0) * eps_root * mu_root)
+        eta_medium = ComplexF64(BigFloat(eta0) * mu_root / eps_root)
         return k_medium, eta_medium
     end
 end
@@ -191,8 +205,9 @@ function dielectric_medium_3d(k0::Real, eps_r=1.0 + 0im, mu_r=1.0 + 0im;
     muc = _finite_complex_surface_3d(mu_r, "mu_r")
     abs(epsc) > 0 || error("eps_r must be nonzero.")
     abs(muc) > 0 || error("mu_r must be nonzero.")
-    k_medium = k0f * sqrt(epsc * muc)
-    eta_medium = eta0f * sqrt(muc / epsc)
+    eps_root, mu_root = _medium_root_3d(epsc), _medium_root_3d(muc)
+    k_medium = k0f * (eps_root * mu_root)
+    eta_medium = eta0f * (mu_root / eps_root)
     if !(isfinite(k_medium) && !iszero(k_medium) &&
          isfinite(eta_medium) && !iszero(eta_medium))
         k_medium, eta_medium = _dielectric_medium_bigfloat_3d(
@@ -717,40 +732,17 @@ Base.getindex(A::MatrixFreeMagneticFieldOperator3D, i::Int, j::Int) =
     end
 end
 
-# Products that underflow are smaller than 2^-1022 and vanish beside a row of
-# this size.
-const _SMALL_ROW_MAGNITUDE_3D = 2.0^-900
-@inline _largest_component(value::ComplexF64) =
-    max(abs(real(value)), abs(imag(value)))
-
-# Add `factor * input` to row `m` and update the three numbers that judge its
-# rounding error: the summed magnitudes of the real and of the imaginary parts,
-# and the largest product.
+# Add `factor * input` to row `m` and keep the largest product of the row.
 @inline function _add_magnetic_term_3d!(
-        y::AbstractVector{ComplexF64}, sizes::Vector{NTuple{3,Float64}},
+        y::AbstractVector{ComplexF64}, sizes::Vector{Float64},
         m::Int, factor::ComplexF64, input::ComplexF64)
     (iszero(factor) || iszero(input)) && return nothing
-    term = factor * input
     @inbounds begin
-        real_magnitude, imag_magnitude, largest = sizes[m]
-        y[m] += term
-        sizes[m] = (real_magnitude + abs(real(term)),
-                    imag_magnitude + abs(imag(term)),
-                    max(largest, _largest_component(factor) *
-                                 _largest_component(input)))
+        y[m] += factor * input
+        sizes[m] = _larger(sizes[m], _largest_component(factor) *
+                                     _largest_component(input))
     end
     return nothing
-end
-
-# True when a row must be repeated in high precision: after an overflow, after a
-# cancellation to rounding level, or when the whole row is so small that products
-# below the normal range matter.
-@inline function _magnetic_row_requires_exact_3d(
-        value::ComplexF64, sizes::NTuple{3,Float64}, term_count::Int)
-    isfinite(value) && all(isfinite, sizes) || return true
-    any(size -> 0 < size < _SMALL_ROW_MAGNITUDE_3D, sizes) && return true
-    return _matrixfree_complex_reduction_requires_exact(
-        value, sizes[1], sizes[2], term_count)
 end
 
 function LinearAlgebra.mul!(y::AbstractVector{ComplexF64},
@@ -761,7 +753,7 @@ function LinearAlgebra.mul!(y::AbstractVector{ComplexF64},
     length(y) == N || throw(DimensionMismatch("y length $(length(y)) != $N"))
     xread = Base.mightalias(y, x) ? copy(x) : x
     return _magnetic_product_3d!(
-        y, A, xread, Vector{NTuple{3,Float64}}(undef, N))
+        y, A, xread, Vector{Float64}(undef, N))
 end
 
 # y = K x for y that shares no memory with x. `sizes` is a workspace with one
@@ -770,11 +762,11 @@ function _magnetic_product_3d!(
         y::AbstractVector{ComplexF64},
         A::MatrixFreeMagneticFieldOperator3D,
         xread::AbstractVector,
-        sizes::Vector{NTuple{3,Float64}})
+        sizes::Vector{Float64})
     cache = A.cache
     N = size(A, 1)
     Nt = length(cache.areas)
-    fill!(sizes, (0.0, 0.0, 0.0))
+    fill!(sizes, 0.0)
     fill!(y, zero(ComplexF64))
     # K is symmetric, so the block of two triangles serves the rows of both.
     @inbounds for tn in 2:Nt, tm in 1:(tn - 1)
@@ -789,8 +781,11 @@ function _magnetic_product_3d!(
             end
         end
     end
+    # Repeat a row in high precision after an overflow, or when it is so small
+    # that products below the normal range matter. A row that vanishes by
+    # symmetry keeps its rounding error.
     @inbounds for m in 1:N
-        if _magnetic_row_requires_exact_3d(y[m], sizes[m], 6 * Nt)
+        if !isfinite(y[m]) || 0 < sizes[m] < _TINY_RESULT
             y[m] = _matrixfree_mfie_row_bigfloat_3d(A, xread, m)
         end
     end
@@ -1159,10 +1154,10 @@ function matrixfree_dielectric_sie_operator_3d(mesh::TriMesh, rwg::RWGData,
     N = rwg.nedges
     cache_limit = _validated_resource_limit(
         "max_cache_bytes", max_cache_bytes)
-    # Seven complex vectors and `row_sizes`, which holds three real numbers per
-    # row and is rounded up to two complex vectors here.
+    # Seven complex vectors and the real vector `row_sizes`, which is rounded up
+    # to one complex vector here.
     workspace_payload = _checked_array_payload_bytes(
-        ComplexF64, 9, N;
+        ComplexF64, 8, N;
         label="matrix-free dielectric SIE work vectors")
     workspace_bytes = _estimated_surface_payload_bytes_3d(
         workspace_payload, "matrix-free dielectric SIE work vectors")

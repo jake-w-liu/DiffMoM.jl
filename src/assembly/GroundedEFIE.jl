@@ -157,6 +157,7 @@ function _assemble_periodic_image_block(mesh::TriMesh, rwg::RWGData, k,
 
     symmetric && _complete_periodic_triangle_symmetry!(Z_img)
     Z_img .*= -1im * omega_mu0
+    _add_grazing_orders!(Z_img, cache, rwg, lattice, kw, omega_mu0)
     all(isfinite, Z_img) ||
         throw(OverflowError(
             "periodic EFIE image block contains entries outside the " *
@@ -466,8 +467,8 @@ end
     assemble_excitation_grounded(mesh, rwg, pw, k, lattice; height, quad_order=3)
 
 Excitation vector for the grounded problem: the metasurface is illuminated by the
-incident plane wave plus its bare-ground reflection. For a TE/normal-incidence plane
-wave referenced at the metasurface plane (z=0), the total tangential drive is scaled by
+incident plane wave plus its bare-ground reflection. For a plane wave of either
+polarization referenced at the metasurface plane (z=0), the total tangential drive is scaled by
 `(1 - exp(-2i kz_inc h))`, where `kz_inc` is the incident vertical wavenumber. `pw`
 must be a down-going `PlaneWaveExcitation` whose wavevector matches the wavenumber and
 Bloch components stored in `lattice`.
@@ -511,7 +512,7 @@ free-standing per-mode coefficients:
     R_mn^grounded = R_mn^cur (1 - e^{-2i kz_mn h}) - δ_{mn,(0,0)} e^{-2i kz_inc h}.
 
 Limits: an empty cell gives the bare-ground R_00 = -e^{-2i kz_inc h} (|R|=1); a full PEC
-sheet at z=0 gives R_00 = -1 for any h.
+sheet at z=0 gives R_00 = -1 for any h. Both hold for every angle and polarization.
 """
 function reflection_coefficients_grounded(mesh::TriMesh, rwg::RWGData, I, k,
                                           lattice::PeriodicLattice; height::Real, kwargs...)
@@ -557,7 +558,8 @@ end
 Full vector Floquet reflection amplitudes for a grounded metasurface. This is
 the energy-budget counterpart to `reflection_coefficients_grounded`: it retains
 both transverse polarizations in every propagating order before applying the
-image-current phase factor and bare-ground background.
+image-current phase factor and bare-ground background. `pol` is the polarization
+of the incident wave, as in `reflection_coefficients`.
 """
 function reflection_coefficient_vectors_grounded(mesh::TriMesh, rwg::RWGData, I, k,
                                                  lattice::PeriodicLattice; height::Real,
@@ -566,9 +568,11 @@ function reflection_coefficient_vectors_grounded(mesh::TriMesh, rwg::RWGData, I,
     _validate_mesh_rwg_pair(mesh, rwg)
     kw = _validated_lattice_wavenumber(k, lattice)
     h = _validated_ground_height(height)
-    _validate_periodic_polarization(pol)
-    modes, R_cur = reflection_coefficient_vectors(mesh, rwg, I, kw, lattice; kwargs...)
     kzi = _kz_inc(kw, lattice)
+    # The bare ground returns the mirror image of the incident polarization.
+    pol_ground = _mirrored(_incident_polarization(
+        pol, lattice.kx_bloch, lattice.ky_bloch, kzi, kw))
+    modes, R_cur = reflection_coefficient_vectors(mesh, rwg, I, kw, lattice; kwargs...)
     R_g = similar(R_cur)
     background_phase = _grounded_round_trip_phase(kzi, h)
     for (i, m) in enumerate(modes)
@@ -576,8 +580,7 @@ function reflection_coefficient_vectors_grounded(mesh::TriMesh, rwg::RWGData, I,
         factor, factor_requires_primitive =
             _grounded_interference_factor_state(
                 vertical_wavenumber, h)
-        pol_mode = m.m == 0 && m.n == 0 ?
-            _mode_transverse_projection(pol, m, kw) : nothing
+        specular = m.m == 0 && m.n == 0
         R_g[i] = CVec3(ntuple(component ->
             _grounded_reflection_component(
                 R_cur[i][component],
@@ -586,8 +589,7 @@ function reflection_coefficient_vectors_grounded(mesh::TriMesh, rwg::RWGData, I,
                 vertical_wavenumber,
                 h,
                 background_phase,
-                isnothing(pol_mode) ? zero(ComplexF64) :
-                    ComplexF64(pol_mode[component]),
+                specular ? ComplexF64(pol_ground[component]) : zero(ComplexF64),
                 (i, component),
             ), 3))
     end

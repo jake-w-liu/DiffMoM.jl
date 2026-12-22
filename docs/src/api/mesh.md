@@ -269,11 +269,12 @@ Mesh quality checks catch problems that would cause assembly failures or silentl
 | Invalid triangles (repeated vertex indices) | Assembly crash or NaN in matrix |
 | Degenerate triangles (zero or near-zero area) | Singular matrix entries, division by zero |
 | Duplicate triangles (same vertex triplet in any winding) | Coincident double surfaces and invalid RWG topology |
-| Non-manifold edges (shared by 3+ triangles) | RWG basis construction failure |
+| Non-manifold edges (shared by 3+ triangles) | RWG construction stops unless `allow_junctions=true` |
+| Surfaces that touch without a common edge | No current crosses the contact |
 | Orientation conflicts (inconsistent winding) | Wrong sign in matrix entries, incorrect physics |
 | Boundary edges (edge with only 1 triangle) | Not an error for open surfaces; error for closed bodies |
 
-### `mesh_quality_report(mesh; area_tol_rel=1e-12, check_orientation=true)`
+### `mesh_quality_report(mesh; area_tol_rel=1e-12, check_orientation=true, check_contacts=true)`
 
 Compute comprehensive mesh-quality diagnostics.
 
@@ -284,17 +285,19 @@ Compute comprehensive mesh-quality diagnostics.
 | `mesh` | `TriMesh` | -- | Triangle mesh to check. |
 | `area_tol_rel` | `Float64` | `1e-12` | Finite, nonnegative relative tolerance for degenerate triangle detection. A triangle is "degenerate" if its area is at most `area_tol_rel * bbox_diagonal^2`. |
 | `check_orientation` | `Bool` | `true` | Whether to check winding consistency across shared edges. Disable only if you know the mesh has intentional orientation discontinuities (rare). |
+| `check_contacts` | `Bool` | `true` | Whether to search for boundary edges that touch another triangle. |
 
 **Returns:** Named tuple with fields:
 - `n_vertices`, `n_triangles`, `n_edges_total`, `n_interior_edges`, `n_boundary_edges`, `n_nonmanifold_edges`, `n_orientation_conflicts`
 - `n_invalid_vertices`, `n_invalid_triangles`, `n_degenerate_triangles`, `n_duplicate_triangles`
 - `invalid_vertices`, `invalid_triangles`, `degenerate_triangles`, `duplicate_triangles` (index vectors)
+- `n_unconnected_edges`, `unconnected_edges` (vertex pairs): boundary edges whose midpoint lies on a triangle that does not contain the edge, up to `1e-4` of the edge length. Surfaces touch there without a common edge, so no current crosses. Surfaces that cross without a boundary edge at the contact are not found.
 - `mesh_scale` (the bounding-box diagonal of finite vertices referenced by syntactically valid, positive-area triangles; orphan and unconditionally invalid faces do not inflate it)
 - `area_tol_abs` (the absolute tolerance used, derived from `area_tol_rel`)
 
 ---
 
-### `mesh_quality_ok(report; allow_boundary=true, require_closed=false)`
+### `mesh_quality_ok(report; allow_boundary=true, require_closed=false, allow_junctions=false)`
 
 Return `true` if a mesh-quality report passes all hard checks.
 
@@ -314,17 +317,20 @@ Return `true` if a mesh-quality report passes all hard checks.
 - No invalid triangles (repeated vertex indices)
 - No degenerate triangles (near-zero area)
 - No duplicate triangles (same three vertex indices in any winding)
-- No non-manifold edges (3+ incident triangles)
+- No non-manifold edges (3+ incident triangles), unless `allow_junctions=true`
 - No orientation conflicts (inconsistent winding across shared edges)
 - Boundary edges: allowed unless `allow_boundary=false` or `require_closed=true`
 
+Unconnected edges do not fail the check, because surfaces may touch on purpose.
+`build_rwg`, `solve_scattering` and the edge-diffraction functions warn about them.
+
 ---
 
-### `assert_mesh_quality(mesh; allow_boundary=true, require_closed=false, area_tol_rel=1e-12)`
+### `assert_mesh_quality(mesh; allow_boundary=true, require_closed=false, area_tol_rel=1e-12, allow_junctions=false, check_contacts=true)`
 
 Run mesh-quality checks and **throw a detailed error** if the mesh is unsuitable for simulation. This is the fail-closed entry point: it runs `mesh_quality_report` internally and lists every detected problem.
 
-**Parameters:** Same as `mesh_quality_report` plus the `allow_boundary`/`require_closed` flags from `mesh_quality_ok`.
+**Parameters:** Those of `mesh_quality_report` and the flags of `mesh_quality_ok`.
 
 **Returns:** The computed quality report on success (for inspection if desired).
 
@@ -361,7 +367,7 @@ repair_mesh_for_simulation(mesh;
 | Parameter | Default | When to change |
 |-----------|---------|----------------|
 | `auto_drop_nonmanifold` | `true` | Set to `false` for strict fail-fast validation (error instead of auto-fix). |
-| `strict_nonmanifold` | `true` | Set to `false` only when the downstream workflow explicitly accepts retained non-manifold edges. |
+| `strict_nonmanifold` | `true` | Set to `false` together with `auto_drop_nonmanifold=false` to keep edges where three or more surfaces meet, for `build_rwg(mesh; allow_junctions=true)`. |
 | `allow_boundary` | `true` | Set to `false` for closed surfaces. |
 | `require_closed` | `false` | Set to `true` for enclosed bodies (sphere, aircraft hull). |
 

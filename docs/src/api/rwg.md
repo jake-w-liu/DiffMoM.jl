@@ -10,19 +10,26 @@ The number of RWG basis functions (`rwg.nedges`) equals the number of interior e
 
 ---
 
-## `build_rwg(mesh; precheck=true, allow_boundary=true, require_closed=false, area_tol_rel=1e-12)`
+## `build_rwg(mesh; precheck=true, allow_boundary=true, require_closed=false, area_tol_rel=1e-12, allow_junctions=false)`
 
 Constructs `RWGData` from the interior edges of a triangle mesh. Each interior edge (shared by exactly two triangles) defines one RWG basis function.
+
+`allow_junctions=true` also accepts edges where three or more surfaces meet, such as the foot of a tab on a plate or on a closed box. An edge with `n` triangles gets `n - 1` functions. They all start on the triangle with the lowest number, `T+`, and end on one of the others. Any combination of them conserves the current at the edge, and no further combination does.
 
 **Parameters:**
 
 | Parameter | Type | Default | Description |
 |-----------|------|---------|-------------|
-| `mesh` | `TriMesh` | -- | Triangle mesh. Must pass quality checks (no degenerate triangles, no non-manifold edges, consistent orientation). |
+| `mesh` | `TriMesh` | -- | Triangle mesh. Must pass quality checks (no degenerate triangles, no non-manifold edges unless `allow_junctions=true`, consistent orientation). |
 | `precheck` | `Bool` | `true` | Run mesh quality checks before basis construction. Keep this enabled for imported meshes unless they were checked separately. |
 | `allow_boundary` | `Bool` | `true` | Allow boundary edges (edges belonging to only one triangle). These edges do not generate RWG basis functions. Set to `true` for open surfaces (plates, reflectors). |
 | `require_closed` | `Bool` | `false` | Require that the surface is closed (zero boundary edges). Set to `true` for enclosed PEC bodies where boundary edges indicate a mesh defect. |
 | `area_tol_rel` | `Float64` | `1e-12` | Relative tolerance for degenerate triangle detection during precheck. |
+| `allow_junctions` | `Bool` | `false` | Accept edges with three or more triangles. Only the EFIE solvers take such functions (dense, matrix-free, ACA and MLFMA, `solve_scattering(...; allow_junctions=true)`). The MFIE, CFIE and dielectric solvers reject them. |
+
+The precheck warns when surfaces touch without a common edge, for example along
+doubled vertices, at a hanging node, or where a tab stands in the middle of a
+triangle. No basis function crosses such a contact, so no current does.
 
 **Returns:** `RWGData` containing edge-to-triangle connectivity and geometric factors. See [types.md](types.md) for detailed field descriptions.
 
@@ -57,6 +64,7 @@ the `T-` coefficient multiplied by the corresponding Bloch phase.
 | `area_tol_rel` | `1e-12` | Relative triangle-area tolerance used by the precheck. |
 | `boundary_atol_abs` | `nothing` | Adaptive absolute floor, or an explicit nonnegative coordinate tolerance. |
 | `boundary_atol_rel` | `1e-9` | Relative coordinate tolerance, applied separately to `dx` and `dy`. |
+| `allow_junctions` | `false` | Accept edges inside the cell with three or more triangles, as in `build_rwg`. |
 
 Numeric boundary tolerances must be finite and nonnegative. Each resulting x/y
 tolerance must be strictly less than half of its period. With the default

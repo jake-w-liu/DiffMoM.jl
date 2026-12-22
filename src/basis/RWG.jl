@@ -89,27 +89,44 @@ function _append_rwg_entry!(mesh::TriMesh,
     return nothing
 end
 
+function _precheck_rwg_mesh(mesh::TriMesh, allow_boundary::Bool,
+                            require_closed::Bool, area_tol_rel::Float64,
+                            allow_junctions::Bool)
+    report = assert_mesh_quality(mesh;
+        allow_boundary=allow_boundary,
+        require_closed=require_closed,
+        area_tol_rel=area_tol_rel,
+        allow_junctions=allow_junctions,
+    )
+    report.n_unconnected_edges > 0 && @warn _unconnected_edge_message(report)
+    return nothing
+end
+
 """
-    build_rwg(mesh::TriMesh; precheck=true, allow_boundary=true, require_closed=false, area_tol_rel=1e-12)
+    build_rwg(mesh::TriMesh; precheck=true, allow_boundary=true, require_closed=false, area_tol_rel=1e-12, allow_junctions=false)
 
 Construct standard RWG basis functions from interior edges of the triangle mesh.
 Each interior edge shared by two triangles defines one RWG basis function.
 
 When `precheck=true` (default), run mesh-quality checks before basis
 construction and error out on invalid/degenerate/non-manifold or
-orientation-inconsistent meshes.
+orientation-inconsistent meshes. A warning names surfaces that touch without a
+common edge, because no current can cross there.
+
+`allow_junctions=true` accepts edges where three or more surfaces meet. An edge
+with `n` triangles gets `n - 1` functions, which all start on the triangle with
+the lowest number. Every sum of them conserves the current at the edge. Only the
+EFIE accepts such functions.
 """
 function build_rwg(mesh::TriMesh;
                    precheck::Bool=true,
                    allow_boundary::Bool=true,
                    require_closed::Bool=false,
-                   area_tol_rel::Float64=1e-12)
+                   area_tol_rel::Float64=1e-12,
+                   allow_junctions::Bool=false)
     if precheck
-        assert_mesh_quality(mesh;
-            allow_boundary=allow_boundary,
-            require_closed=require_closed,
-            area_tol_rel=area_tol_rel,
-        )
+        _precheck_rwg_mesh(mesh, allow_boundary, require_closed,
+                           area_tol_rel, allow_junctions)
     end
 
     edge_tris = _build_edge_triangle_map(mesh)
@@ -130,14 +147,15 @@ function build_rwg(mesh::TriMesh;
     # would make edge numbering (and any edge-indexed data) unstable
     for edge_key in sort!(collect(keys(edge_tris)))
         tlist = edge_tris[edge_key]
-        length(tlist) == 2 || continue  # skip boundary edges
+        # A boundary edge has one triangle and gets no function.
         (t1, le1) = tlist[1]
-        (t2, le2) = tlist[2]
-        _append_rwg_entry!(mesh, tplus_vec, tminus_vec, evert_arr,
-                           vplus_opp_vec, vminus_opp_vec, len_vec,
-                           area_p_vec, area_m_vec,
-                           coeff_plus_vec, coeff_minus_vec,
-                           t1, le1, t2, le2, edge_key, 1.0, 1.0)
+        for (t2, le2) in @view tlist[2:end]
+            _append_rwg_entry!(mesh, tplus_vec, tminus_vec, evert_arr,
+                               vplus_opp_vec, vminus_opp_vec, len_vec,
+                               area_p_vec, area_m_vec,
+                               coeff_plus_vec, coeff_minus_vec,
+                               t1, le1, t2, le2, edge_key, 1.0, 1.0)
+        end
     end
 
     return _finalize_rwg(mesh, tplus_vec, tminus_vec, evert_arr,
@@ -573,7 +591,7 @@ end
     build_rwg_periodic(mesh, lattice;
         precheck=true, allow_boundary=true, require_closed=false,
         area_tol_rel=1e-12, boundary_atol_abs=nothing,
-        boundary_atol_rel=1e-9)
+        boundary_atol_rel=1e-9, allow_junctions=false)
 
 Construct RWG data with Bloch-periodic pairing of opposite unit-cell boundary edges.
 Interior edges are included as standard RWG functions. Boundary edges lying on
@@ -592,7 +610,8 @@ Opposite boundary edges must pair one-to-one. Pairing uses a bounded spatial
 index, so malformed or overly dense tolerance neighborhoods fail rather than
 falling back to quadratic work. Bloch phases use the exact product of the stored
 Float64 wavenumber and period, with high-precision range reduction only when the
-product overflows.
+product overflows. `allow_junctions` works as in [`build_rwg`](@ref) for edges
+inside the cell.
 """
 function build_rwg_periodic(mesh::TriMesh, lattice;
                             precheck::Bool=true,
@@ -600,7 +619,8 @@ function build_rwg_periodic(mesh::TriMesh, lattice;
                             require_closed::Bool=false,
                             area_tol_rel::Float64=1e-12,
                             boundary_atol_abs::Union{Nothing,Float64}=nothing,
-                            boundary_atol_rel::Float64=1e-9)
+                            boundary_atol_rel::Float64=1e-9,
+                            allow_junctions::Bool=false)
     dx = Float64(getproperty(lattice, :dx))
     dy = Float64(getproperty(lattice, :dy))
     kx = Float64(getproperty(lattice, :kx_bloch))
@@ -626,11 +646,8 @@ function build_rwg_periodic(mesh::TriMesh, lattice;
             "$boundary_atol_rel."))
 
     if precheck
-        assert_mesh_quality(mesh;
-            allow_boundary=allow_boundary,
-            require_closed=require_closed,
-            area_tol_rel=area_tol_rel,
-        )
+        _precheck_rwg_mesh(mesh, allow_boundary, require_closed,
+                           area_tol_rel, allow_junctions)
     end
 
     xmin = -0.5 * dx
@@ -676,18 +693,19 @@ function build_rwg_periodic(mesh::TriMesh, lattice;
 
     for edge_key in sort!(collect(keys(edge_tris)))
         tlist = edge_tris[edge_key]
-        if length(tlist) == 2
+        if length(tlist) >= 2
             (t1, le1) = tlist[1]
-            (t2, le2) = tlist[2]
-            _append_rwg_entry!(mesh, tplus_vec, tminus_vec, evert_arr,
-                               vplus_opp_vec, vminus_opp_vec, len_vec,
-                               area_p_vec, area_m_vec,
-                               coeff_plus_vec, coeff_minus_vec,
-                               t1, le1, t2, le2, edge_key, 1.0 + 0im, 1.0 + 0im)
+            for (t2, le2) in @view tlist[2:end]
+                _append_rwg_entry!(mesh, tplus_vec, tminus_vec, evert_arr,
+                                   vplus_opp_vec, vminus_opp_vec, len_vec,
+                                   area_p_vec, area_m_vec,
+                                   coeff_plus_vec, coeff_minus_vec,
+                                   t1, le1, t2, le2, edge_key,
+                                   1.0 + 0im, 1.0 + 0im)
+            end
             continue
         end
 
-        length(tlist) == 1 || continue
         (t, le) = tlist[1]
         v1 = mesh.tri[le, t]
         v2 = mesh.tri[mod1(le + 1, 3), t]

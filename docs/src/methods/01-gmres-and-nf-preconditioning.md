@@ -684,10 +684,12 @@ println("Geometry-based preconditioner: $(stats_geo.niter) iterations")
 ### 8.7 Adjoint Solve for Optimization
 
 ```julia
-# Build a directivity objective matrix
+# Build an objective matrix for the power around broadside
+grid = make_sph_grid(24, 48)
 G_mat = radiation_vectors(mesh, rwg, grid, k)
-pol_ff = pol_linear_x(grid)
-Q = build_Q(G_mat, grid, pol_ff)   # broadside directivity
+pol_ff = pol_copolar(grid, Vec3(0.0, 0.0, 1.0), Vec3(1.0, 0.0, 0.0))
+mask = cap_mask(grid; theta_max=deg2rad(10.0))
+Q = build_Q(G_mat, grid, pol_ff; mask=mask)   # power of a broadside beam
 
 # Forward solve
 I, _ = solve_gmres(Z, v; preconditioner=P_nf)
@@ -730,9 +732,10 @@ P_ilu = build_nearfield_preconditioner(Z, mesh, rwg, cutoff;
                                        factorization=:ilu, ilu_tau=1e-3)
 I_ilu, stats_ilu = solve_gmres(Z, v; preconditioner=P_ilu)
 
-# Diagonal (Jacobi) preconditioner
+# Diagonal (Jacobi) preconditioner. It needs many more iterations: the defaults
+# (200 iterations, restart after 20) end with an error here.
 P_diag = build_nearfield_preconditioner(Z, mesh, rwg, cutoff; factorization=:diag)
-I_diag, stats_diag = solve_gmres(Z, v; preconditioner=P_diag)
+I_diag, stats_diag = solve_gmres(Z, v; preconditioner=P_diag, memory=N, maxiter=2N)
 
 println("Sparse LU:  $(stats_lu.niter) iterations")
 println("ILU:        $(stats_ilu.niter) iterations")

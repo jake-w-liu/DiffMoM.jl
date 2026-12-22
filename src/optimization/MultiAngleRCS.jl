@@ -48,8 +48,11 @@ function _multiangle_config_work_bytes(
         BigInt(sizeof(SVector{2,Float64}) + sizeof(Float64)) *
             quadrature_count
 
+    # Each angle has its own polarization matrices. Dense objectives need only
+    # those of the current angle.
     polarization_count = rcs_component == :total ? 2 : 1
     polarization_bytes = bytes(ComplexF64, 3, direction_count)
+    live_polarizations = polarization_count * (matrix_free_Q ? angle_count : 1)
     # The shared excitation cache keeps weights, mapped points, and areas.
     # Include the reference-coordinate rule that coexists while it is built.
     excitation_cache_peak =
@@ -63,7 +66,7 @@ function _multiangle_config_work_bytes(
         UInt64, cld(direction_count, 8sizeof(UInt64)))
 
     shared_peak = radiation_bytes +
-                  polarization_count * polarization_bytes +
+                  live_polarizations * polarization_bytes +
                   excitation_cache_peak + config_vector_bytes
     loop_peak = if matrix_free_Q
         weight_bytes = bytes(Float64, direction_count)
@@ -119,7 +122,7 @@ function _validate_multiangle_q(Q::AbstractMatrix{ComplexF64},
         Q.mask === nothing || length(Q.mask) == length(Q.weights) ||
             throw(DimensionMismatch(
                 "$label FarFieldQMatrix mask storage is inconsistent"))
-        (length(Q.work) == Q.N && length(Q.error_bounds) == Q.N) ||
+        (length(Q.work) == Q.N && length(Q.field) == size(Q.G_mat, 1)) ||
             throw(DimensionMismatch(
                 "$label FarFieldQMatrix workspace is inconsistent"))
         all(isfinite, Q.G_mat) ||
@@ -637,8 +640,10 @@ Build `AngleConfig` entries for multi-angle monostatic RCS optimization.
 - `grid`: `SphGrid` for far-field evaluation (shared across all angles)
 - `backscatter_cone`: half-angle in degrees for backscatter mask (default 15°)
 - `matrix_free_Q`: if true, store a matrix-free far-field objective operator
-- `rcs_component`: `:copol` for θ-polarized RCS, `:crosspol` for φ-polarized
-  RCS, or `:total` for the sum of both tangential components
+- `rcs_component`: `:copol` for the field component along the incident
+  polarization, `:crosspol` for the component across it, or `:total` for the sum
+  of both. `pol_copolar` carries the two directions from the backscatter
+  direction to the rest of the cone
 - `max_work_bytes`: positive ceiling for simultaneously live raw array payload
   owned by this build, including shared radiation data, excitation quadrature,
   returned configurations, and dense-Q construction workspace
@@ -711,10 +716,6 @@ function build_multiangle_configs(mesh::TriMesh, rwg::RWGData, k::Float64,
 
     eta0 = 376.730313668
     G_mat = radiation_vectors(mesh, rwg, grid, k; eta0=eta0)
-    # Only materialize polarizations retained by the selected objective.  A
-    # full polarization matrix can be large on production far-field grids.
-    pol_theta = rcs_component == :crosspol ? nothing : pol_linear_x(grid)
-    pol_phi = rcs_component == :copol ? nothing : pol_linear_y(grid)
 
     configs = Vector{AngleConfig}(undef, length(angles))
     # Every angle uses the same mesh and quadrature order.  Retain one cache
@@ -745,39 +746,18 @@ function build_multiangle_configs(mesh::TriMesh, rwg::RWGData, k::Float64,
         # Q matrix targeting backscatter direction
         mask = direction_mask(grid, bs_dir; half_angle=backscatter_cone * π / 180)
 
-        # Build per-angle polarization objective. The default θ̂ component keeps
-        # historical co-pol behavior. The total option matches bistatic_rcs,
-        # which sums both tangential far-field components.
+        # The total option matches bistatic_rcs, which sums both tangential
+        # far-field components.
+        component(vector) = (matrix_free_Q ? build_Q_operator : build_Q)(
+            G_mat, grid, pol_copolar(grid, bs_dir, vector); mask=mask)
         Q = if rcs_component == :copol
-            matrix_free_Q ?
-                build_Q_operator(
-                    G_mat, grid, pol_theta::Matrix{ComplexF64}; mask=mask) :
-                build_Q(
-                    G_mat, grid, pol_theta::Matrix{ComplexF64}; mask=mask)
+            component(pw_pol)
         elseif rcs_component == :crosspol
-            matrix_free_Q ?
-                build_Q_operator(
-                    G_mat, grid, pol_phi::Matrix{ComplexF64}; mask=mask) :
-                build_Q(
-                    G_mat, grid, pol_phi::Matrix{ComplexF64}; mask=mask)
+            component(cross(bs_dir, pw_pol))
+        elseif matrix_free_Q
+            sum_q_matrix(component(pw_pol), component(cross(bs_dir, pw_pol)))
         else
-            if matrix_free_Q
-                sum_q_matrix(
-                    build_Q_operator(
-                        G_mat, grid,
-                        pol_theta::Matrix{ComplexF64}; mask=mask),
-                    build_Q_operator(
-                        G_mat, grid,
-                        pol_phi::Matrix{ComplexF64}; mask=mask),
-                )
-            else
-                build_Q(
-                    G_mat, grid,
-                    pol_theta::Matrix{ComplexF64}; mask=mask) +
-                build_Q(
-                    G_mat, grid,
-                    pol_phi::Matrix{ComplexF64}; mask=mask)
-            end
+            component(pw_pol) + component(cross(bs_dir, pw_pol))
         end
 
         w = hasproperty(ang, :weight) ? Float64(ang.weight) : 1.0
@@ -804,7 +784,9 @@ Uses `ImpedanceLoadedOperator` internally to build Z(θ) = Z_base + Z_imp(θ).
 - `theta0`: initial impedance parameter vector
 
 # Keyword arguments
-- `maxiter`, `tol`, `m_lbfgs`, `alpha0`: L-BFGS parameters
+- `maxiter`, `tol`, `m_lbfgs`: L-BFGS parameters
+- `alpha0`: factor of the gradient in steps without curvature information,
+  chosen as in `optimize_lbfgs` by default
 - `reactive`: impedance mode (false=resistive, true=reactive)
 - `lb`, `ub`: box constraints on θ
 - `preconditioner`: fixed `AbstractPreconditionerData` for GMRES
@@ -848,7 +830,7 @@ function optimize_multiangle_rcs(Z_base::AbstractMatrix{ComplexF64},
                                   maxiter::Int=100,
                                   tol::Float64=1e-10,
                                   m_lbfgs::Int=10,
-                                  alpha0::Float64=0.01,
+                                  alpha0::Union{Nothing,Float64}=nothing,
                                   verbose::Bool=true,
                                   reactive::Bool=false,
                                   lb=nothing,
@@ -883,8 +865,7 @@ function optimize_multiangle_rcs(Z_base::AbstractMatrix{ComplexF64},
         throw(ArgumentError("tol must be finite and nonnegative, got $tol"))
     m_lbfgs >= 0 ||
         throw(ArgumentError("m_lbfgs must be nonnegative, got $m_lbfgs"))
-    (isfinite(alpha0) && alpha0 > 0.0) ||
-        throw(ArgumentError("alpha0 must be finite and positive, got $alpha0"))
+    _validate_step_scale(alpha0)
     objective in (:linear, :sum_log, :smoothmax_log) ||
         throw(ArgumentError(
             "Unknown multi-angle objective: $objective (expected :linear, :sum_log, or :smoothmax_log)"))
@@ -936,7 +917,7 @@ function optimize_multiangle_rcs(Z_base::AbstractMatrix{ComplexF64},
                 P;
                 matrix_count=3,
                 complex_vector_count=_checked_optimizer_count_add(
-                    thrice_angle_count, 2, "multi-angle workspace"),
+                    thrice_angle_count, 4, "multi-angle workspace"),
                 parameter_vector_count=iteration_parameter_vectors,
                 integer_vector_count=2,
                 additional_float_count=iteration_float_count,
@@ -952,7 +933,7 @@ function optimize_multiangle_rcs(Z_base::AbstractMatrix{ComplexF64},
                 P;
                 ieee_matrix_count=4,
                 ieee_vector_count=_checked_optimizer_count_add(
-                    thrice_angle_count, 3, "multi-angle workspace"),
+                    thrice_angle_count, 5, "multi-angle workspace"),
                 integer_vector_count=4,
                 parameter_vector_count=iteration_parameter_vectors,
                 additional_float_count=iteration_float_count,
@@ -1204,8 +1185,9 @@ function optimize_multiangle_rcs(Z_base::AbstractMatrix{ComplexF64},
         end
 
         # ── 7. Two-loop recursion ────────────────────────────────
+        step_scale = _optimizer_step_scale(alpha0, g, theta, lb, ub)
         r, history_valid = _optimizer_lbfgs_inverse_product(
-            g, s_list, y_list, alpha0)
+            g, s_list, y_list, step_scale)
         if !history_valid
             empty!(s_list)
             empty!(y_list)
@@ -1223,7 +1205,7 @@ function optimize_multiangle_rcs(Z_base::AbstractMatrix{ComplexF64},
         # Check if L-BFGS direction is descent; if not, use steepest descent
         if !_optimizer_dot_is_negative(g, d)
             copyto!(d, g)
-            rmul!(d, -alpha0)
+            rmul!(d, -step_scale)
             empty!(s_list)
             empty!(y_list)
         end
@@ -1343,7 +1325,7 @@ function optimize_multiangle_rcs(Z_base::AbstractMatrix{ComplexF64},
             empty!(s_list)
             empty!(y_list)
             copyto!(d, g)
-            rmul!(d, -alpha0)
+            rmul!(d, -step_scale)
             verbose && println("L-BFGS line search failed at iteration $iter; retrying projected steepest descent")
             ls_success = try_projected_line_search!(
                 d, "Steepest-descent line-search",

@@ -34,7 +34,7 @@ const MIN_BINARY_FRACTION = 0.85
 const MIN_REDUCTION_VS_PEC_DB = 10.0
 const MIN_ADVANTAGE_VS_CHECKER_DB = 1.0
 const MAX_VOLUME_ERROR = 0.02
-const MAX_POWER_RESIDUAL = 0.10
+const MAX_POWER_RESIDUAL = 1e-4
 mkpath(DATA_DIR)
 mkpath(FIG_DIR)
 
@@ -361,18 +361,15 @@ J_spec_opt = real(dot(I_opt, Q_spec * I_opt))
 
 modes_opt, R_opt = reflection_coefficients(mesh, rwg, Vector{ComplexF64}(I_opt), k, lattice;
                                            pol=pol_inc, E0=1.0)
-pb_opt = power_balance(Vector{ComplexF64}(I_opt), Z_pen_opt, dx_cell*dy_cell, k, modes_opt, R_opt;
-                       transmission=:floquet)
+# The amplitude vectors contain both polarizations of each order.
+_, R_vec_opt = reflection_coefficient_vectors(mesh, rwg, Vector{ComplexF64}(I_opt), k, lattice; E0=1.0)
+pb_opt = power_balance(Vector{ComplexF64}(I_opt), Z_pen_opt, dx_cell*dy_cell, k, modes_opt, R_vec_opt;
+                       transmission=:floquet, pol=pol_inc)
 
 R00_pec = abs(R_pec[spec_pos])
 R00_opt = abs(R_opt[spec_pos])
 binary_frac = count(x -> x < 0.05 || x > 0.95, rho_bar_final) / Nt
 vf_final = mean(rho_bar_final)
-
-function mode_power_fraction(mode, R, k)
-    mode.propagating || return 0.0
-    return abs2(R) * real(mode.kz) / k
-end
 
 J_spec_red_dB = 10 * log10(max(J_spec_opt, 1e-30) / max(J_spec_pec, 1e-30))
 R00_red_dB = 20 * log10(max(R00_opt, 1e-30) / max(R00_pec, 1e-30))
@@ -397,8 +394,9 @@ function analyze_baseline(name, rho_bar_in)
     J_spec_b = real(dot(I_b, Q_spec * I_b))
     modes_b, R_b = reflection_coefficients(mesh, rwg, Vector{ComplexF64}(I_b), k, lattice;
                                            pol=pol_inc, E0=1.0)
-    pb_b = power_balance(Vector{ComplexF64}(I_b), Z_pen, dx_cell*dy_cell, k, modes_b, R_b;
-                         transmission=:floquet)
+    _, R_vec_b = reflection_coefficient_vectors(mesh, rwg, Vector{ComplexF64}(I_b), k, lattice; E0=1.0)
+    pb_b = power_balance(Vector{ComplexF64}(I_b), Z_pen, dx_cell*dy_cell, k, modes_b, R_vec_b;
+                         transmission=:floquet, pol=pol_inc)
     R00_b = abs(R_b[spec_pos])
     bin = count(x -> x < 0.05 || x > 0.95, rho_bar_in) / length(rho_bar_in)
     J_red = 10 * log10(max(J_spec_b, 1e-30) / max(J_spec_pec, 1e-30))
@@ -409,7 +407,8 @@ function analyze_baseline(name, rho_bar_in)
     return (name=name, J_spec=J_spec_b, R00=R00_b, J_red_dB=J_red, R00_red_dB=R00_red,
             refl=pb_b.refl_frac, abs_f=pb_b.abs_frac, trans=pb_b.trans_frac,
             resid=pb_b.resid_frac, bin=bin, vf=mean(rho_bar_in),
-            pb=pb_b, modes=modes_b, R=R_b)
+            pb=pb_b, modes=modes_b, R=R_b,
+            fractions=reflected_power_fractions(modes_b, R_vec_b, k))
 end
 
 # Use the finest even checkerboard whose square width is at least the density
@@ -516,10 +515,8 @@ for mode in bl_opt.modes
     push!(floquet_rows, (
         "($(mode.m),$(mode.n))", mode.m, mode.n,
         abs(bl_pec.R[i_pec]), abs(bl_checker.R[i_checker]), abs(bl_gray.R[i_gray]), abs(bl_opt.R[i_opt]),
-        mode_power_fraction(bl_pec.modes[i_pec], bl_pec.R[i_pec], k),
-        mode_power_fraction(bl_checker.modes[i_checker], bl_checker.R[i_checker], k),
-        mode_power_fraction(bl_gray.modes[i_gray], bl_gray.R[i_gray], k),
-        mode_power_fraction(bl_opt.modes[i_opt], bl_opt.R[i_opt], k),
+        bl_pec.fractions[i_pec], bl_checker.fractions[i_checker],
+        bl_gray.fractions[i_gray], bl_opt.fractions[i_opt],
     ))
 end
 CSV.write(joinpath(DATA_DIR, "results_redistribution_floquet.csv"), floquet_rows)

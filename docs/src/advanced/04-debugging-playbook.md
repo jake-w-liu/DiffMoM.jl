@@ -212,9 +212,10 @@ Mp_eff, _ = transform_patch_matrices(
     Mp; preconditioner_M=M, preconditioner_factor=factor)
 ```
 
-The high-level optimizers handle this path when their `preconditioner_M` or
-`preconditioning` options are used. Keep the same effective system and
-derivative blocks in the forward, adjoint, and gradient calculations.
+Each transformed block is a dense matrix. The high-level optimizers obtain the
+same gradient from the original `Mp` and `factor' \ mu`, where `mu` is the adjoint
+solution of the effective system. Use one of the two forms consistently in the
+adjoint and gradient calculations.
 
 A near-field GMRES preconditioner is a Krylov solver aid. Pass it through the
 `preconditioner` or `nf_preconditioner` keyword. `solve_gmres_adjoint` applies
@@ -230,6 +231,7 @@ because GMRES uses a near-field preconditioner.
 | Far field has unexpected radial content | Normalized radial error and array shapes | Rebuild `G_mat`, `grid`, and `E_ff` together |
 | Power ratio misses its benchmark gate | `P_in`, `P_rad`, mesh level, and grid level | Mesh and angular-grid refinement |
 | `I'QI` differs from a direct sum | Shared `G_mat`, `pol_mat`, mask, and weights | Reconstruct both values in one scope |
+| Input impedance of a port is far too small | Warnings of the assembly and the listed port edges | List all edges across the conductor |
 | Adjoint and finite difference disagree | Step sweep and forward/adjoint residuals | Small problem with conditioning off, then on |
 | External solver disagrees | Convention and geometry record | Analytical case or identical-mesh comparison |
 

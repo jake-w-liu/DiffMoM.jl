@@ -7,7 +7,7 @@
 #
 # where k_∥ = (kx, ky) is the Bloch wave vector and G_0 = exp(-ikR)/(4πR).
 #
-# Implementation: Helmholtz-Ewald splitting (Capolino/Wilton/Johnson, IEEE TAP 2005).
+# Implementation: Helmholtz-Ewald splitting (Jordan/Richter/Sheng, J. Comput. Phys. 63, 1986).
 #   G_per = S_spatial + S_spectral
 #
 # Both sums converge exponentially with splitting parameter E.
@@ -756,13 +756,17 @@ function _spectral_kz(k::Float64, kappa_x::Float64, kappa_y::Float64)
            ComplexF64(0.0, -magnitude)
 end
 
+# An order with |kz| below this multiple of k travels along the array. Its term
+# in the Green function grows without limit (Wood anomaly).
+const _PERIODIC_GRAZING_LIMIT = 1.0e-6
+
 # Compare the longitudinal wavenumber to the free-space wavenumber as a ratio.
 # Forming `1e-6 * k` loses the Wood-anomaly threshold when `k` is subnormal;
 # division preserves the intended relative test throughout the Float64 range.
 @inline function _periodic_is_wood_anomaly(kz::ComplexF64, k::Float64)
     longitudinal_magnitude = max(abs(real(kz)), abs(imag(kz)))
     iszero(longitudinal_magnitude) && return true
-    return longitudinal_magnitude / k < 1.0e-6
+    return longitudinal_magnitude / k < _PERIODIC_GRAZING_LIMIT
 end
 
 # ─────────────────────────────────────────────────────────────────
@@ -784,6 +788,11 @@ Decomposed into three exponentially convergent sums:
 Numerically stable for any period via E-clamping (see `PeriodicLattice`).
 The call-site `k` must match `lattice.k`, because the Bloch phase, Ewald split,
 and spectral truncation stored in the lattice depend on that wavenumber.
+
+The Green's function is infinite if a Floquet order travels along the array
+(`|kz| < 1e-6 k`). This function then returns the sum of all other terms. The
+matrix assembly treats such an order separately, because the solution of the
+scattering problem stays finite.
 """
 function greens_periodic_correction(r::SVector{3,<:Real},
                                     rp::SVector{3,<:Real}, k::Real,
@@ -860,7 +869,6 @@ function greens_periodic_correction(r::SVector{3,<:Real},
             # off-axis modes at the light cone (e.g. p²+q² = (d/λ)² via
             # Pythagorean triples) can have |kz| ≈ 3e-6 from floating-point
             # error in κ² - k², far above an absolute 1e-12 threshold.
-            # Nearest non-Wood mode has |kz| ≥ k/d_λ, giving >1e4 safety margin.
             _periodic_is_wood_anomaly(kz, kw) && continue
 
             # Phase from observation-source offset

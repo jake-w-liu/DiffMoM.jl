@@ -244,25 +244,6 @@ end
     return kernel_scale <= component_limit / transformed_dipole_scale
 end
 
-@inline function _fft_dipole_dynamic_range_requires_direct_3d(
-        largest_component::Float64,
-        smallest_component::Float64,
-        channels::Int,
-        transform_size::Int)
-    iszero(largest_component) && return false
-    isfinite(largest_component) && isfinite(smallest_component) ||
-        return true
-    # Each spatial convolution component is a reduction over every padded
-    # source and channel. If a nonzero dipole component is below this binary64
-    # reduction bound, FFT roundoff can erase the term before it cancels a
-    # larger contribution. The direct operator has the exact fallback needed
-    # to resolve that exceptional dynamic range.
-    reduction_terms = Base.Checked.checked_mul(channels, transform_size)
-    error_factor = _ieee_product_error_factor(
-        Float64, 2, reduction_terms)
-    return smallest_component <= error_factor * largest_component
-end
-
 function fft_dda_kernel_3d(
         grid::VoxelGrid3D, k0::Real;
         max_storage_bytes::Integer=_default_max_dense_payload_bytes())
@@ -367,8 +348,6 @@ function LinearAlgebra.mul!(y::AbstractVector{ComplexF64},
         qhat = A.qhat
         conv = A.conv
         fill!(qhat, 0.0 + 0.0im)
-        largest_dipole_component = 0.0
-        smallest_dipole_component = Inf
 
         idx = 0
         try
@@ -378,31 +357,12 @@ function LinearAlgebra.mul!(y::AbstractVector{ComplexF64},
                     A.alpha[idx], _read_field_component(xread, idx),
                     A.kernel.interaction_scale, "scaled FFT DDA dipole", idx,Val(true))
                 for b in 1:3
-                    value = qvec[b]
-                    qhat[ix, iy, iz, b] = value
-                    for part in (real(value), imag(value))
-                        magnitude = abs(part)
-                        iszero(magnitude) && continue
-                        largest_dipole_component = max(
-                            largest_dipole_component, magnitude)
-                        smallest_dipole_component = min(
-                            smallest_dipole_component, magnitude)
-                    end
+                    qhat[ix, iy, iz, b] = qvec[b]
                 end
             end
         catch err
             err isa OverflowError || rethrow()
             needs_direct_fallback = true
-        end
-
-        if !needs_direct_fallback
-            needs_direct_fallback =
-                _fft_dipole_dynamic_range_requires_direct_3d(
-                    largest_dipole_component,
-                    smallest_dipole_component,
-                    3,
-                    length(conv),
-                )
         end
 
         if !needs_direct_fallback
@@ -418,37 +378,6 @@ function LinearAlgebra.mul!(y::AbstractVector{ComplexF64},
         end
 
         if !needs_direct_fallback
-            # With a nonzero beta, preserve the original output until every
-            # FFT row has passed the final identity-minus-convolution
-            # cancellation check.  The exceptional direct fallback then sees
-            # the same y that the caller supplied.
-            if !overwrite
-                for a in 1:3
-                    fill!(conv, 0.0 + 0.0im)
-                    for b in 1:3
-                        conv .+=
-                            view(A.kernel.kernel_hat, :, :, :, a, b) .*
-                            view(qhat, :, :, :, b)
-                    end
-                    mul!(conv, A.plans.inverse, conv)
-                    idx = 0
-                    for iz in 1:nz, iy in 1:ny, ix in 1:nx
-                        idx += 1
-                        row = _dda_index(idx, a)
-                        convolution = conv[ix, iy, iz]
-                        value = xread[row] - convolution
-                        if _scaled_sum_requires_exact(
-                                xread[row], -convolution, value)
-                            needs_direct_fallback = true
-                            break
-                        end
-                    end
-                    needs_direct_fallback && break
-                end
-            end
-        end
-
-        if !needs_direct_fallback
             for a in 1:3
                 fill!(conv, 0.0 + 0.0im)
                 for b in 1:3
@@ -461,18 +390,10 @@ function LinearAlgebra.mul!(y::AbstractVector{ComplexF64},
                 for iz in 1:nz, iy in 1:ny, ix in 1:nx
                     idx += 1
                     row = _dda_index(idx, a)
-                    convolution = conv[ix, iy, iz]
-                    value = xread[row] - convolution
-                    if overwrite && _scaled_sum_requires_exact(
-                            xread[row], -convolution, value)
-                        needs_direct_fallback = true
-                        break
-                    end
                     y[row] = _dda_scaled_output_3d(
-                        value, y[row], alpha_scale, beta_scale,
-                        overwrite, row)
+                        xread[row] - conv[ix, iy, iz], y[row],
+                        alpha_scale, beta_scale, overwrite, row)
                 end
-                needs_direct_fallback && break
             end
         end
     finally
@@ -673,8 +594,6 @@ function LinearAlgebra.mul!(y::AbstractVector{ComplexF64},
         qhat = A.qhat
         conv = A.conv
         fill!(qhat, 0.0 + 0.0im)
-        largest_dipole_component = 0.0
-        smallest_dipole_component = Inf
 
         idx = 0
         try
@@ -685,31 +604,12 @@ function LinearAlgebra.mul!(y::AbstractVector{ComplexF64},
                     A.kernel.interaction_scale,
                     "scaled FFT EM-DDA dipole", idx,Val(true))
                 for b in 1:6
-                    value = q6[b]
-                    qhat[ix, iy, iz, b] = value
-                    for part in (real(value), imag(value))
-                        magnitude = abs(part)
-                        iszero(magnitude) && continue
-                        largest_dipole_component = max(
-                            largest_dipole_component, magnitude)
-                        smallest_dipole_component = min(
-                            smallest_dipole_component, magnitude)
-                    end
+                    qhat[ix, iy, iz, b] = q6[b]
                 end
             end
         catch err
             err isa OverflowError || rethrow()
             needs_direct_fallback = true
-        end
-
-        if !needs_direct_fallback
-            needs_direct_fallback =
-                _fft_dipole_dynamic_range_requires_direct_3d(
-                    largest_dipole_component,
-                    smallest_dipole_component,
-                    6,
-                    length(conv),
-                )
         end
 
         if !needs_direct_fallback
@@ -725,33 +625,6 @@ function LinearAlgebra.mul!(y::AbstractVector{ComplexF64},
         end
 
         if !needs_direct_fallback
-            if !overwrite
-                for a in 1:6
-                    fill!(conv, 0.0 + 0.0im)
-                    for b in 1:6
-                        conv .+=
-                            view(A.kernel.kernel_hat, :, :, :, a, b) .*
-                            view(qhat, :, :, :, b)
-                    end
-                    mul!(conv, A.plans.inverse, conv)
-                    idx = 0
-                    for iz in 1:nz, iy in 1:ny, ix in 1:nx
-                        idx += 1
-                        row = _em_index(idx, a)
-                        convolution = conv[ix, iy, iz]
-                        value = xread[row] - convolution
-                        if _scaled_sum_requires_exact(
-                                xread[row], -convolution, value)
-                            needs_direct_fallback = true
-                            break
-                        end
-                    end
-                    needs_direct_fallback && break
-                end
-            end
-        end
-
-        if !needs_direct_fallback
             for a in 1:6
                 fill!(conv, 0.0 + 0.0im)
                 for b in 1:6
@@ -764,18 +637,10 @@ function LinearAlgebra.mul!(y::AbstractVector{ComplexF64},
                 for iz in 1:nz, iy in 1:ny, ix in 1:nx
                     idx += 1
                     row = _em_index(idx, a)
-                    convolution = conv[ix, iy, iz]
-                    value = xread[row] - convolution
-                    if overwrite && _scaled_sum_requires_exact(
-                            xread[row], -convolution, value)
-                        needs_direct_fallback = true
-                        break
-                    end
                     y[row] = _dda_scaled_output_3d(
-                        value, y[row], alpha_scale, beta_scale,
-                        overwrite, row)
+                        xread[row] - conv[ix, iy, iz], y[row],
+                        alpha_scale, beta_scale, overwrite, row)
                 end
-                needs_direct_fallback && break
             end
         end
     finally

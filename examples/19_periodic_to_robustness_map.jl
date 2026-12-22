@@ -55,17 +55,6 @@ function parse_float_list(s::String, variable::String)
     return vals
 end
 
-function pol_te_matrix(grid::SphGrid)
-    NΩ = length(grid.w)
-    pol = zeros(ComplexF64, 3, NΩ)
-    for q in 1:NΩ
-        φ = grid.phi[q]
-        # phi-hat (TE/s-polarization basis around z-axis), unit and transverse to rhat.
-        pol[:, q] = SVector(-sin(φ), cos(φ), 0.0)
-    end
-    return pol
-end
-
 function make_checkerboard_rho(mesh::TriMesh, Nx::Int, Ny::Int, dx_cell::Float64, dy_cell::Float64)
     Nt = ntriangles(mesh)
     c = [triangle_center(mesh, t) for t in 1:Nt]
@@ -95,8 +84,9 @@ function get_case_result(case_name::String, rho_bar::Vector{Float64}, Z_per::Mat
     idx00 = findfirst(m -> m.m == 0 && m.n == 0, modes)
     idx00 === nothing && error("Specular (0,0) mode missing for $case_name")
 
-    pb = power_balance(Vector{ComplexF64}(I), Z_pen, dx_cell * dy_cell, k, modes, R;
-                       transmission=:floquet)
+    _, R_vec = reflection_coefficient_vectors(mesh, rwg, Vector{ComplexF64}(I), k, lattice; E0=1.0)
+    pb = power_balance(Vector{ComplexF64}(I), Z_pen, dx_cell * dy_cell, k, modes, R_vec;
+                       transmission=:floquet, pol=pol_inc)
     metrics = (J_spec, abs(R[idx00]), pb.refl_frac, pb.abs_frac,
                pb.trans_frac, pb.resid_frac)
     all(isfinite, metrics) || error(
@@ -252,8 +242,8 @@ for fghz in freqs_ghz
         v = Vector{ComplexF64}(assemble_excitation(mesh, case_rwg, pw))
         grid_ff = make_sph_grid(20, 40)
         G = radiation_vectors(mesh, case_rwg, grid_ff, k)
-        pol_ff = pol_te_matrix(grid_ff)
         spec_dir = Vec3(sin(theta) * cos(phi), sin(theta) * sin(phi), cos(theta))
+        pol_ff = pol_copolar(grid_ff, spec_dir, Vec3(pol_te...))
         mask_spec = direction_mask(grid_ff, spec_dir; half_angle=10 * π / 180)
         Q_spec = Matrix{ComplexF64}(build_Q(G, grid_ff, pol_ff; mask=mask_spec))
 

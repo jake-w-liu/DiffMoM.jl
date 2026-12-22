@@ -204,8 +204,9 @@ Mp_effective, _ = transform_patch_matrices(
 ```
 
 Use `Z_effective`, `v_effective`, and `Mp_effective` together in the forward,
-adjoint, and gradient calculations. The high-level optimizers perform this
-transformation for their mass-conditioning options.
+adjoint, and gradient calculations. The high-level optimizers keep the original
+`Mp` and map the adjoint solution with `factor'` instead, which gives the same
+gradient without a dense matrix per patch.
 
 A near-field preconditioner passed to GMRES is different. It changes the
 iterative solve, not the physical derivative blocks. Keep the original-system

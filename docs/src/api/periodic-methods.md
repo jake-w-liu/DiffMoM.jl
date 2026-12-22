@@ -75,6 +75,9 @@ Supported scope:
   stores Bloch phases, Ewald splitting, and spectral truncation derived from
   its construction wavenumber, so reusing it at another frequency is invalid.
 - All point coordinates must be finite.
+- If a Floquet order travels along the array (`|kz| < 1e-6 k`), the Green function
+  is infinite. The function then returns the sum of all other terms. The matrix
+  assembly treats such orders separately, because the current stays finite.
 
 **Parameters:**
 
@@ -159,7 +162,7 @@ Fields:
 
 ### `floquet_modes(k, lattice; N_orders=3)`
 
-Enumerate modes `(m,n)` for `m,n in [-N_orders, N_orders]` and classify each as propagating or evanescent.
+Enumerate modes `(m,n)` for `m,n in [-N_orders, N_orders]` and classify each as propagating or evanescent. A mode that travels along the array (`|kz| < 1e-6 k`) counts as evanescent.
 
 **Parameters:**
 
@@ -175,7 +178,9 @@ Enumerate modes `(m,n)` for `m,n in [-N_orders, N_orders]` and classify each as 
 
 ### `reflection_coefficients(mesh, rwg, I_coeffs, k, lattice; quad_order=3, N_orders=3, E0=1.0, pol=SVector(1.0, 0.0, 0.0), eta0=376.730313668, max_work_bytes=536_870_912, max_fourier_terms=200_000_000, max_exact_fourier_terms=2_000_000)`
 
-Compute complex reflection coefficients for propagating Floquet modes by integrating the current Fourier coefficient over the unit cell.
+Compute the co-polar reflection coefficient of each propagating Floquet mode from the Fourier coefficient of the current in the unit cell.
+
+`pol` is the polarization `p` of the incident wave, for example the one given to `make_plane_wave`. Only its part across the direction of incidence counts, and a vector along this direction raises an error. The co-polar vector of the incident order is the mirror image `(px, py, -pz)`. A perfectly conducting sheet therefore has `R_00 = -1` at every angle and for both polarizations. For the other orders, the co-polar vector is the part of the mirror image across their direction.
 
 **Parameters:**
 
@@ -189,7 +194,7 @@ Compute complex reflection coefficients for propagating Floquet modes by integra
 | `quad_order` | `Int` | `3` | Quadrature order for current integration. |
 | `N_orders` | `Int` | `3` | Floquet order truncation. |
 | `E0` | `Float64` | `1.0` | Incident field amplitude. |
-| `pol` | `SVector{3,Float64}` | `SVector(1.0, 0.0, 0.0)` | Incident polarization vector used in coefficient projection. |
+| `pol` | `SVector{3,Float64}` | `SVector(1.0, 0.0, 0.0)` | Polarization of the incident wave. |
 | `eta0` | `Float64` | `376.730313668` | Free-space impedance. |
 | `max_work_bytes` | `Integer` | `536_870_912` | Maximum raw payload for modes, outputs, and retained Fourier-integration workspaces. |
 | `max_fourier_terms` | `Integer` | `200_000_000` | Maximum ordinary current-integration terms, including current samples and all propagating modes. |
@@ -239,19 +244,21 @@ modes, R_vecs = reflection_coefficient_vectors(mesh, rwg, I, k, lattice; N_order
 
 ---
 
-### `reflected_power_fractions(modes, R_vecs, k)`
+### `reflected_power_fractions(modes, R_vecs, k; incident_order=(0, 0))`
 
-Return the reflected power fraction carried by each Floquet order from full vector
-reflection amplitudes (as produced by `reflection_coefficient_vectors`). The total
-reflected fraction is `sum(p)`.
+Return the fraction of the incident power that each Floquet order reflects, from the
+vectors of `reflection_coefficient_vectors`. The powers are those through the plane
+of the array, so the fraction of order `(m,n)` is `|R_mn|^2 kz_mn / kz_inc`. The
+total reflected fraction is `sum(p)`.
 
 **Parameters:**
 
-| Parameter | Type | Description |
-|-----------|------|-------------|
-| `modes` | `Vector{FloquetMode}` | Floquet mode list. |
-| `R_vecs` | `Vector{SVector{3,ComplexF64}}` | Vector reflection amplitudes aligned with `modes`. |
-| `k` | `Real` | Free-space wavenumber. |
+| Parameter | Type | Default | Description |
+|-----------|------|---------|-------------|
+| `modes` | `Vector{FloquetMode}` | -- | Floquet mode list. |
+| `R_vecs` | `Vector{SVector{3,ComplexF64}}` | -- | Vector reflection amplitudes aligned with `modes`. |
+| `k` | `Real` | -- | Free-space wavenumber. |
+| `incident_order` | `Tuple{Int,Int}` | `(0, 0)` | Which order carries the incident field. |
 
 **Returns:** `Vector{Float64}`, one per mode (evanescent-mode entries are zero).
 
@@ -284,6 +291,26 @@ Convention:
 
 ---
 
+### `transmission_coefficient_vectors(modes, R_vecs, k; pol=SVector(1.0, 0.0, 0.0), incident_order=(0, 0))`
+
+Transmitted field vector of each Floquet order behind a free-standing sheet, from the vectors of `reflection_coefficient_vectors`.
+
+A sheet of electric current radiates mirror-symmetric fields. The scattered wave behind the sheet is therefore the mirror image `(Rx, Ry, -Rz)` of the reflected wave. The incident order adds the incident wave with the polarization `pol`.
+
+**Parameters:**
+
+| Parameter | Type | Default | Description |
+|-----------|------|---------|-------------|
+| `modes` | `Vector{FloquetMode}` | -- | Floquet mode list. |
+| `R_vecs` | `Vector{SVector{3,ComplexF64}}` | -- | Vector reflection amplitudes aligned with `modes`. |
+| `k` | `Real` | -- | Free-space wavenumber. |
+| `pol` | `SVector{3,Float64}` | `SVector(1.0, 0.0, 0.0)` | Polarization of the incident wave. |
+| `incident_order` | `Tuple{Int,Int}` | `(0, 0)` | Which order carries the incident field. |
+
+**Returns:** `Vector{SVector{3,ComplexF64}}` with the same ordering as `modes`.
+
+---
+
 ### `specular_rcs_objective(mesh, rwg, grid, k, lattice; quad_order=3, half_angle=pi/18, polarization=:x)`
 
 Build a quadratic objective matrix `Q` that integrates scattered power inside a cone around the specular reflection direction.
@@ -292,22 +319,24 @@ Implementation details:
 - Specular direction is derived from Bloch wavevector in `lattice`.
 - Uses `direction_mask` to define the cone.
 - Uses `radiation_vectors` + `build_Q`.
-- Supported symbol values:
-  - `:x`, `:theta`, `:tm` → `pol_linear_x(grid)` (`theta_hat` basis)
-  - `:y`, `:phi`, `:te` → `pol_linear_y(grid)` (`phi_hat` basis)
+- The symbols name the field component at the specular direction. `pol_copolar` carries it to the rest of the cone:
+  - `:x`, `:y`: the part of this axis across the specular direction
+  - `:theta`, `:tm`: `theta_hat`, in the plane of incidence
+  - `:phi`, `:te`: `phi_hat`, across the plane of incidence
+- At normal incidence `:theta` and `:tm` equal `:x`, and `:phi` and `:te` equal `:y`.
 - You may also pass a custom polarization matrix of size `(3, NΩ)`.
 
 **Returns:** `Matrix{ComplexF64}` objective matrix.
 
 ---
 
-### `power_balance(I_coeffs, Z_pen, A_cell, k, modes, R_coeffs; eta0=376.730313668, E0=1.0, transmission=:none, T_coeffs=nothing, incident_order=(0, 0))`
+### `power_balance(I_coeffs, Z_pen, A_cell, k, modes, R; eta0=376.730313668, E0=1.0, transmission=:none, T_coeffs=nothing, incident_order=(0, 0), pol=SVector(1.0, 0.0, 0.0))`
 
-Compute periodic-cell power accounting:
+Compute periodic-cell power accounting. `R` holds the reflected amplitudes of the orders in `modes`. Pass the vectors of `reflection_coefficient_vectors` to count the complete power of each order. The scalars of `reflection_coefficients` count its co-polar part only, so the cross-polarized power is missing in `P_refl` and appears in `P_resid`.
 
-- `P_inc`: incident power through cell area.
+- `P_inc`: incident power through the cell area.
 - `P_refl`: sum of propagating reflected Floquet powers.
-- `P_abs`: absorbed penalty power `0.5 * Re(I' * Z_pen * I)`.
+- `P_abs`: power absorbed in the sheet, `-0.5 * Re(I' * Z_pen * I)`, with `Z_pen` from `assemble_Z_penalty` or `assemble_Z_impedance`.
 - `P_trans`: transmitted power (mode-dependent, via `transmission` option).
 - `P_resid = P_inc - P_refl - P_abs - P_trans`.
 
@@ -318,7 +347,7 @@ Compute periodic-cell power accounting:
 `transmission` options:
 - `:none`: set `P_trans = 0`.
 - `:closure`: infer `P_trans` from conservation residual (clamped to `[0, P_inc]`).
-- `:floquet`: compute `P_trans` from transmitted Floquet amplitudes (`T_coeffs` or inferred via `transmission_coefficients`).
+- `:floquet`: compute `P_trans` from the transmitted amplitudes. Without `T_coeffs`, they follow from `R` for a free-standing sheet. With vectors, this needs the polarization `pol` of the incident wave. `T_coeffs` must have the same form as `R`, scalars or vectors.
 
 ---
 
@@ -332,7 +361,9 @@ rwg = build_rwg_periodic(mesh, lattice;
 Z_per = assemble_Z_efie_periodic(mesh, rwg, k, lattice)
 I = solve_forward(Z_per, v)
 
-modes, R = reflection_coefficients(mesh, rwg, I, k, lattice; N_orders=3)
+# pol is the polarization of the incident wave.
+modes, R = reflection_coefficients(mesh, rwg, I, k, lattice; N_orders=3, pol=pol)
+modes, R_vecs = reflection_coefficient_vectors(mesh, rwg, I, k, lattice; N_orders=3)
 
 # SIMP penalty impedance Z_pen (used for P_abs in power_balance).
 # See the topology-optimization API for precompute_triangle_mass / DensityConfig / assemble_Z_penalty.
@@ -340,7 +371,8 @@ Mt = precompute_triangle_mass(mesh, rwg)
 config = DensityConfig(; p=3.0, Z_max_factor=10.0, vf_target=0.5, reactive=true)
 Z_pen = assemble_Z_penalty(Mt, rho_bar, config)   # rho_bar: filtered/projected densities, length = ntriangles(mesh)
 
-pb = power_balance(I, Z_pen, lattice.dx * lattice.dy, k, modes, R)
+pb = power_balance(I, Z_pen, lattice.dx * lattice.dy, k, modes, R_vecs;
+                   transmission=:floquet, pol=pol)
 
 Q_spec = specular_rcs_objective(mesh, rwg, grid, k, lattice; half_angle=pi/18)
 ```
@@ -363,12 +395,12 @@ Q_spec = specular_rcs_objective(mesh, rwg, grid, k, lattice; half_angle=pi/18)
 |------|----------|
 | `src/basis/PeriodicGreens.jl` | `PeriodicLattice`, `greens_periodic_correction` |
 | `src/assembly/PeriodicEFIE.jl` | `assemble_Z_efie_periodic` |
-| `src/postprocessing/PeriodicMetrics.jl` | `FloquetMode`, `floquet_modes`, `reflection_coefficients`, `reflection_coefficient_vectors`, `reflected_power_fractions`, `transmission_coefficients`, `specular_rcs_objective`, `power_balance` |
+| `src/postprocessing/PeriodicMetrics.jl` | `FloquetMode`, `floquet_modes`, `reflection_coefficients`, `reflection_coefficient_vectors`, `reflected_power_fractions`, `transmission_coefficients`, `transmission_coefficient_vectors`, `specular_rcs_objective`, `power_balance` |
 
 ---
 
 ## Exercises
 
 - **Basic:** Construct `PeriodicLattice(dx, dy, theta_inc, phi_inc, k)` and inspect how `N_spectral` changes as `dx` and `dy` increase.
-- **Practical:** Solve one periodic case, compute `(modes, R_coeffs)`, then compare `power_balance` with `transmission=:none` and `transmission=:floquet`.
+- **Practical:** Solve one periodic case, compute `(modes, R_vecs)`, then compare `power_balance` with `transmission=:none` and `transmission=:floquet`.
 - **Challenge:** Build `Q = specular_rcs_objective(...)` for two incidence angles and verify the selected specular cone shifts consistently with Bloch phase (`kx_bloch`, `ky_bloch`).

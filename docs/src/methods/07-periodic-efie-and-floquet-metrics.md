@@ -95,15 +95,18 @@ Supported scope:
   spectral truncation were derived from that construction wavenumber and
   cannot be reused at another frequency.
 
-### 2.2 Wood-Anomaly Guard
+### 2.2 Orders at Grazing (Wood Anomalies)
 
-In the spectral loop, modes with near-zero `|kz|` are skipped with:
+The term of an order in the Green function is proportional to $1/k_{z,mn}$. If an
+order travels along the array, the Green function is infinite, but the current
+and the fields of the array stay finite. An example is a square cell with a period
+of one wavelength at normal incidence.
 
-```julia
-abs(kz) < 1e-6 * kw && continue
-```
-
-to avoid numerical blow-up at/near Wood anomalies in this implementation path.
+`greens_periodic_correction` leaves out the terms of orders with
+`|kz| < 1e-6 k` and returns the sum of all others. The matrix assembly does not
+use this shortcut. It treats all orders close to grazing as described in
+Section 3.3. `floquet_modes` counts an order with `|kz| < 1e-6 k` as evanescent,
+because it carries no power away from the array.
 
 ---
 
@@ -149,6 +152,33 @@ quadrature-point pair. `max_work_bytes` bounds dense matrices;
 and task scratch; `max_adjacency_pairs` bounds free-space adjacency records;
 and `max_green_terms` bounds the complete Ewald-series traversal.
 
+### 3.3 Orders Close to Grazing
+
+The large part $1/(2ik_z)$ of an order close to grazing appears in the vector
+potential and in the scalar potential. Along the direction of travel, the two
+cancel except for the factor $(k_z/k)^2$. Product quadrature misses this
+cancellation slightly, and $1/k_z$ would magnify the difference. For every order
+with $|k_z|<0.1k$, the assembler therefore takes $1/(2ik_z)$ out of the kernel
+and adds its exact contribution. With the transform of each basis function,
+
+```math
+\mathbf a_n=\int \mathbf f_n(\mathbf r)\,e^{i\boldsymbol\kappa\cdot\mathbf r}\,dS,
+```
+
+this contribution is
+
+```math
+\frac{-i\omega\mu_0}{dx\,dy}\,\frac{1}{2ik_z}
+\left[\overline{a_{m,\perp}}\,a_{n,\perp}
++\frac{k_z^2}{k^2}\,\overline{a_{m,\parallel}}\,a_{n,\parallel}\right],
+```
+
+where $\parallel$ and $\perp$ denote the components along and across
+$\boldsymbol\kappa$. An order with $|k_z|<10^{-6}k$ is computed with
+$k_z=-10^{-6}ik$. This changes the solution by a relative amount of the same size.
+The test `test/test_periodic_orders.jl` compares cells of exactly one wavelength
+with slightly smaller and larger ones.
+
 ---
 
 ## 4. Floquet Mode Enumeration
@@ -182,10 +212,18 @@ Each `FloquetMode` stores `(m,n,kx,ky,kz,propagating,theta_r,phi_r)` where angle
 `reflection_coefficients(...)` computes current Fourier coefficients and applies:
 
 ```math
-R_{mn} = -\frac{\eta_0 k}{2\,k_{z,mn}\,E_0}\,(\hat{e}_{\text{mode}} \cdot \tilde{\mathbf{J}}_{mn}).
+R_{mn} = -\frac{\eta_0 k}{2\,k_{z,mn}\,E_0}\,(\hat{\mathbf e}_{mn} \cdot \tilde{\mathbf{J}}_{mn}).
 ```
 
-where $\hat{e}_{\text{mode}}$ is the normalized projection of the incident polarization onto the mode-transverse plane.
+The keyword `pol` is the polarization $\mathbf p$ of the incident wave, for
+example the one given to `make_plane_wave`. The co-polar vector of the incident
+order, $\hat{\mathbf e}_{00}$, is its mirror image $(p_x,p_y,-p_z)$. A perfectly
+conducting sheet therefore gives $R_{00}=-1$ at every angle and for both
+polarizations. For another order, $\hat{\mathbf e}_{mn}$ is the normalized part of
+the mirror image across the direction of this order.
+
+These scalars contain the co-polar part only. `reflection_coefficient_vectors`
+returns the complete field vector of each order, which power budgets need.
 
 Implementation detail:
 - `R_coeffs` is allocated for all modes and aligned with `modes`,
@@ -193,12 +231,17 @@ Implementation detail:
 
 ### 5.2 Transmission Convention
 
-`transmission_coefficients(modes, R_coeffs; incident_order=(0,0))` uses:
+A flat sheet of electric current radiates the same wave to both sides, up to a
+reflection in the plane of the sheet. For a free-standing sheet,
+`transmission_coefficients(modes, R_coeffs; incident_order=(0,0))` therefore uses:
 
-- incident order: branch selection between `T = 1 + R` and `T = 1 - R`, choosing the lower-amplitude branch,
-- non-incident orders: `T = R`.
+- incident order: `T = 1 + R`,
+- other orders: `T = R`.
 
-This is the explicit convention in code for this current-sheet postprocessing path.
+`transmission_coefficient_vectors(modes, R_vecs, k; pol)` does the same for field
+vectors. The scattered wave behind the sheet is the mirror image
+$(R_x,R_y,-R_z)$ of the reflected wave, and the incident order adds the incident
+polarization.
 
 ---
 
@@ -211,22 +254,32 @@ This is the explicit convention in code for this current-sheet postprocessing pa
 with:
 
 ```math
-P_{\text{inc}} = \frac{|E_0|^2 A_{\text{cell}}}{2\eta_0},
+P_{\text{inc}} = \frac{|E_0|^2 A_{\text{cell}}}{2\eta_0}\,\frac{k_{z,\text{inc}}}{k},
 ```
 
 ```math
-P_{\text{refl}} = P_{\text{inc}} \sum_{\text{prop. }mn} |R_{mn}|^2\,\frac{\Re(k_{z,mn})}{k},
+P_{\text{refl}} = P_{\text{inc}} \sum_{\text{prop. }mn} |R_{mn}|^2\,\frac{\Re(k_{z,mn})}{k_{z,\text{inc}}},
 ```
 
+For the scalars of `reflection_coefficients`, $|R_{mn}|^2$ is the co-polar part
+only. The cross-polarized power is then missing in `P_refl` and appears in
+`P_resid`. Pass the vectors of `reflection_coefficient_vectors` to count the
+complete power.
+
 ```math
-P_{\text{abs}} = \frac{1}{2}\Re(\mathbf{I}^\dagger \mathbf{Z}_{\text{pen}}\mathbf{I}).
+P_{\text{abs}} = -\frac{1}{2}\Re(\mathbf{I}^\dagger \mathbf{Z}_{\text{pen}}\mathbf{I}).
 ```
+
+`Z_pen` is the matrix from `assemble_Z_penalty` or `assemble_Z_impedance`. It is
+$-Z_s$ times a mass matrix, so a resistive sheet gives a positive `P_abs`.
 
 Transmission options in implementation:
 
 - `transmission=:none`: `P_trans = 0`,
 - `transmission=:closure`: `P_trans = clamp(P_inc - P_refl - P_abs, 0, P_inc)`,
-- `transmission=:floquet`: power from `T_coeffs` (provided or inferred).
+- `transmission=:floquet`: power from `T_coeffs`, or inferred from the reflected
+  amplitudes of a free-standing sheet. With vectors, the keyword `pol` must be the
+  polarization of the incident wave.
 
 Residual is always:
 
@@ -250,7 +303,10 @@ Then:
 1. builds `spec_dir`,
 2. creates `mask = direction_mask(grid, spec_dir; half_angle=...)`,
 3. builds `G_mat = radiation_vectors(...)`,
-4. uses `pol_linear_x(grid)` for `:x/:theta/:tm` and `pol_linear_y(grid)` for `:y/:phi/:te`,
+4. chooses the field component with `pol_copolar(grid, spec_dir, vector)`: the
+   vector is $\hat{\mathbf x}$ or $\hat{\mathbf y}$ for `:x` and `:y`,
+   $\hat{\boldsymbol\theta}$ of the specular direction for `:theta` and `:tm`, and
+   $\hat{\boldsymbol\phi}$ for `:phi` and `:te`,
 5. returns `Q = build_Q(G_mat, grid, pol; mask=mask)`.
 
 ---
@@ -270,10 +326,14 @@ I = solve_forward(Z_per, v)
 ### 8.2 Floquet Metrics
 
 ```julia
-modes, R = reflection_coefficients(mesh, rwg, I, k, lattice; N_orders=3)
+# pol is the polarization of the incident wave.
+modes, R = reflection_coefficients(mesh, rwg, I, k, lattice; N_orders=3, pol=pol)
 T = transmission_coefficients(modes, R; incident_order=(0, 0))
-pb = power_balance(I, Z_pen, lattice.dx * lattice.dy, k, modes, R;
-                   transmission=:floquet, T_coeffs=T)
+
+# Both polarizations of every order count in the power balance.
+modes, R_vecs = reflection_coefficient_vectors(mesh, rwg, I, k, lattice; N_orders=3)
+pb = power_balance(I, Z_pen, lattice.dx * lattice.dy, k, modes, R_vecs;
+                   transmission=:floquet, pol=pol)
 ```
 
 ### 8.3 Specular Objective
@@ -287,7 +347,10 @@ Q_spec = specular_rcs_objective(mesh, rwg, grid, k, lattice;
 
 ## 9. Validation and Correspondence Checks
 
-Periodic regression checks live in `test/test_periodic_topology.jl` under
+`test/test_periodic_orders.jl` compares uniform sheets, free-standing and above a
+ground plane, with their exact reflection coefficients at several angles and for
+both polarizations. It also checks the power balance and cells with orders at
+grazing. Further regression checks live in `test/test_periodic_topology.jl` under
 these named sections:
 
 - `PeriodicGreens (Helmholtz-Ewald)`: kernel behavior and convergence,
@@ -307,8 +370,9 @@ RWG data from `build_rwg_periodic`.
 | Periodic Green correction | `src/basis/PeriodicGreens.jl` | `greens_periodic_correction` |
 | Periodic EFIE matrix assembly | `src/assembly/PeriodicEFIE.jl` | `assemble_Z_efie_periodic` |
 | Floquet mode struct/enumeration | `src/postprocessing/PeriodicMetrics.jl` | `FloquetMode`, `floquet_modes` |
-| Reflection amplitudes | `src/postprocessing/PeriodicMetrics.jl` | `reflection_coefficients` |
-| Transmission amplitudes | `src/postprocessing/PeriodicMetrics.jl` | `transmission_coefficients` |
+| Orders close to grazing | `src/assembly/PeriodicEFIE.jl` | `_add_grazing_orders!` |
+| Reflection amplitudes | `src/postprocessing/PeriodicMetrics.jl` | `reflection_coefficients`, `reflection_coefficient_vectors` |
+| Transmission amplitudes | `src/postprocessing/PeriodicMetrics.jl` | `transmission_coefficients`, `transmission_coefficient_vectors` |
 | Power accounting | `src/postprocessing/PeriodicMetrics.jl` | `power_balance` |
 | Specular objective matrix | `src/postprocessing/PeriodicMetrics.jl` | `specular_rcs_objective` |
 
@@ -344,9 +408,9 @@ RWG data from `build_rwg_periodic`.
 
 ## 13. Further Reading
 
-- Capolino, F., Wilton, D. R., & Johnson, W. A. (2005). Dynamic and static Ewald-Oseen extinction theorem for 2D periodic Green's functions. *IEEE Transactions on Antennas and Propagation*.
-- Chew, W. C., Jin, J. M., Michielssen, E., & Song, J. (2001). *Fast and Efficient Algorithms in Computational Electromagnetics*.
-- Balanis, C. A. (2016). *Antenna Theory* (for Floquet-mode interpretation and periodic structures).
+- Jordan, K. E., Richter, G. R., & Sheng, P. (1986). An efficient numerical evaluation of the Green's function for the Helmholtz operator on periodic structures. *Journal of Computational Physics*, 63(1), 222-235.
+- Capolino, F., Wilton, D. R., & Johnson, W. A. (2005). Efficient computation of the 2-D Green's function for 1-D periodic structures using the Ewald method. *IEEE Transactions on Antennas and Propagation*, 53(9), 2977-2984.
+- Bhattacharyya, A. K. (2006). *Phased Array Antennas: Floquet Analysis, Synthesis, BFNs, and Active Array Systems*. Wiley.
 
 ---
 

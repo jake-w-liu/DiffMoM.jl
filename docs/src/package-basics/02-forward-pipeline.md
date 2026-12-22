@@ -365,23 +365,21 @@ println("Impedance current norm: $(norm(I_imp))")
 mesh_fine = make_rect_plate(Lx, Ly, 12, 12)
 rwg_fine = build_rwg(mesh_fine)
 Z_fine = assemble_Z_efie(mesh_fine, rwg_fine, k; quad_order=3, eta0=η0)
+v_fine = assemble_excitation(mesh_fine, rwg_fine, pw; quad_order=3)
 
-# Automatic preconditioner selection
-M_eff, enabled, reason = select_preconditioner(Mp; mode=:auto, iterative_solver=false)
+# The preconditioner is the sum of the patch mass matrices of the same mesh
+partition_fine = PatchPartition(ones(Int, ntriangles(mesh_fine)), 1)
+Mp_fine = precompute_patch_mass(mesh_fine, rwg_fine, partition_fine; quad_order=3)
+M_eff, enabled, reason = select_preconditioner(Mp_fine; mode=:on)
+println("Preconditioner enabled: $enabled ($reason)")
 
-if enabled
-    println("Preconditioner enabled: $reason")
-    Z_cond, v_cond, fac = prepare_conditioned_system(Z_fine, v; preconditioner_M=M_eff)
-    I = solve_system(Z_cond, v_cond)
-else
-    Z_cond = Z_fine
-    I = solve_forward(Z_fine, v)
-end
+Z_cond, v_cond, fac = prepare_conditioned_system(Z_fine, v_fine; preconditioner_M=M_eff)
+I_fine = solve_system(Z_cond, v_cond)
 
-# Verify preconditioner effectiveness
+# Whether this helps depends on the problem, so compare the condition numbers
 cond_orig = condition_diagnostics(Z_fine).cond
 cond_prec = condition_diagnostics(Z_cond).cond
-println("Condition number improvement: $(cond_orig/cond_prec)x")
+println("Condition number: $cond_orig without, $cond_prec with preconditioner")
 ```
 
 ### 3.4 Batch Processing Multiple Frequencies
@@ -580,7 +578,7 @@ Before proceeding to far-field computation or optimization, ensure you can:
 
 - **Integral equation methods**: Chew et al., *Fast and Efficient Algorithms in Computational Electromagnetics* (2001)
 - **RWG basis functions**: Rao et al., *Electromagnetic Scattering by Surfaces of Arbitrary Shape* (1982)
-- **Numerical integration**: Graglia et al., *Singular Integrals in the Method of Moments* (1997)
-- **Preconditioning techniques**: Andriulli et al., *Calderón Preconditioning for the EFIE* (2008)
+- **Numerical integration**: Graglia, *On the Numerical Integration of the Linear Shape Functions Times the 3-D Green's Function or Its Gradient on a Plane Triangle* (1993)
+- **Preconditioning techniques**: Andriulli et al., *A Multiplicative Calderón Preconditioner for the Electric Field Integral Equation* (2008)
 - **Iterative methods**: Saad, *Iterative Methods for Sparse Linear Systems* (2003)
-- **Broadband algorithms**: Ergin et al., *Fast Broadband Solution of Scattering Problems* (1999)
+- **Time-domain algorithms**: Ergin et al., *The Plane-Wave Time-Domain Algorithm for the Fast Analysis of Transient Wave Phenomena* (1999)

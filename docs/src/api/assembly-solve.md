@@ -811,6 +811,10 @@ Transform derivative blocks under left preconditioning: `Mp_tilde[p] = M^{-1} * 
 
 When no preconditioner is active (`preconditioner_M === nothing`), returns `Mp` unchanged. A factor created by this API retains the physical matrix and can be reused alone. To reuse an externally constructed factor, also pass its original `preconditioner_M`; the original matrix is required for residual verification.
 
+The returned matrices are dense, one `N x N` matrix per patch. For a gradient,
+`gradient_impedance(Mp, I, factor' \ mu)` with the adjoint solution `mu` of the
+conditioned system gives the same result from the original `Mp`.
+
 `max_output_bytes` bounds the combined raw payload of all returned dense
 transformed patch matrices and is checked before the first matrix allocation.
 

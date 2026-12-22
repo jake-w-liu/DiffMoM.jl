@@ -134,20 +134,26 @@ This quantity omits the $1/(2\eta_0)$ factor used by `radiated_power`. It is a
 weighted projected-field objective, not power in watts. The omission cancels in
 ratios built from matching Q matrices.
 
-The built-in polarization matrices are spherical basis projections:
+Three functions build the vectors $\mathbf p_q$:
 
-- `pol_linear_x(grid)` returns $\hat{\boldsymbol\theta}$ at each sample; and
+- `pol_copolar(grid, direction, polarization)` returns the co-polar vectors of a
+  beam around `direction`. The vector `polarization` is the field at the center of
+  the beam. It is turned along with the direction (Ludwig's third definition).
+- `pol_linear_x(grid)` returns $\hat{\boldsymbol\theta}$ at each sample.
 - `pol_linear_y(grid)` returns $\hat{\boldsymbol\phi}$ at each sample.
 
-Their names describe the corresponding broadside linear polarizations. At a
-general direction they should not be interpreted as fixed Cartesian x and y
-vectors.
+Use `pol_copolar` for a beam or a cone. The two other names describe the fields in
+the xz plane, where $\hat{\boldsymbol\theta}$ is the direction of an x-polarized
+far field. Around the z axis $\hat{\boldsymbol\theta}$ turns with the azimuth
+angle, so a cone about this axis collects half of the power of any linear
+polarization. Together, $\hat{\boldsymbol\theta}$ and $\hat{\boldsymbol\phi}$ cover
+the complete transverse field.
 
 Build a target cone and compare the direct and quadratic forms:
 
 ```julia
-pol = pol_linear_x(grid)
 target_direction = Vec3(sind(30.0), 0.0, cosd(30.0))
+pol = pol_copolar(grid, target_direction, Vec3(1.0, 0.0, 0.0))
 mask = direction_mask(
     grid,
     target_direction;
@@ -190,10 +196,12 @@ J_{\mathrm{ratio}}=
      {\mathbf I^\dagger Q_{\mathrm{total}}\mathbf I}.
 ```
 
-Construct both matrices from the same `G_mat`, `grid`, and `pol`:
+Construct both matrices from the same `G_mat` and `grid`. The denominator is the
+total radiated power only if it contains both polarizations:
 
 ```julia
-Q_total = build_Q(G_mat, grid, pol)
+Q_total = build_Q(G_mat, grid, pol_linear_x(grid)) +
+          build_Q(G_mat, grid, pol_linear_y(grid))
 numerator = real(dot(I, Q_target * I))
 denominator = real(dot(I, Q_total * I))
 iszero(denominator) && error("directivity-ratio denominator is zero")

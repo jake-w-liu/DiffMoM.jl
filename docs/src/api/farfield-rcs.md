@@ -115,12 +115,9 @@ where the projection onto `pol[:, q]` is included in the per-direction rows of
 the product.
 
 ```julia
-pol = pol_linear_x(grid)
-mask = direction_mask(
-    grid,
-    Vec3(sind(30.0), 0.0, cosd(30.0));
-    half_angle=deg2rad(5.0),
-)
+target = Vec3(sind(30.0), 0.0, cosd(30.0))
+pol = pol_copolar(grid, target, Vec3(1.0, 0.0, 0.0))
+mask = direction_mask(grid, target; half_angle=deg2rad(5.0))
 
 Q = build_Q(G, grid, pol; mask=mask)
 value = real(dot(current, Q * current))
@@ -136,21 +133,25 @@ Use:
 - `apply_Q` for a single product.
 
 All three retain the supplied radiation matrix and polarization data. The
-dense builder also allocates projected and weighted-projected work matrices and
-the final Q matrix; its work limit accounts for all three.
+dense builder also allocates the weighted projections of all basis functions and
+the final Q matrix; its work limit accounts for both.
 
-For ordinary finite inputs, dense construction uses a BLAS matrix product.
-Entries whose value is small relative to a Cauchy--Schwarz norm bound are
-recomputed with compensated summation. Exceptional non-finite or
-range-sensitive inputs use the bounded high-precision path. The lower triangle
-is copied as the exact conjugate of the upper triangle.
+The dense matrix is one BLAS product of these projections with their adjoint, so
+it is exactly Hermitian. Matrix-free products first compute the field and then
+project it back. Both are ordinary `Float64` sums. An entry that vanishes by
+symmetry therefore holds rounding noise. Inputs that could overflow or underflow
+use the bounded high-precision path.
 
 `FarFieldQMatrix` implements `AbstractMatrix{ComplexF64}`, indexed access,
 `mul!`, and a lock-protected reusable workspace.
 `SumQMatrix` represents the lazy sum of two same-size Q operators.
 
-`pol_linear_x` and `pol_linear_y` return the spherical $\hat\theta$ and
-$\hat\phi$ projections used by the package. `cap_mask` selects a cone about
+`pol_copolar(grid, direction, polarization)` returns the co-polar vectors of a beam
+around `direction` whose field at the center is `polarization` (Ludwig's third
+definition). For the cross-polar component, pass `cross(direction, polarization)`.
+`pol_linear_x` and `pol_linear_y` return the spherical unit vectors $\hat\theta$ and
+$\hat\phi$. They turn with the azimuth angle around the z axis, so use
+`pol_copolar` for beams near this axis. `cap_mask` selects a cone about
 positive z; `direction_mask` accepts and normalizes any finite nonzero target
 direction.
 

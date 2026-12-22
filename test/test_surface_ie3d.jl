@@ -281,8 +281,8 @@ end
     end
     @test high_eps.k == ComplexF64(k0)
     @test high_mu.k == ComplexF64(k0)
-    @test high_eps.eta == low_eta_ref
-    @test high_mu.eta == high_eta_ref
+    @test high_eps.eta ≈ low_eta_ref rtol=4eps(Float64)
+    @test high_mu.eta ≈ high_eta_ref rtol=4eps(Float64)
 
     extreme_muller_medium = dielectric_medium_3d(
         k0, 1e-308 + 0im, 1e308 + 0im; eta0=1e-300)
@@ -424,8 +424,10 @@ end
             for column in axes(K_mf, 2)
         )
     end
-    @test (K_mf * surface_cancellation_input)[surface_cancellation_row] ==
-          ComplexF64(surface_cancellation_reference)
+    # The row keeps the rounding error of its terms 1e16, 3 and -1e16.
+    @test abs((K_mf * surface_cancellation_input)[surface_cancellation_row] -
+              ComplexF64(surface_cancellation_reference)) <=
+          64eps(Float64) * 2.0e16
 
     # At higher electrical size the MFIE row has several order-one terms.
     # These three are individually representable and the complete result is
@@ -447,7 +449,7 @@ end
     @test all(isfinite, extreme_K_reference)
     extreme_K_result = extreme_K_mf * extreme_K_input
     @test all(isfinite, extreme_K_result)
-    @test extreme_K_result[15] == extreme_K_reference[15]
+    @test extreme_K_result[15] ≈ extreme_K_reference[15] rtol=2e-15
     @test extreme_K_result ≈ extreme_K_reference rtol=2e-15
 
     overlap_storage = vcat(xk, 0.0 + 0im)
@@ -519,7 +521,7 @@ end
           A_pm_mf.K_int.near_pairs.offsets
 
     workspace_payload = DiffMoM._checked_array_payload_bytes(
-        ComplexF64, 9, N; label="test matrix-free SIE workspace")
+        ComplexF64, 8, N; label="test matrix-free SIE workspace")
     workspace_bound = DiffMoM._estimated_surface_payload_bytes_3d(
         workspace_payload, "test matrix-free SIE workspace")
     edge_incidence = Dict{Tuple{Int,Int},Int}()

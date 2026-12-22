@@ -129,7 +129,9 @@ The image phase delay uses `real(m.kz)`: evanescent orders store `kz = i*beta`, 
 which `exp(-2i kz h)` would overflow, so only the real vertical wavenumber drives
 the image phase. Limiting behavior: an empty cell gives the bare-ground
 `R_00 = -exp(-2i kz_inc h)` (`|R| = 1`); a full PEC sheet at `z = 0` gives
-`R_00 = -1` for any `h`.
+`R_00 = -1` for any `h`. Both hold for every angle and both polarizations. The
+keyword `pol` is the polarization of the incident wave, as in
+`reflection_coefficients`.
 
 **Parameters:**
 
@@ -163,8 +165,9 @@ Compute the full vector Floquet reflection amplitudes for a grounded metasurface
 This is the energy-budget counterpart to `reflection_coefficients_grounded`: it
 calls `reflection_coefficient_vectors` to retain both transverse polarizations in
 every propagating order, then applies the same image-current phase factor and
-bare-ground background. The `(0,0)` background is subtracted along the
-mode-transverse projection of `pol` (skipped when that projection is undefined).
+bare-ground background. The bare ground returns the mirror image `(px, py, -pz)` of
+the incident polarization, so the `(0,0)` background is subtracted along this
+vector.
 
 **Parameters:**
 
@@ -176,7 +179,7 @@ mode-transverse projection of `pol` (skipped when that projection is undefined).
 | `k` | Real | -- | Positive free-space wavenumber (rad/m); must match `lattice.k`. |
 | `lattice` | `PeriodicLattice` | -- | Unit-cell periodic setup. |
 | `height` | `Real` | -- | Finite positive distance `h` above the PEC ground plane (meters). |
-| `pol` | `SVector{3,Float64}` | `SVector(1.0, 0.0, 0.0)` | Incident polarization used to project the bare-ground `(0,0)` background onto the mode-transverse plane. |
+| `pol` | `SVector{3,Float64}` | `SVector(1.0, 0.0, 0.0)` | Polarization of the incident wave, which sets the direction of the bare-ground `(0,0)` background. |
 | `kwargs...` | -- | -- | Forwarded to `reflection_coefficient_vectors` (e.g. `N_orders`, `E0`, `quad_order`, `eta0`). |
 
 **Returns:** Tuple `(modes, R_g)`, where `modes` is the `Vector{FloquetMode}` of

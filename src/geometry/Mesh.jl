@@ -1230,8 +1230,66 @@ end
     return (first, i3, second)
 end
 
+# Boundary edges whose midpoint lies on a triangle that does not contain the
+# edge, up to 1e-4 of the edge length.
+function _unconnected_edges(mesh::TriMesh, boundary::Vector{NTuple{2,Int}},
+                            usable::BitVector)
+    probes = map(boundary) do (a, b)
+        first, second = _mesh_vertex(mesh, a), _mesh_vertex(mesh, b)
+        reach = 1e-4 * _coarsening_candidate_edge_length(first, second)
+        (; edge=(a, b), middle=first / 2 + second / 2, reach)
+    end
+    found = NTuple{2,Int}[]
+    isempty(probes) ||
+        _find_unconnected_edges!(found, mesh, probes, findall(usable))
+    return sort!(found)
+end
+
+@inline _triangle_corners(mesh::TriMesh, t::Int) =
+    ntuple(i -> _mesh_vertex(mesh, mesh.tri[i, t]), 3)
+
+# Halve the set of edges until few are left. Each half keeps only the triangles
+# whose bounding boxes meet its own box.
+function _find_unconnected_edges!(found, mesh::TriMesh, probes, triangles)
+    low = mapreduce(p -> p.middle .- p.reach, (a, b) -> min.(a, b), probes)
+    high = mapreduce(p -> p.middle .+ p.reach, (a, b) -> max.(a, b), probes)
+    near = filter(triangles) do t
+        corners = _triangle_corners(mesh, t)
+        all(min.(corners...) .<= high) && all(max.(corners...) .>= low)
+    end
+    isempty(near) && return nothing
+    if length(probes) > 8
+        axis = argmax(high - low)
+        ordered = sort(probes; by=p -> p.middle[axis])
+        half = length(ordered) ÷ 2
+        _find_unconnected_edges!(found, mesh, ordered[1:half], near)
+        _find_unconnected_edges!(found, mesh, ordered[half+1:end], near)
+        return nothing
+    end
+    for p in probes
+        touches = any(near) do t
+            vertices = @view mesh.tri[:, t]
+            !(p.edge[1] in vertices && p.edge[2] in vertices) &&
+                _point_triangle_distance(
+                    p.middle, _triangle_corners(mesh, t)...) <= p.reach
+        end
+        touches && push!(found, p.edge)
+    end
+    return nothing
+end
+
+function _unconnected_edge_message(report)
+    a, b = first(report.unconnected_edges)
+    return "$(report.n_unconnected_edges) boundary edge(s) touch another " *
+           "triangle without sharing an edge with it (first: vertices $a " *
+           "and $b). The surfaces are not connected there and no current " *
+           "crosses. To connect them, give them common edges, for example " *
+           "with cluster_mesh_vertices."
+end
+
 """
-    mesh_quality_report(mesh; area_tol_rel=1e-12, check_orientation=true)
+    mesh_quality_report(mesh; area_tol_rel=1e-12, check_orientation=true,
+                        check_contacts=true)
 
 Compute mesh-quality diagnostics for a triangle surface mesh.
 The report includes:
@@ -1241,9 +1299,14 @@ The report includes:
 - duplicate triangles (the same three vertex indices in any winding),
 - boundary-edge count,
 - non-manifold-edge count (>2 incident triangles),
-- orientation-conflict count on interior edges.
+- orientation-conflict count on interior edges,
+- unconnected edges: boundary edges whose midpoint lies on another triangle.
+  Two surfaces touch there without a common edge, so no basis function carries
+  current from one to the other. `check_contacts=false` skips this search.
 """
-function mesh_quality_report(mesh::TriMesh; area_tol_rel::Float64=1e-12, check_orientation::Bool=true)
+function mesh_quality_report(mesh::TriMesh; area_tol_rel::Float64=1e-12,
+                             check_orientation::Bool=true,
+                             check_contacts::Bool=true)
     Nv = nvertices(mesh)
     Nt = ntriangles(mesh)
 
@@ -1256,6 +1319,7 @@ function mesh_quality_report(mesh::TriMesh; area_tol_rel::Float64=1e-12, check_o
     invalid_triangles = Int[]
     degenerate_triangles = Int[]
     duplicate_triangles = Int[]
+    usable = falses(Nt)
     seen_faces = Set{NTuple{3,Int}}()
 
     # edge_map[(i,j)] = directions of edge traversal in each incident triangle
@@ -1295,6 +1359,7 @@ function mesh_quality_report(mesh::TriMesh; area_tol_rel::Float64=1e-12, check_o
         # Count topology once per unoriented face. Including duplicates here
         # can make a coincident double surface look closed and manifold.
         is_duplicate && continue
+        usable[t] = area > area_tol_abs
 
         for (a, b) in ((i1, i2), (i2, i3), (i3, i1))
             key = a < b ? (a, b) : (b, a)
@@ -1322,6 +1387,11 @@ function mesh_quality_report(mesh::TriMesh; area_tol_rel::Float64=1e-12, check_o
 
     n_edges_total = length(edge_map)
     n_interior_edges = n_edges_total - n_boundary_edges - n_nonmanifold_edges
+    unconnected_edges = check_contacts ?
+        _unconnected_edges(
+            mesh, [edge for (edge, dirs) in edge_map if length(dirs) == 1],
+            usable) :
+        NTuple{2,Int}[]
 
     return (
         n_vertices = Nv,
@@ -1335,17 +1405,20 @@ function mesh_quality_report(mesh::TriMesh; area_tol_rel::Float64=1e-12, check_o
         n_invalid_triangles = length(invalid_triangles),
         n_degenerate_triangles = length(degenerate_triangles),
         n_duplicate_triangles = length(duplicate_triangles),
+        n_unconnected_edges = length(unconnected_edges),
         invalid_vertices = invalid_vertices,
         invalid_triangles = invalid_triangles,
         degenerate_triangles = degenerate_triangles,
         duplicate_triangles = duplicate_triangles,
+        unconnected_edges = unconnected_edges,
         mesh_scale = scale,
         area_tol_abs = area_tol_abs,
     )
 end
 
 """
-    mesh_quality_ok(report; allow_boundary=true, require_closed=false)
+    mesh_quality_ok(report; allow_boundary=true, require_closed=false,
+                    allow_junctions=false)
 
 Return `true` if a mesh-quality report passes hard checks:
 - at least three vertices and one triangle,
@@ -1353,11 +1426,14 @@ Return `true` if a mesh-quality report passes hard checks:
 - no invalid triangles,
 - no degenerate triangles,
 - no duplicate triangles,
-- no non-manifold edges,
+- no non-manifold edges unless `allow_junctions=true`,
 - no orientation conflicts,
 - boundary edges allowed unless `allow_boundary=false` or `require_closed=true`.
+
+Unconnected edges do not fail the check, because surfaces may touch on purpose.
 """
-function mesh_quality_ok(report; allow_boundary::Bool=true, require_closed::Bool=false)
+function mesh_quality_ok(report; allow_boundary::Bool=true, require_closed::Bool=false,
+                         allow_junctions::Bool=false)
     if report.n_vertices < 3 || report.n_triangles < 1
         return false
     end
@@ -1373,7 +1449,7 @@ function mesh_quality_ok(report; allow_boundary::Bool=true, require_closed::Bool
     if report.n_duplicate_triangles > 0
         return false
     end
-    if report.n_nonmanifold_edges > 0
+    if report.n_nonmanifold_edges > 0 && !allow_junctions
         return false
     end
     if report.n_orientation_conflicts > 0
@@ -1389,26 +1465,35 @@ function mesh_quality_ok(report; allow_boundary::Bool=true, require_closed::Bool
 end
 
 """
-    assert_mesh_quality(mesh; allow_boundary=true, require_closed=false, area_tol_rel=1e-12)
+    assert_mesh_quality(mesh; allow_boundary=true, require_closed=false,
+                        area_tol_rel=1e-12, allow_junctions=false,
+                        check_contacts=true)
 
 Run mesh-quality checks and throw a detailed error if the mesh is unsuitable.
-Returns the computed quality report on success.
+Returns the computed quality report on success. `allow_junctions=true` accepts
+edges with three or more triangles.
 """
 function assert_mesh_quality(mesh::TriMesh;
                              allow_boundary::Bool=true,
                              require_closed::Bool=false,
-                             area_tol_rel::Float64=1e-12)
-    report = mesh_quality_report(mesh; area_tol_rel=area_tol_rel, check_orientation=true)
+                             area_tol_rel::Float64=1e-12,
+                             allow_junctions::Bool=false,
+                             check_contacts::Bool=true)
+    report = mesh_quality_report(
+        mesh; area_tol_rel=area_tol_rel, check_orientation=true,
+        check_contacts=check_contacts)
     return _assert_mesh_quality_report(
         report;
         allow_boundary=allow_boundary,
         require_closed=require_closed,
+        allow_junctions=allow_junctions,
     )
 end
 
 function _assert_mesh_quality_report(report;
                                      allow_boundary::Bool=true,
-                                     require_closed::Bool=false)
+                                     require_closed::Bool=false,
+                                     allow_junctions::Bool=false)
     problems = String[]
 
     if report.n_vertices < 3 || report.n_triangles < 1
@@ -1432,8 +1517,11 @@ function _assert_mesh_quality_report(report;
               "duplicate triangles: $(report.n_duplicate_triangles) " *
               "(later coincident face indices; sample: $sample)")
     end
-    if report.n_nonmanifold_edges > 0
-        push!(problems, "non-manifold edges: $(report.n_nonmanifold_edges)")
+    if report.n_nonmanifold_edges > 0 && !allow_junctions
+        push!(problems, "non-manifold edges: $(report.n_nonmanifold_edges)" *
+              (require_closed || !allow_boundary ? "" :
+               " (the EFIE accepts them with allow_junctions=true if three " *
+               "or more surfaces meet there)"))
     end
     if report.n_orientation_conflicts > 0
         push!(problems, "orientation conflicts on interior edges: $(report.n_orientation_conflicts)")
@@ -1452,22 +1540,6 @@ function _assert_mesh_quality_report(report;
     return report
 end
 
-"""
-    read_obj_mesh(path)
-
-Read a triangle mesh from a Wavefront OBJ file and return a `TriMesh`.
-
-Supported records:
-- `v x y z`
-- `f i j k ...` (triangles or polygons; polygons are fan-triangulated)
-
-Texture/normal indices (`f v/t/n`) are ignored. Positive and negative OBJ
-vertex indices are supported.
-
-The file is scanned once to determine the exact matrix sizes and a second
-time to fill them, avoiding per-field split vectors and intermediate
-vertex/face collections.
-"""
 @inline function _obj_field_bounds(line::AbstractString, position::Int)
     last = lastindex(line)
     while position <= last && isspace(line[position])
@@ -1686,11 +1758,18 @@ function _fill_obj_mesh!(io::IO, path::AbstractString,
 end
 
 """
-    read_obj_mesh(path; resource_limits...)
+    read_obj_mesh(path; max_vertices, max_triangles, max_raw_bytes,
+                  max_input_bytes, max_line_bytes)
 
-Read a Wavefront OBJ mesh. Polygon faces are fan-triangulated. Vertex,
-triangle, raw output-payload, input-file, and text-line limits are enforced
-before the corresponding large allocation or line parse.
+Read a triangle mesh from a Wavefront OBJ file and return a `TriMesh`.
+
+Vertex records `v x y z` and face records `f i j k ...` are used, all other
+records are ignored. Polygons are fan-triangulated. Texture and normal indices
+(`f v/t/n`) are ignored. Positive and negative vertex indices are supported.
+
+The file is read twice, once to count and once to fill the arrays. The limits on
+vertices, triangles, bytes of the result, bytes of the file and bytes of a line
+are enforced before the corresponding allocation.
 """
 function read_obj_mesh(path::AbstractString;
                        max_vertices::Integer=_DEFAULT_MESH_MAX_VERTICES,
@@ -1718,11 +1797,6 @@ function read_obj_mesh(path::AbstractString;
     end
 end
 
-"""
-    write_obj_mesh(path, mesh; header="...")
-
-Write a `TriMesh` to a Wavefront OBJ file using triangle faces.
-"""
 function _validate_text_mesh_header(header::AbstractString, format::AbstractString)
     if occursin('\n', header) || occursin('\r', header)
         throw(ArgumentError("$format header must be a single line."))
@@ -1762,6 +1836,11 @@ function _validate_obj_mesh_for_write(mesh::TriMesh)
     return nothing
 end
 
+"""
+    write_obj_mesh(path, mesh; header="...")
+
+Write a `TriMesh` to a Wavefront OBJ file using triangle faces.
+"""
 function write_obj_mesh(path::AbstractString, mesh::TriMesh; header::AbstractString="Exported by DiffMoM")
     _validate_text_mesh_header(header, "OBJ")
     _validate_obj_mesh_for_write(mesh)
@@ -2972,7 +3051,9 @@ Repair a triangle mesh so it can pass solver prechecks:
 - orient triangles consistently across manifold interior edges.
 
 Set `auto_drop_nonmanifold=false` when you want strict fail-fast behavior on
-non-manifold edges.
+non-manifold edges. With `strict_nonmanifold=false` as well, the repaired mesh
+keeps its junctions of three or more surfaces for
+`build_rwg(mesh; allow_junctions=true)`.
 
 Returns a named tuple containing the repaired mesh and before/after reports.
 """
@@ -3042,6 +3123,7 @@ function repair_mesh_for_simulation(mesh::TriMesh;
         report_after;
         allow_boundary=allow_boundary,
         require_closed=require_closed,
+        allow_junctions=!strict_nonmanifold,
     )
 
     return (

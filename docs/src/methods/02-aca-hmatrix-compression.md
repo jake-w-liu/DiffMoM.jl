@@ -431,10 +431,10 @@ Because `ACAOperator <: AbstractMatrix{ComplexF64}`, it can be passed directly t
 
 The matrix-vector product $\mathbf{y} = \mathbf{A}\mathbf{x}$ is implemented in `LinearAlgebra.mul!` and proceeds in four steps:
 
-The ordinary BLAS path also accumulates componentwise magnitude bounds for
-each output and checks the intermediate low-rank inner products. If those
-bounds expose cancellation, forward and adjoint multiplication recompute the
-same compressed blocks in bounded high-precision output chunks.
+All steps use `Float64`. A row whose contributions cancel, for example by
+symmetry, therefore holds rounding noise, as in a product with the dense matrix.
+Only if a stored factor or an input could overflow or underflow, the same blocks
+are multiplied in extended precision, in bounded output chunks.
 
 **Step 1: Permute input to tree order**
 

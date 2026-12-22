@@ -98,7 +98,6 @@ println("  Beam target mode: (1,0), θ≈$(round(mode_target.theta_r * 180 / π,
 Ntheta_ff, Nphi_ff = 24, 48
 grid_ff = make_sph_grid(Ntheta_ff, Nphi_ff)
 G_mat = radiation_vectors(mesh, rwg, grid_ff, k)
-pol = pol_linear_x(grid_ff)
 
 target_dir = Vec3(
     sin(mode_target.theta_r) * cos(mode_target.phi_r),
@@ -106,6 +105,8 @@ target_dir = Vec3(
     cos(mode_target.theta_r),
 )
 mask_target = direction_mask(grid_ff, target_dir; half_angle=8 * π / 180)
+# Co-polar part of the wave in the target direction, as in `reflection_coefficients`.
+pol = pol_copolar(grid_ff, target_dir, Vec3(1.0, 0.0, 0.0))
 Q_target = Matrix{ComplexF64}(build_Q(G_mat, grid_ff, pol; mask=mask_target))
 
 function mode_power_fraction(mode, R, k)
@@ -508,7 +509,8 @@ target_dir_01 = Vec3(
     cos(mode_target_01.theta_r),
 )
 mask_target_01 = direction_mask(grid_ff, target_dir_01; half_angle=8 * π / 180)
-Q_target_01 = Matrix{ComplexF64}(build_Q(G_mat, grid_ff, pol; mask=mask_target_01))
+pol_01 = pol_copolar(grid_ff, target_dir_01, Vec3(1.0, 0.0, 0.0))
+Q_target_01 = Matrix{ComplexF64}(build_Q(G_mat, grid_ff, pol_01; mask=mask_target_01))
 
 # Combined objective: equal weight on both modes
 Q_dual = Q_target + Q_target_01

@@ -281,13 +281,6 @@ end
     return u / nu
 end
 
-"""
-    extract_diffraction_edges(mesh; min_dihedral_deg=5.0, include_boundary=true)
-
-Extract diffraction-feature edges from a triangle mesh.
-Interior edges with dihedral angle above `min_dihedral_deg` are kept.
-Boundary edges (single adjacent face) are treated as half-planes (α = 2π).
-"""
 @inline function _validated_min_dihedral(min_dihedral_deg::Float64)
     (isfinite(min_dihedral_deg) &&
      0.0 <= min_dihedral_deg <= 180.0) ||
@@ -376,12 +369,25 @@ function _extract_diffraction_edges_validated(
     return out
 end
 
+function _check_diffraction_mesh(mesh::TriMesh)
+    report = assert_mesh_quality(
+        mesh; allow_boundary=true, require_closed=false)
+    report.n_unconnected_edges > 0 && @warn _unconnected_edge_message(report)
+    return nothing
+end
+
+"""
+    extract_diffraction_edges(mesh; min_dihedral_deg=5.0, include_boundary=true)
+
+Extract diffraction-feature edges from a triangle mesh.
+Interior edges with dihedral angle above `min_dihedral_deg` are kept.
+Boundary edges (single adjacent face) are treated as half-planes (α = 2π).
+"""
 function extract_diffraction_edges(mesh::TriMesh;
                                     min_dihedral_deg::Float64=5.0,
                                     include_boundary::Bool=true)
     min_dihedral = _validated_min_dihedral(min_dihedral_deg)
-    assert_mesh_quality(
-        mesh; allow_boundary=true, require_closed=false)
+    _check_diffraction_mesh(mesh)
     return _extract_diffraction_edges_validated(
         mesh, min_dihedral, include_boundary)
 end
@@ -656,7 +662,7 @@ function solve_ptd(mesh::TriMesh, freq_hz::Real, excitation::PlaneWaveExcitation
     # for its own public contract once the geometry is known to be supported.
     _, _, _, validated_k_hat =
         _validate_po_inputs(grid, freq_hz, excitation, c0, eta0)
-    assert_mesh_quality(mesh; allow_boundary=true, require_closed=false)
+    _check_diffraction_mesh(mesh)
     edges = _extract_diffraction_edges_validated(
         mesh, min_dihedral, include_boundary)
 

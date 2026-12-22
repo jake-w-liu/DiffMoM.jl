@@ -1,7 +1,8 @@
 # Full scientific, native-reference, stress and regression validation.
 # Run: julia --project=. --startup-file=no -e 'using Pkg; Pkg.test(test_args=["full"])'
-# Sequential processes release compiler state between groups. A failed child
-# propagates to Pkg.test; the success banner is printed only after every group.
+# Sequential processes release compiler state between groups. All groups run,
+# and a failed group makes Pkg.test fail at the end. The success banner is
+# printed only if every group passed.
 include("test_quality.jl")
 include("full_reference_files.jl")
 
@@ -16,9 +17,18 @@ shard=parse(Int,get(ENV,"DIFFMOM_FULL_SHARD","1"))
 shards=parse(Int,get(ENV,"DIFFMOM_FULL_SHARDS","1"))
 groups=full_reference_groups()
 1<=shard<=shards<=length(groups) || throw(ArgumentError("invalid full-validation shard selection"))
+failed_groups=Int[]
 for (index,files) in enumerate(groups)
     mod(index-1,shards)+1==shard || continue
     println("\nFull validation group $index/$(length(groups)), shard $shard/$shards")
-    run_full_validation_group(files)
+    try
+        run_full_validation_group(files)
+    catch err
+        err isa ProcessFailedException || rethrow()
+        push!(failed_groups,index)
+        println("Full validation group $index FAILED")
+    end
 end
+isempty(failed_groups) ||
+    error("full-validation groups failed: ",join(failed_groups,", "))
 println(shards==1 ? "\nFULL VALIDATION PASSED" : "\nFULL VALIDATION SHARD $shard/$shards PASSED")

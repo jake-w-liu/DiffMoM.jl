@@ -62,10 +62,14 @@ penalty, preserving power conservation).
 For projected density `rho_bar`, the penalty matrix is:
 
 ```math
-\mathbf{Z}_{\text{pen}} = \sum_{t=1}^{N_t}\left(1 - \rho_{\!bar,t}^{\,p}\right) Z_{\max}\,\mathbf{M}_t,
+\mathbf{Z}_{\text{pen}} = -\sum_{t=1}^{N_t}\left(1 - \rho_{\!bar,t}^{\,p}\right) Z_{\max}\,\mathbf{M}_t,
 ```
 
-where `M_t` is the per-triangle mass matrix.
+where `M_t` is the per-triangle mass matrix. Triangle `t` is a sheet of
+impedance $Z_{s,t}=(1-\rho_{\!bar,t}^{\,p})Z_{\max}$. The minus sign follows from
+$\mathbf E^{\mathrm{inc}}+\mathbf E^{\mathrm{sca}}=Z_s\mathbf J$ on the sheet, because the
+EFIE matrix tests the scattered field. A uniform sheet reflects
+$-\eta_0/(\eta_0+2Z_s)$ of a normally incident wave, which the test suite checks.
 
 This is implemented by `assemble_Z_penalty(Mt, rho_bar, config)` and returns a dense `Matrix{ComplexF64}`.
 
@@ -151,7 +155,7 @@ Implemented by `heaviside_derivative(...)`.
 
 ```math
 \frac{\partial \mathbf{Z}_{\text{pen}}}{\partial \rho_{\!bar,t}}
-= -p\,\rho_{\!bar,t}^{\,p-1}\,Z_{\max}\,\mathbf{M}_t.
+= p\,\rho_{\!bar,t}^{\,p-1}\,Z_{\max}\,\mathbf{M}_t.
 ```
 
 ### 4.2 Gradient w.r.t. Projected Density
@@ -166,7 +170,7 @@ g_t
 -2\,\Re\!\left\{\lambda^\dagger
 \left(\frac{\partial \mathbf{Z}}{\partial \rho_{\!bar,t}}\right)I\right\}
 =
-2p\,Z_{\max}\,\rho_{\!bar,t}^{\,p-1}\,\Re\!\left\{\lambda^\dagger \mathbf{M}_t I\right\}.
+-2p\,\rho_{\!bar,t}^{\,p-1}\,\Re\!\left\{Z_{\max}\,\lambda^\dagger \mathbf{M}_t I\right\}.
 ```
 
 `gradient_density(...)` implements this formula directly.
@@ -271,9 +275,9 @@ The test enforces adjoint-vs-FD agreement with relative error `< 1e-4` on sample
 ## 11. Further Reading
 
 - Bendsøe, M. P., & Sigmund, O. (2003). *Topology Optimization: Theory, Methods, and Applications*.
-- Lazarov, B. S., & Sigmund, O. (2011). Filters in topology optimization.
-- Wang, F., Lazarov, B. S., & Sigmund, O. (2011). On projection methods, convergence, and robust formulations.
-- Tucek, P., Capek, M., & Jelinek, L. (2023). Topology optimization formulations for electromagnetic surface design.
+- Lazarov, B. S., & Sigmund, O. (2011). Filters in topology optimization based on Helmholtz-type differential equations. *International Journal for Numerical Methods in Engineering*, 86(6), 765-781.
+- Wang, F., Lazarov, B. S., & Sigmund, O. (2011). On projection methods, convergence and robust formulations in topology optimization. *Structural and Multidisciplinary Optimization*, 43(6), 767-784.
+- Tucek, J., Capek, M., Jelinek, L., & Sigmund, O. (2023). Density-based topology optimization in method of moments: Q-factor minimization. *IEEE Transactions on Antennas and Propagation*, 71(12), 9738-9751.
 
 ---
 

@@ -128,7 +128,7 @@ total electric field, or far-field observables.
   `E_total = E_inc + E_sca`, at arbitrary observation points away from the
   surface using the mixed-potential EFIE representation for `E_sca`.
 
-- **Objective (Q-matrix) helpers:** `build_Q`, `build_Q_operator`, `apply_Q`, `pol_linear_x`, `pol_linear_y`, `cap_mask`, `direction_mask`
+- **Objective (Q-matrix) helpers:** `build_Q`, `build_Q_operator`, `apply_Q`, `pol_copolar`, `pol_linear_x`, `pol_linear_y`, `cap_mask`, `direction_mask`
   Build Hermitian PSD matrices for quadratic far-field objectives used in optimization. `direction_mask` generalizes `cap_mask` to arbitrary directions for multi-angle RCS optimization. `build_Q_operator` returns a matrix-free `FarFieldQMatrix` with the same action as `build_Q` without forming the dense `N x N` matrix.
   - Types: `FarFieldQMatrix` (matrix-free `Q = G' W G` operator), `SumQMatrix` (lazy sum of two same-size Q operators).
 
@@ -167,7 +167,7 @@ Validate simulation results and compute scattering cross sections.
 - **Analytical reference:** `mie_s1s2_pec`, `mie_bistatic_rcs_pec`, `mie_s1s2_dielectric`, `mie_bistatic_rcs_dielectric`
   Mie series for PEC and homogeneous dielectric/magnetodielectric sphere scattering; use as a validation reference for your MoM results. The dielectric variants take `eps_r` (and optional `mu_r`) and follow the package-wide `exp(+iωt)` convention.
 
-- **Periodic Floquet metrics:** `FloquetMode`, `floquet_modes`, `reflection_coefficients`, `reflection_coefficient_vectors`, `reflected_power_fractions`, `transmission_coefficients`, `specular_rcs_objective`, `power_balance`
+- **Periodic Floquet metrics:** `FloquetMode`, `floquet_modes`, `reflection_coefficients`, `reflection_coefficient_vectors`, `reflected_power_fractions`, `transmission_coefficients`, `transmission_coefficient_vectors`, `specular_rcs_objective`, `power_balance`
   Post-process periodic unit-cell responses into Floquet coefficients and power accounting. `reflection_coefficient_vectors` returns full (vector) Floquet reflection coefficients and `reflected_power_fractions` gives the per-mode reflected power split. See [periodic-methods.md](periodic-methods.md).
 
 ### Finite-space error models

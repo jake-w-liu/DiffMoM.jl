@@ -180,9 +180,10 @@ M=\sum_pM_p+\epsilon I.
 ```
 
 This path leaves a selected dense base matrix dense. For an impedance gradient,
-transform every derivative block with `transform_patch_matrices` as
-$M^{-1}M_p$. Do not perform this derivative transformation merely because a
-GMRES near-field preconditioner is active.
+map the adjoint solution $\mu$ of the transformed system to $M^{-\dagger}\mu$ and
+use the original patch matrices. `transform_patch_matrices` gives the same
+gradient with $M^{-1}M_p$, but it stores one dense matrix per patch. Neither step
+belongs to a GMRES near-field preconditioner.
 
 ## Geometry coarsening
 

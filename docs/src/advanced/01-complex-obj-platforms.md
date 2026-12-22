@@ -66,7 +66,8 @@ silently treated as an intentional open surface.
 
 Review every removal count and both `repair.before` and `repair.after`.
 Automatic non-manifold cleanup deletes all faces attached to an over-shared
-edge. That may remove a junction that should instead be remodeled.
+edge. That may remove a real junction of three or more surfaces. To keep it, set
+both options to `false` and solve with `allow_junctions=true`.
 
 Connected-component reporting is outside the mesh-repair API. Compute or
 inspect connectivity separately when detached CAD fragments are possible.

@@ -302,15 +302,6 @@ function build_filter_weights(
     return W, w_sum
 end
 
-"""
-    apply_filter(W, w_sum, rho)
-
-Apply the conic density filter:
-  ρ̃_t = Σ_s W[t,s] ρ_s / w_sum[t]
-
-The input dimensions must match and every normalization weight must be finite
-and positive.
-"""
 function _validate_filter_inputs(W::AbstractSparseMatrix,
                                  w_sum::AbstractVector{<:Real},
                                  input::AbstractVector, transpose::Bool,
@@ -396,6 +387,15 @@ end
     end
 end
 
+"""
+    apply_filter(W, w_sum, rho)
+
+Apply the conic density filter:
+  ρ̃_t = Σ_s W[t,s] ρ_s / w_sum[t]
+
+The input dimensions must match and every normalization weight must be finite
+and positive.
+"""
 function apply_filter(W::AbstractSparseMatrix,
                       w_sum::AbstractVector{<:Real},
                       rho::AbstractVector)

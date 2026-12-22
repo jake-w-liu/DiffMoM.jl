@@ -481,7 +481,7 @@ See the **Mathematical Prerequisites** appendix for detailed reviews.
    - Jin, J. (2014). *The Finite Element Method in Electromagnetics*. Wiley.
 
 3. **Specialized on integral equations:**
-   - Graglia, R. D., & Lombardi, G. (2004). *Singular Integrals in Integral Equations and Moment Methods*. IEEE Press.
+   - Graglia, R. D., & Lombardi, G. (2008). *Machine precision evaluation of singular and nearly singular potential integrals by use of Gauss quadrature formulas for rational functions*. IEEE Transactions on Antennas and Propagation, 56(4), 981–998.
 
 ### 11.4 Continuing to Chapter 2
 

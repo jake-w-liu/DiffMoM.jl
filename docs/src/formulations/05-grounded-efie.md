@@ -201,7 +201,7 @@ R_{mn} = -\frac{\eta_0 k}{2\,k_{z,mn}\,E_0}\,\bigl(\hat{\mathbf{e}}_{\text{pol}}
 \tilde{\mathbf{J}}_{mn} = \frac{1}{A}\int_{\text{cell}} \mathbf{J}(\mathbf{r}')\, e^{i\,\boldsymbol{\kappa}_t\cdot\mathbf{r}'}\, dS',
 ```
 
-the mode-transverse co-polar projection of the current Fourier coefficient. (Sanity: a PEC plate at normal incidence gives $R_{00} = -1$.) We write $R_{mn}^{\text{cur}}$ for this current contribution.
+the co-polar projection of the current Fourier coefficient. For the $(0,0)$ order, $\hat{\mathbf e}_{\text{pol}}$ is the mirror image $(p_x,p_y,-p_z)$ of the incident polarization, so a PEC sheet gives $R_{00}=-1$ at every angle. We write $R_{mn}^{\text{cur}}$ for this current contribution.
 
 ### 6.2 The Grounded Coefficient
 
@@ -247,16 +247,16 @@ At normal incidence with $h = \lambda/4$ this is $-e^{-2i k \lambda/4} = -e^{-i\
 R_{00} = -1 \quad \text{for any } h.
 ```
 
-This is the grounded counterpart of the free-standing PEC-plate identity $R_{00} = -1$ at normal incidence.
+This is the grounded counterpart of the free-standing identity $R_{00} = -1$ of a PEC sheet.
 
 ---
 
 ## 8. The Vector Form and Energy Budget
 
-For a power budget you must keep **both** transverse polarizations of every propagating order, not just the co-polar projection. `reflection_coefficient_vectors_grounded` does this: it calls the free-standing vector routine, applies the **same** image factor $\bigl(1 - e^{-2i\,\mathrm{Re}(k_z)\,h}\bigr)$, and subtracts the $(0,0)$ bare-ground background **projected onto the mode-transverse plane of `pol`** (skipped when that projection is undefined). Passing the result to `reflected_power_fractions` gives the per-order reflected-power fraction
+For a power budget you must keep **both** transverse polarizations of every propagating order, not just the co-polar projection. `reflection_coefficient_vectors_grounded` does this: it calls the free-standing vector routine, applies the **same** image factor $\bigl(1 - e^{-2i\,\mathrm{Re}(k_z)\,h}\bigr)$, and subtracts the $(0,0)$ bare-ground background along the mirror image $(p_x,p_y,-p_z)$ of the incident polarization `pol`. Passing the result to `reflected_power_fractions` gives the per-order reflected-power fraction
 
 ```math
-p_i = |\mathbf{R}_i^{\text{vec}}|^2\,\frac{\mathrm{Re}(k_{z,i})}{k},
+p_i = |\mathbf{R}_i^{\text{vec}}|^2\,\frac{\mathrm{Re}(k_{z,i})}{k_{z,\text{inc}}},
 ```
 
 whose total should be $\approx 1$ for a lossless (purely reactive) loaded surface -- no power is transmitted past the ground and none is absorbed.
@@ -361,7 +361,7 @@ Running this prints (numbers reproduced from an actual run):
 
 ```text
 mesh: 72 triangles, 108 RWG edges; cell = 0.500λ, h = λ/4
-full PEC sheet on ground:  R00 = -1.0000 +0.0040i  |R00| = 1.0000
+full PEC sheet on ground:  R00 = -1.0000 -0.0001i  |R00| = 1.0000
 empty cell (I=0):          R00 = +1.0000 +0.0000i  (analytic +1.0000 +0.0000i)
 total reflected power budget (should be ~1) = 1.0000
 negative height rejected with ArgumentError: true

@@ -183,7 +183,7 @@ Projected L-BFGS optimization for a single quadratic objective `J = Re(I' Q I)`.
 | `maxiter` | `Int` | `100` | Maximum accepted L-BFGS update steps. If the final step is accepted, one additional state evaluation records the returned parameters. |
 | `tol` | `Float64` | `1e-10` | Absolute box-projected gradient-norm tolerance. With no bounds this is the ordinary gradient norm. |
 | `m_lbfgs` | `Int` | `10` | Number of past gradient pairs retained. Larger values use more storage and can change convergence; compare traces on the target objective. |
-| `alpha0` | `Float64` | `0.01` | Initial inverse-Hessian scaling before any curvature pairs are retained. Each backtracking search starts with step length 1. |
+| `alpha0` | `Float64` or `nothing` | `nothing` | Factor of the gradient in steps without curvature information. By default such a step changes the parameter with the largest slope by a tenth of the largest parameter, and by at least 10 Ω. Each backtracking search starts with step length 1. |
 | `verbose` | `Bool` | `true` | Print iteration progress (iteration number, objective value, gradient norm). |
 
 **Solver options (controls how the forward and adjoint systems are solved):**
@@ -253,11 +253,12 @@ defaults to `1e-6`. The routine internally minimizes `-J`.
 ```julia
 grid = make_sph_grid(90, 36)
 G_mat = radiation_vectors(mesh, rwg, grid, k)
-pol = pol_linear_x(grid)
+pol = pol_copolar(grid, Vec3(0.0, 0.0, 1.0), Vec3(1.0, 0.0, 0.0))
 mask = cap_mask(grid; theta_max=pi/18)   # 10-degree cone around broadside
 
-Q_target = build_Q(G_mat, grid, pol; mask=mask)   # power in target cone
-Q_total  = build_Q(G_mat, grid, pol)               # total radiated power
+Q_target = build_Q(G_mat, grid, pol; mask=mask)       # co-polar power in the target cone
+Q_total  = build_Q(G_mat, grid, pol_linear_x(grid)) + # total radiated power,
+           build_Q(G_mat, grid, pol_linear_y(grid))   # both polarizations
 ```
 
 ---
@@ -285,7 +286,7 @@ matrix-free far-field Q builders satisfy this contract.
 | `maxiter` | `Int` | `100` | Maximum accepted L-BFGS update steps. If the final step is accepted, one additional state evaluation records the returned parameters. |
 | `tol` | `Float64` | `1e-10` | Box-projected gradient-norm convergence tolerance. |
 | `m_lbfgs` | `Int` | `10` | L-BFGS memory length. |
-| `alpha0` | `Float64` | `0.01` | Initial inverse-Hessian scaling. |
+| `alpha0` | `Float64` or `nothing` | `nothing` | Factor of the gradient in steps without curvature information, chosen as in `optimize_lbfgs` by default. |
 | `verbose` | `Bool` | `true` | Print iteration progress. |
 | `reactive` | `Bool` | `false` | Impedance mode: `false` = resistive, `true` = reactive. |
 | `lb` | real scalar, real vector, or `nothing` | `nothing` | Lower bounds on theta. A scalar applies to every parameter. |
@@ -353,8 +354,9 @@ intended parameter range.
 ### 2. Mass-based conditioning (for the optimization problem)
 
 The conditioning options (`regularization_alpha`, `preconditioning`,
-`preconditioner_M`) transform the system and its derivative blocks. This path
-is independent of the GMRES near-field preconditioner; measure both effects
+`preconditioner_M`) transform the linear system. Left preconditioning does not
+change the objective or its gradient; regularization does. This path is
+independent of the GMRES near-field preconditioner; measure both effects
 separately.
 
 These two mechanisms are independent and can be combined.
@@ -393,9 +395,10 @@ theta_opt, trace = optimize_directivity(
 ### Inspecting convergence
 ```julia
 # Plot objective vs iteration
-using Plots
-plot([t.iter for t in trace], [t.J for t in trace],
-     xlabel="Iteration", ylabel="Objective J", title="Convergence")
+using PlotlySupply
+fig = plot_scatter([t.iter for t in trace], [t.J for t in trace];
+                   xlabel="Iteration", ylabel="Objective J", title="Convergence")
+savefig(fig, "convergence.pdf")
 
 # Check final gradient norm
 println("Final gradient norm: ", trace[end].gnorm)

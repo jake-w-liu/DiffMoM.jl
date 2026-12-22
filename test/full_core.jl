@@ -3254,8 +3254,7 @@ pol_mat = pol_linear_x(grid)
 mask = cap_mask(grid; theta_max=30 * π / 180)
 Q = build_Q(G_mat, grid, pol_mat; mask=mask)
 Q_operator = build_Q_operator(G_mat, grid, pol_mat; mask=mask)
-q_work_limit = sizeof(ComplexF64) * (2NΩ * N + N * N) +
-               2sizeof(UInt64) * cld(N, 8sizeof(UInt64))
+q_work_limit = sizeof(ComplexF64) * (count(mask) * N + N * N)
 @test_throws ArgumentError build_Q(
     G_mat, grid, pol_mat;
     mask=mask,
@@ -3265,7 +3264,7 @@ q_work_limit = sizeof(ComplexF64) * (2NΩ * N + N * N) +
     mask=mask,
     max_work_bytes=q_work_limit) == Q
 @test length(Q_operator.work) == N
-@test length(Q_operator.error_bounds) == N
+@test length(Q_operator.field) == 3NΩ
 @test Q_operator.work_lock isa ReentrantLock
 oversized_mask = vcat(mask, true)
 nonfinite_G = copy(G_mat)
@@ -3492,8 +3491,11 @@ QI_sum_operator = _assert_zero_allocation_mul!(Q_sum_operator, I_pec)
 @assert QI_sum_operator ≈ 2 .* (Q * I_pec) rtol=1e-12
 QI_apply = apply_Q(G_mat, grid, pol_mat, I_pec; mask=mask)
 @assert norm(QI_apply - Q * I_pec) / max(norm(Q * I_pec), 1e-30) < 1e-12
+# The result, the field in every direction, a copy of the mask, a lock and the
+# list of arrays that must not overlap.
 @assert _apply_q_allocation(G_mat, grid, pol_mat, I_pec, mask) <=
-        _complex_vector_output_allocation(N) + 128
+        _complex_vector_output_allocation(N) +
+        _complex_vector_output_allocation(3NΩ) + 16_384
 
 q_initial = randn(MersenneTwister(606), ComplexF64, N)
 q_scaled = copy(q_initial)
@@ -3554,132 +3556,64 @@ q_outer_reference = ComplexF64[q_extreme_reference_value, 3]
 @test q_outer_operator * q_outer_input == q_outer_reference
 @test q_outer_operator[1, 2] == q_extreme_reference_value
 
-# Ordinary exponents can still lose a finite term when the checked Q
-# projections and quadrature reductions span most of the binary64
-# significand. Exercise the indexed, matrix-free, dense, and one-shot paths.
-q_finite_cancellation_G = zeros(ComplexF64, 9, 2)
-q_finite_cancellation_pol = zeros(ComplexF64, 3, 3)
-q_finite_cancellation_pol[1, :] .= 1.0 + 0im
-for (quadrature, target) in enumerate((1.0e16, 3.0, -1.0e16))
-    offset = 3 * (quadrature - 1)
-    q_finite_cancellation_G[offset + 1, 1] = 1.0 + 0im
-    q_finite_cancellation_G[offset + 1, 2] = target + 0im
+# Where terms cancel, an entry or a product keeps the rounding error of a Float64
+# sum, a few eps times the magnitudes of its terms. It is not repeated with more
+# digits, because rows that vanish are common in symmetric problems.
+function q_exact_and_term_sizes(G, weights, pol, input)
+    return setprecision(BigFloat, 4608) do
+        directions, columns = axes(pol, 2), axes(G, 2)
+        projections = [sum(conj(Complex{BigFloat}(pol[c, q])) *
+                           Complex{BigFloat}(G[3(q - 1) + c, n]) for c in 1:3)
+                       for q in directions, n in columns]
+        projection_sizes = [sum(abs(pol[c, q]) * abs(G[3(q - 1) + c, n])
+                                for c in 1:3) for q in directions, n in columns]
+        exact = adjoint(projections) * (BigFloat.(weights) .* projections)
+        sizes = transpose(projection_sizes) * (weights .* projection_sizes)
+        ComplexF64.(exact), sizes,
+        ComplexF64.(exact * Complex{BigFloat}.(input)), sizes * abs.(input)
+    end
 end
-q_finite_cancellation_grid = SphGrid(
-    repeat(reshape(Float64[0, 0, 1], 3, 1), 1, 3),
-    zeros(3), zeros(3), ones(3))
-q_finite_cancellation_operator = build_Q_operator(
-    q_finite_cancellation_G,
-    q_finite_cancellation_grid,
-    q_finite_cancellation_pol,
-)
-q_finite_cancellation_input = ComplexF64[0, 1]
-q_finite_cancellation_reference = ComplexF64[
-    3 3;
-    3 2.0e32
-]
-@test 1.0e16 + 3.0 - 1.0e16 != 3.0
-@test !q_finite_cancellation_operator.extreme_operator_factor
-@test q_finite_cancellation_operator[1, 2] == 3.0 + 0im
-@test q_finite_cancellation_operator * q_finite_cancellation_input ==
-      q_finite_cancellation_reference[:, 2]
-@test build_Q(
-    q_finite_cancellation_G,
-    q_finite_cancellation_grid,
-    q_finite_cancellation_pol,
-) == q_finite_cancellation_reference
-@test apply_Q(
-    q_finite_cancellation_G,
-    q_finite_cancellation_grid,
-    q_finite_cancellation_pol,
-    q_finite_cancellation_input,
-) == q_finite_cancellation_reference[:, 2]
-
-# One cancellation-sensitive entry must not restart every dense-Q entry in
-# BigFloat arithmetic. Keep the cold fallback local to the affected row/column.
-q_localized_fallback_n = 32
-q_localized_fallback_G = zeros(ComplexF64, 9, q_localized_fallback_n)
-q_localized_fallback_G[1, 1] = 1.0
-q_localized_fallback_G[4, 1] = 1.0
-q_localized_fallback_G[7, 1] = 1.0
-q_localized_fallback_G[1, 2] = 1.0e16
-q_localized_fallback_G[4, 2] = 3.0
-q_localized_fallback_G[7, 2] = -1.0e16
-for column in 3:q_localized_fallback_n, quadrature in 1:3
-    q_localized_fallback_G[3(quadrature - 1) + 1, column] =
+q_directions_G = zeros(ComplexF64, 9, 32)
+q_directions_G[1:3:9, 1] .= 1.0
+q_directions_G[1:3:9, 2] .= [1.0e16, 3.0, -1.0e16]
+for column in 3:32, quadrature in 1:3
+    q_directions_G[3(quadrature - 1) + 1, column] =
         ComplexF64(column + quadrature / 10, quadrature / 7)
 end
-build_Q(
-    q_localized_fallback_G,
-    q_finite_cancellation_grid,
-    q_finite_cancellation_pol,
-)
-GC.gc()
-q_localized_fallback_allocated = @allocated q_localized_fallback_Q = build_Q(
-    q_localized_fallback_G,
-    q_finite_cancellation_grid,
-    q_finite_cancellation_pol,
-)
-@test q_localized_fallback_Q[1, 2] == 3.0 + 0im
-@test q_localized_fallback_Q == adjoint(q_localized_fallback_Q)
-@test q_localized_fallback_allocated < 2_000_000
-
-# Complex multiplication can cancel only one component while the other keeps
-# the entry norm large. The dense BLAS path must check components separately.
-q_component_cancellation_G = zeros(ComplexF64, 3, 2)
-q_component_cancellation_G[1, 1] = ComplexF64(1.0e16, 1.0e16)
-q_component_cancellation_G[1, 2] =
-    ComplexF64(1.0, -1.0 + eps(Float64))
-q_component_cancellation_pol = reshape(ComplexF64[1, 0, 0], 3, 1)
-q_component_cancellation_grid = SphGrid(
-    reshape(Float64[0, 0, 1], 3, 1), [0.0], [0.0], [1.0])
-q_component_cancellation_reference = setprecision(BigFloat, 12800) do
-    projections = reshape(
-        Complex{BigFloat}.(q_component_cancellation_G[1, :]), 1, 2)
-    ComplexF64.(adjoint(projections) * projections)
+q_x_component = ComplexF64[1 1 1; 0 0 0; 0 0 0]
+q_component_G = zeros(ComplexF64, 3, 2)
+q_component_G[1, :] .= [1.0e16 + 1.0e16im, 1.0 + (-1.0 + eps(Float64))im]
+q_input_G = zeros(ComplexF64, 3, 3)
+q_input_G[1, :] .= 1.0
+q_projection_G = reshape(ComplexF64[1.0e16, 3.0, -1.0e16], 3, 1)
+for (G, pol, input) in (
+        # a sum over directions, one part of a complex product, a sum over the
+        # input, and a sum over the three field components
+        (q_directions_G, q_x_component, ones(ComplexF64, 32)),
+        (q_component_G, q_x_component[:, 1:1], ComplexF64[0, 1]),
+        (q_input_G, q_x_component[:, 1:1], ComplexF64[1.0e16, 3.0, -1.0e16]),
+        (q_projection_G, fill(1.0 + 0im, 3, 1), ComplexF64[1]))
+    directions = size(pol, 2)
+    case_grid = SphGrid(
+        repeat(reshape(Float64[0, 0, 1], 3, 1), 1, directions),
+        zeros(directions), zeros(directions), ones(directions))
+    exact, sizes, exact_product, product_sizes =
+        q_exact_and_term_sizes(G, case_grid.w, pol, input)
+    rounding = (8 + size(G, 2)) * eps(Float64)
+    operator = build_Q_operator(G, case_grid, pol)
+    dense = build_Q(G, case_grid, pol)
+    @test !operator.extreme_operator_factor
+    @test dense == adjoint(dense)
+    @test all(abs.(dense - exact) .<= rounding .* sizes)
+    @test all(abs(operator[m, n] - exact[m, n]) <= rounding * sizes[m, n]
+              for m in axes(exact, 1), n in axes(exact, 2))
+    for product in (operator * input, apply_Q(G, case_grid, pol, input))
+        @test all(abs.(product - exact_product) .<= rounding .* product_sizes)
+    end
+    # The matrix, the projections and nothing in extended precision.
+    @test (@allocated build_Q(G, case_grid, pol)) <=
+          sizeof(dense) + sizeof(ComplexF64) * directions * size(G, 2) + 16_384
 end
-@test conj(q_component_cancellation_G[1, 1]) *
-      q_component_cancellation_G[1, 2] !=
-      q_component_cancellation_reference[1, 2]
-@test build_Q(
-    q_component_cancellation_G,
-    q_component_cancellation_grid,
-    q_component_cancellation_pol,
-) == q_component_cancellation_reference
-
-q_finite_input_G = zeros(ComplexF64, 3, 3)
-q_finite_input_G[1, :] .= 1.0 + 0im
-q_finite_input_operator = FarFieldQMatrix(
-    q_finite_input_G, [1.0], q_extreme_pol, nothing, 3)
-q_finite_input = ComplexF64[1.0e16, 3.0, -1.0e16]
-@test !q_finite_input_operator.extreme_operator_factor
-@test q_finite_input_operator * q_finite_input ==
-      fill(3.0 + 0im, 3)
-
-q_finite_projection_G = reshape(
-    ComplexF64[1.0e16, 3.0, -1.0e16], 3, 1)
-q_finite_projection_pol = fill(1.0 + 0im, 3, 1)
-q_finite_projection_grid = SphGrid(
-    reshape(Float64[0, 0, 1], 3, 1), [0.0], [0.0], [1.0])
-q_finite_projection_operator = build_Q_operator(
-    q_finite_projection_G,
-    q_finite_projection_grid,
-    q_finite_projection_pol,
-)
-@test q_finite_projection_operator[1, 1] == 9.0 + 0im
-@test q_finite_projection_operator * ComplexF64[1] ==
-      ComplexF64[9]
-@test build_Q(
-    q_finite_projection_G,
-    q_finite_projection_grid,
-    q_finite_projection_pol,
-) == reshape(ComplexF64[9], 1, 1)
-@test apply_Q(
-    q_finite_projection_G,
-    q_finite_projection_grid,
-    q_finite_projection_pol,
-    ComplexF64[1],
-) == ComplexF64[9]
 
 q_inner_underflow_G = zeros(ComplexF64, 3, 2)
 q_inner_underflow_G[1, :] .= ComplexF64[1.0e150, 1.0e-300]
@@ -4869,7 +4803,7 @@ optimizer_lbfgs_setup_bytes = DiffMoM._optimizer_raw_work_bytes(
 optimizer_lbfgs_direct_bytes = DiffMoM._optimizer_raw_work_bytes(
     1, 1;
     matrix_count=3,
-    complex_vector_count=5,
+    complex_vector_count=7,
     parameter_vector_count=6,
     integer_vector_count=2,
     label="test L-BFGS direct workspace")
@@ -4882,7 +4816,7 @@ optimizer_directivity_setup_bytes = DiffMoM._optimizer_raw_work_bytes(
 optimizer_directivity_direct_bytes = DiffMoM._optimizer_raw_work_bytes(
     1, 1;
     matrix_count=3,
-    complex_vector_count=7,
+    complex_vector_count=9,
     parameter_vector_count=7,
     integer_vector_count=2,
     label="test directivity direct workspace")
@@ -9772,8 +9706,8 @@ println("  matrix-free matvec rel error: $rel_matvec")
 @assert rel_matvec < 1e-10
 
 for efie_op in (A_mf, adjoint(A_mf))
-    # A finite row reduction can lose representable terms without overflowing.
-    # Compare against the exact product of the stored operator entries.
+    # Two large terms cancel. The product keeps the accuracy of a Float64 sum,
+    # which is relative to the size of its terms.
     efie_cancellation_row = 1
     efie_cancellation_columns = findall(
         column -> !iszero(efie_op[efie_cancellation_row, column]),
@@ -9795,8 +9729,12 @@ for efie_op in (A_mf, adjoint(A_mf))
             for column in axes(efie_op, 2)
         )
     end
-    @test (efie_op * efie_cancellation_input)[efie_cancellation_row] ==
-          ComplexF64(efie_cancellation_reference)
+    efie_cancellation_scale = sum(
+        abs(efie_op[efie_cancellation_row, column]) *
+        abs(efie_cancellation_input[column]) for column in axes(efie_op, 2))
+    @test abs((efie_op * efie_cancellation_input)[efie_cancellation_row] -
+              ComplexF64(efie_cancellation_reference)) <=
+          16eps(Float64) * efie_cancellation_scale
 
     _assert_scaled_mul_contract(efie_op, x_probe, reverse(x_probe))
     efie_scaled_product = efie_op * efie_cancellation_input
@@ -10740,23 +10678,6 @@ aca_range_rows = 1:aca_range_N
 aca_range_input = fill(complex(floatmax(Float64)), aca_range_N)
 aca_range_zero = zeros(ComplexF64, aca_range_N)
 
-# A cancellation in one output row must not promote every ordinary row to the
-# allocation-heavy exact fallback. The row mask is the regression contract for
-# large ACA products that contain local cancellation in only a small subset of
-# their outputs.
-aca_selective_output = fill(1.0 + 1.0im, aca_range_N)
-aca_selective_bounds = ones(ComplexF64, aca_range_N)
-aca_selective_output[1] = 0.0 + 1.0im
-aca_selective_bounds[1] = 1.0 + 1.0im
-aca_selective_rows = DiffMoM._aca_output_reduction_exact_rows(
-    aca_selective_output, aca_selective_bounds, aca_range_N)
-@test aca_selective_rows == BitVector(
-    index == 1 for index in 1:aca_range_N)
-@test isnothing(DiffMoM._aca_output_reduction_exact_rows(
-    fill(1.0 + 1.0im, aca_range_N),
-    fill(0.5 + 0.5im, aca_range_N),
-    aca_range_N))
-
 aca_forward_dense_data = zeros(ComplexF64, aca_range_N, aca_range_N)
 aca_forward_dense_data[1, 1] = 2.0
 aca_forward_dense_data[1, 2] = -2.0
@@ -10888,8 +10809,9 @@ end
       DiffMoM._efie_entry(aca_index_operator.cache, 1, 1)
 @test aca_index_operator[1, 1] != efie_entry(aca_index_operator, 1, 1)
 
-# Indexed low-rank access and basis-vector products must preserve the same
-# ordinary-factor cancellation in both forward and adjoint directions.
+# Where the factors of a low-rank block cancel, the entry and both products keep
+# the rounding error of a Float64 sum of the terms 1e16, 3 and -1e16.
+aca_cancellation_error = 4eps(Float64) * 2.0e16
 aca_cancellation_U = zeros(ComplexF64, N, 3)
 aca_cancellation_V = zeros(ComplexF64, N, 3)
 aca_cancellation_U[1, :] .= ComplexF64[1.0e16, 3.0, -1.0e16]
@@ -10906,12 +10828,15 @@ aca_cancellation_column_basis = zeros(ComplexF64, N)
 aca_cancellation_column_basis[aca_cancellation_column] = 1.0
 aca_cancellation_row_basis = zeros(ComplexF64, N)
 aca_cancellation_row_basis[aca_cancellation_row] = 1.0
-@test aca_cancellation_operator[
-    aca_cancellation_row, aca_cancellation_column] == 3.0 + 0im
-@test (aca_cancellation_operator *
-       aca_cancellation_column_basis)[aca_cancellation_row] == 3.0 + 0im
-@test (adjoint(aca_cancellation_operator) *
-       aca_cancellation_row_basis)[aca_cancellation_column] == 3.0 + 0im
+@test abs(aca_cancellation_operator[
+    aca_cancellation_row, aca_cancellation_column] - 3) <=
+      aca_cancellation_error
+@test abs((aca_cancellation_operator *
+           aca_cancellation_column_basis)[aca_cancellation_row] - 3) <=
+      aca_cancellation_error
+@test abs((adjoint(aca_cancellation_operator) *
+           aca_cancellation_row_basis)[aca_cancellation_column] - 3) <=
+      aca_cancellation_error
 
 # Use an exactly represented identity block here.  If `scaled_aca_previous`
 # were formed from a rounded general block product, the mathematical
@@ -12349,211 +12274,34 @@ function mlfma_far_columns(row, entry_of)
     return columns
 end
 
-# MLFMA is an AbstractMatrix, so a cancelled two-column combination must
-# agree with the high-precision sum of the same stored basis-response
-# columns.  Positions follow the deterministic RWG edge order, so each
-# row/column pair is selected by matrix structure.  A pair needs one
-# far-field contribution so that the combined output is cancelled relative
-# to the nonzero far reduction magnitude tracked by the exact-row retry;
-# two sparse-only columns would cancel before that bound is measured.
-mlfma_linearity_row = 0
-mlfma_linearity_first_column = 0
-mlfma_linearity_second_column = 0
-for candidate_row in 1:mlfma_N
-    near_columns = findall(
-        !iszero, A_mlfma.Z_near[candidate_row, :])
-    isempty(near_columns) && continue
-    far_columns = mlfma_far_columns(
-        candidate_row, column -> A_mlfma[candidate_row, column])
-    isempty(far_columns) && continue
-    global mlfma_linearity_row = candidate_row
-    global mlfma_linearity_first_column = near_columns[1]
-    global mlfma_linearity_second_column = far_columns[1]
-    break
+# Two columns are combined so that one row of the product vanishes. The row then
+# holds rounding noise far below both terms, and it is not computed again. The
+# columns are the strongest near and far one, or the two strongest far ones.
+function mlfma_cancelled_row(operator, near_row, near_first)
+    for row in 1:mlfma_N
+        strength = column -> abs(operator[row, column])
+        far_columns = sort(
+            mlfma_far_columns(row, column -> operator[row, column]);
+            by=strength, rev=true)
+        near_columns = sort(
+            findall(!iszero, near_row(row)); by=strength, rev=true)
+        (length(far_columns) < 2 || isempty(near_columns)) && continue
+        first_column, second_column = near_first ?
+            (near_columns[1], far_columns[1]) : (far_columns[1], far_columns[2])
+        input = zeros(ComplexF64, mlfma_N)
+        first_term = operator[row, first_column]
+        input[first_column] = 1.0
+        input[second_column] = -first_term / operator[row, second_column]
+        return abs((operator * input)[row]) / abs(first_term)
+    end
+    return NaN
 end
-@test mlfma_linearity_row > 0
-mlfma_linearity_first = A_mlfma[
-    mlfma_linearity_row, mlfma_linearity_first_column]
-mlfma_linearity_second = A_mlfma[
-    mlfma_linearity_row, mlfma_linearity_second_column]
-mlfma_linearity_scale =
-    -mlfma_linearity_first / mlfma_linearity_second
-mlfma_linearity_input = zeros(ComplexF64, mlfma_N)
-mlfma_linearity_input[mlfma_linearity_first_column] = 1.0
-mlfma_linearity_input[mlfma_linearity_second_column] =
-    mlfma_linearity_scale
-mlfma_linearity_reference = setprecision(BigFloat, 512) do
-    ComplexF64(
-        Complex{BigFloat}(mlfma_linearity_first) +
-        Complex{BigFloat}(mlfma_linearity_scale) *
-        Complex{BigFloat}(mlfma_linearity_second))
+for near_first in (true, false)
+    @test mlfma_cancelled_row(
+        A_mlfma, row -> A_mlfma.Z_near[row, :], near_first) < 1e-10
+    @test mlfma_cancelled_row(
+        adjoint(A_mlfma), row -> A_mlfma.Z_near[:, row], near_first) < 1e-10
 end
-mlfma_linearity_result = A_mlfma * mlfma_linearity_input
-@test A_mlfma.workspace.exact_rows[mlfma_linearity_row]
-@test mlfma_linearity_result[mlfma_linearity_row] ==
-      mlfma_linearity_reference
-
-# Cancellation can also occur wholly inside the far-field projection, where
-# both sparse near-field entries are zero.  This must still preserve the
-# AbstractMatrix contract rather than returning the rounded reduction residue.
-mlfma_far_linearity_row = 0
-mlfma_far_linearity_first_column = 0
-mlfma_far_linearity_second_column = 0
-for candidate_row in 1:mlfma_N
-    far_columns = mlfma_far_columns(
-        candidate_row, column -> A_mlfma[candidate_row, column])
-    length(far_columns) >= 2 || continue
-    global mlfma_far_linearity_row = candidate_row
-    global mlfma_far_linearity_first_column = far_columns[1]
-    global mlfma_far_linearity_second_column = far_columns[2]
-    break
-end
-@test mlfma_far_linearity_row > 0
-@test iszero(A_mlfma.Z_near[
-    mlfma_far_linearity_row, mlfma_far_linearity_first_column])
-@test iszero(A_mlfma.Z_near[
-    mlfma_far_linearity_row, mlfma_far_linearity_second_column])
-mlfma_far_linearity_first = A_mlfma[
-    mlfma_far_linearity_row, mlfma_far_linearity_first_column]
-mlfma_far_linearity_second = A_mlfma[
-    mlfma_far_linearity_row, mlfma_far_linearity_second_column]
-mlfma_far_linearity_scale =
-    -mlfma_far_linearity_first / mlfma_far_linearity_second
-mlfma_far_linearity_input = zeros(ComplexF64, mlfma_N)
-mlfma_far_linearity_input[mlfma_far_linearity_first_column] = 1.0
-mlfma_far_linearity_input[mlfma_far_linearity_second_column] =
-    mlfma_far_linearity_scale
-mlfma_far_linearity_reference = setprecision(BigFloat, 512) do
-    ComplexF64(
-        Complex{BigFloat}(mlfma_far_linearity_first) +
-        Complex{BigFloat}(mlfma_far_linearity_scale) *
-        Complex{BigFloat}(mlfma_far_linearity_second))
-end
-mlfma_far_linearity_result = A_mlfma * mlfma_far_linearity_input
-@test A_mlfma.workspace.exact_rows[mlfma_far_linearity_row]
-@test mlfma_far_linearity_result[mlfma_far_linearity_row] ==
-      mlfma_far_linearity_reference
-
-# The adjoint reuses the same row flagging on transposed positions: a near
-# column of an adjoint row is a nonzero Z_near column entry, and its far
-# columns pair a zero near entry with a nonzero projected entry.
-mlfma_adjoint_linearity_row = 0
-mlfma_adjoint_linearity_first_column = 0
-mlfma_adjoint_linearity_second_column = 0
-for candidate_row in 1:mlfma_N
-    near_columns = findall(
-        !iszero, A_mlfma.Z_near[:, candidate_row])
-    isempty(near_columns) && continue
-    far_columns = mlfma_far_columns(
-        candidate_row, column -> A_mlfma[column, candidate_row])
-    isempty(far_columns) && continue
-    global mlfma_adjoint_linearity_row = candidate_row
-    global mlfma_adjoint_linearity_first_column = near_columns[1]
-    global mlfma_adjoint_linearity_second_column = far_columns[1]
-    break
-end
-@test mlfma_adjoint_linearity_row > 0
-mlfma_adjoint_operator = adjoint(A_mlfma)
-mlfma_adjoint_linearity_first = mlfma_adjoint_operator[
-    mlfma_adjoint_linearity_row,
-    mlfma_adjoint_linearity_first_column]
-mlfma_adjoint_linearity_second = mlfma_adjoint_operator[
-    mlfma_adjoint_linearity_row,
-    mlfma_adjoint_linearity_second_column]
-mlfma_adjoint_linearity_scale =
-    -mlfma_adjoint_linearity_first / mlfma_adjoint_linearity_second
-mlfma_adjoint_linearity_input = zeros(ComplexF64, mlfma_N)
-mlfma_adjoint_linearity_input[
-    mlfma_adjoint_linearity_first_column] = 1.0
-mlfma_adjoint_linearity_input[
-    mlfma_adjoint_linearity_second_column] =
-        mlfma_adjoint_linearity_scale
-mlfma_adjoint_linearity_reference = setprecision(BigFloat, 512) do
-    ComplexF64(
-        Complex{BigFloat}(mlfma_adjoint_linearity_first) +
-        Complex{BigFloat}(mlfma_adjoint_linearity_scale) *
-        Complex{BigFloat}(mlfma_adjoint_linearity_second))
-end
-mlfma_adjoint_linearity_result =
-    mlfma_adjoint_operator * mlfma_adjoint_linearity_input
-@test A_mlfma.workspace.exact_rows[mlfma_adjoint_linearity_row]
-@test mlfma_adjoint_linearity_result[
-          mlfma_adjoint_linearity_row] ==
-      mlfma_adjoint_linearity_reference
-
-mlfma_adjoint_far_linearity_row = 0
-mlfma_adjoint_far_linearity_first_column = 0
-mlfma_adjoint_far_linearity_second_column = 0
-for candidate_row in 1:mlfma_N
-    far_columns = mlfma_far_columns(
-        candidate_row, column -> A_mlfma[column, candidate_row])
-    length(far_columns) >= 2 || continue
-    global mlfma_adjoint_far_linearity_row = candidate_row
-    global mlfma_adjoint_far_linearity_first_column = far_columns[1]
-    global mlfma_adjoint_far_linearity_second_column = far_columns[2]
-    break
-end
-@test mlfma_adjoint_far_linearity_row > 0
-@test iszero(A_mlfma.Z_near[
-    mlfma_adjoint_far_linearity_first_column,
-    mlfma_adjoint_far_linearity_row])
-@test iszero(A_mlfma.Z_near[
-    mlfma_adjoint_far_linearity_second_column,
-    mlfma_adjoint_far_linearity_row])
-mlfma_adjoint_far_linearity_first = mlfma_adjoint_operator[
-    mlfma_adjoint_far_linearity_row,
-    mlfma_adjoint_far_linearity_first_column]
-mlfma_adjoint_far_linearity_second = mlfma_adjoint_operator[
-    mlfma_adjoint_far_linearity_row,
-    mlfma_adjoint_far_linearity_second_column]
-mlfma_adjoint_far_linearity_scale =
-    -mlfma_adjoint_far_linearity_first /
-    mlfma_adjoint_far_linearity_second
-mlfma_adjoint_far_linearity_input = zeros(ComplexF64, mlfma_N)
-mlfma_adjoint_far_linearity_input[
-    mlfma_adjoint_far_linearity_first_column] = 1.0
-mlfma_adjoint_far_linearity_input[
-    mlfma_adjoint_far_linearity_second_column] =
-    mlfma_adjoint_far_linearity_scale
-mlfma_adjoint_far_linearity_reference = setprecision(BigFloat, 512) do
-    ComplexF64(
-        Complex{BigFloat}(mlfma_adjoint_far_linearity_first) +
-        Complex{BigFloat}(mlfma_adjoint_far_linearity_scale) *
-        Complex{BigFloat}(mlfma_adjoint_far_linearity_second))
-end
-mlfma_adjoint_far_linearity_result =
-    mlfma_adjoint_operator * mlfma_adjoint_far_linearity_input
-@test A_mlfma.workspace.exact_rows[
-          mlfma_adjoint_far_linearity_row]
-@test mlfma_adjoint_far_linearity_result[
-          mlfma_adjoint_far_linearity_row] ==
-      mlfma_adjoint_far_linearity_reference
-
-mlfma_linearity_work = DiffMoM._mlfma_exact_linearity_work(
-    mlfma_N, 2, 1)
-mlfma_limited_linearity = MLFMAOperator(
-    A_mlfma.octree,
-    A_mlfma.Z_near,
-    A_mlfma.k,
-    A_mlfma.eta0,
-    A_mlfma.prefactor,
-    A_mlfma.samplings,
-    A_mlfma.trans_factors,
-    A_mlfma.trans_plans,
-    A_mlfma.bf_patterns,
-    A_mlfma.interp_theta,
-    A_mlfma.interp_phi,
-    A_mlfma.agg_filters,
-    A_mlfma.disagg_filters,
-    A_mlfma.N,
-    A_mlfma.workspace,
-    A_mlfma.max_matvec_scratch_bytes,
-    Int(mlfma_linearity_work) - 1,
-)
-# Beyond the work limit the rounded product stays.
-mlfma_linearity_exact = A_mlfma * mlfma_linearity_input
-@test norm(mlfma_limited_linearity * mlfma_linearity_input -
-           mlfma_linearity_exact) <= 1e-14 * norm(mlfma_linearity_exact)
 
 # 31d: MLFMA adjoint inner-product identity
 y_test = randn(ComplexF64, mlfma_N)
@@ -12695,6 +12443,34 @@ for mlfma_banded_operator in (A_mlfma, adjoint(A_mlfma))
     mul!(mlfma_banded_alias, mlfma_banded_operator,
          mlfma_banded_alias, 1.0, 0.5)
     @test mlfma_banded_alias == mlfma_banded_alias_reference
+end
+
+# The high-precision sum over the exponent bands has a work limit. It does not
+# concern ordinary products.
+mlfma_band_limited = MLFMAOperator(
+    A_mlfma.octree,
+    A_mlfma.Z_near,
+    A_mlfma.k,
+    A_mlfma.eta0,
+    A_mlfma.prefactor,
+    A_mlfma.samplings,
+    A_mlfma.trans_factors,
+    A_mlfma.trans_plans,
+    A_mlfma.bf_patterns,
+    A_mlfma.interp_theta,
+    A_mlfma.interp_phi,
+    A_mlfma.agg_filters,
+    A_mlfma.disagg_filters,
+    A_mlfma.N,
+    A_mlfma.workspace,
+    A_mlfma.max_matvec_scratch_bytes,
+    1,
+)
+for (mlfma_limited, mlfma_unlimited) in (
+        (mlfma_band_limited, A_mlfma),
+        (adjoint(mlfma_band_limited), adjoint(A_mlfma)))
+    @test_throws ArgumentError mlfma_limited * mlfma_banded_mixed_input
+    @test mlfma_limited * x_test == mlfma_unlimited * x_test
 end
 
 # Direct mul! accepts generic AbstractVector inputs.  It must apply the same
@@ -14488,13 +14264,13 @@ multiangle_q_bad_work = FarFieldQMatrix(
 pop!(multiangle_q_bad_work.work)
 @test_throws DimensionMismatch DiffMoM._validate_multiangle_q(
     multiangle_q_bad_work, "test")
-multiangle_q_bad_bounds = FarFieldQMatrix(
+multiangle_q_bad_field = FarFieldQMatrix(
     multiangle_q_source.G_mat, multiangle_q_source.weights,
     multiangle_q_source.pol, multiangle_q_source.mask,
     multiangle_q_source.N)
-pop!(multiangle_q_bad_bounds.error_bounds)
+pop!(multiangle_q_bad_field.field)
 @test_throws DimensionMismatch DiffMoM._validate_multiangle_q(
-    multiangle_q_bad_bounds, "test")
+    multiangle_q_bad_field, "test")
 x_q = randn(MersenneTwister(355), ComplexF64, N)
 Qx_dense = configs_test[1].Q * x_q
 Qx_mfree = configs_mfree[1].Q * x_q
@@ -14679,7 +14455,7 @@ multiangle_setup_bytes = DiffMoM._optimizer_raw_work_bytes(
 multiangle_direct_bytes = DiffMoM._optimizer_raw_work_bytes(
     1, 1;
     matrix_count=3,
-    complex_vector_count=5,
+    complex_vector_count=7,
     parameter_vector_count=6,
     integer_vector_count=2,
     additional_float_count=5,

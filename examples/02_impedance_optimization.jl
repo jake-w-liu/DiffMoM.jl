@@ -67,7 +67,7 @@ v = assemble_excitation(mesh, rwg, make_plane_wave(k_vec, 1.0, Vec3(1.0, 0.0, 0.
 grid  = make_sph_grid(18, 36)
 G_mat = radiation_vectors(mesh, rwg, grid, k)
 NΩ    = length(grid.w)
-pol   = pol_linear_x(grid)
+pol   = pol_copolar(grid, Vec3(0.0, 0.0, 1.0), Vec3(1.0, 0.0, 0.0))   # x-polarized beam along z
 mask  = cap_mask(grid; theta_max=π/6)   # 30° cone around z
 Q     = build_Q(G_mat, grid, pol; mask=mask)
 
@@ -114,9 +114,6 @@ theta_opt, trace = optimize_lbfgs(
     Z_efie, Mp, Vector{ComplexF64}(v), Q, theta0;
     maxiter=30,
     tol=1e-8,
-    # The design variables are measured in ohms while this objective's
-    # gradients are O(1e-5), so scale the initial inverse Hessian accordingly.
-    alpha0=1e6,
     maximize=true,
     lb=fill(10.0, P),                   # Lower bound: 10 Ω/sq
     ub=fill(500.0, P),                  # Upper bound: 500 Ω/sq

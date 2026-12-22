@@ -106,9 +106,10 @@ The initial guess $\boldsymbol{\theta}^{(0)}$ can significantly influence conver
 | `m_lbfgs` | Stored curvature history, runtime, and accepted-step progress. |
 
 The line search uses backtracking Armijo and starts each search at step length
-1.0. The `alpha0` keyword controls the initial inverse-Hessian scaling before
-any curvature pairs have been accumulated. Read the current keyword defaults
-from the `optimize_lbfgs` or `optimize_directivity` docstring.
+1.0. As long as no curvature is known, the step is the gradient times `alpha0`. The
+gradient is an objective per ohm, so no fixed factor suits all problems. By
+default (`alpha0=nothing`), such a step changes the parameter with the largest slope
+by a tenth of the largest parameter, and by at least 10 Ω.
 
 ### 3.2 Box Constraints (`lb`, `ub`)
 
@@ -188,7 +189,8 @@ accepting the result.
 
 ### 5.1 Complete Script for Beam Steering
 
-The following template shows the checked end-to-end workflow:
+The following template shows the end-to-end workflow for a plate of
+$2\lambda \times 2\lambda$. It needs about 1 GB of memory:
 
 ```julia
 using DiffMoM
@@ -204,11 +206,11 @@ Random.seed!(12345)
 # ------------------------------
 λ = 1.0
 k = 2π / λ
-mesh = make_rect_plate(4λ, 4λ, 40, 40)
+mesh = make_rect_plate(2λ, 2λ, 20, 20)
 rwg = build_rwg(mesh)
 
 # ------------------------------
-# 3. Patch partition (e.g., 10×10 patches)
+# 3. Patch partition
 # ------------------------------
 ntri = ntriangles(mesh)
 partition = PatchPartition(collect(1:ntri), ntri)  # one patch per triangle (simple runnable setup)
@@ -230,15 +232,14 @@ Z_efie = assemble_Z_efie(mesh, rwg, k)
 # ------------------------------
 # 6. Objective matrices
 # ------------------------------
-θ_steer = 30.0   # degrees
-grid = make_sph_grid(64, 128)
+steering = Vec3(sind(30.0), 0.0, cosd(30.0))
+grid = make_sph_grid(48, 96)
 G = radiation_vectors(mesh, rwg, grid, k)
-pol = pol_linear_x(grid)
-θ0 = deg2rad(θ_steer)
-Δθ = deg2rad(10.0)
-mask_target = abs.(grid.theta .- θ0) .<= Δθ
+pol = pol_copolar(grid, steering, pol_inc)
+mask_target = direction_mask(grid, steering; half_angle=deg2rad(10.0))
 Q_target = build_Q(G, grid, pol; mask=mask_target)
-Q_total = build_Q(G, grid, pol)   # full-sphere reference
+Q_total = build_Q(G, grid, pol_linear_x(grid)) +
+          build_Q(G, grid, pol_linear_y(grid))   # total power, both polarizations
 
 # ------------------------------
 # 7. Initial parameters (zero reactance → PEC reference)
@@ -264,10 +265,11 @@ theta_opt, trace = optimize_directivity(
     ub=ub,
     verbose=true
 )
+```
 
-# ------------------------------
-# 10. Save results
-# ------------------------------
+Store the design together with its input, for example with the package `JLD2`:
+
+```julia
 using JLD2
 @save "optimization_result.jld2" theta_opt trace mesh rwg partition
 ```
@@ -466,11 +468,11 @@ After studying this chapter, you should be able to:
 ## 12. Further Reading
 
 1. **L‑BFGS and projected gradient methods**:
-   - Nocedal, J., & Wright, S. J. (2006). *Numerical optimization* (2nd ed.). Springer. (Chapters 4, 5, and 16 cover line‑search methods, L‑BFGS, and projected gradients.)
+   - Nocedal, J., & Wright, S. J. (2006). *Numerical optimization* (2nd ed.). Springer. (Chapters 3, 7, and 16 cover line searches, L-BFGS, and projected gradients.)
    - Byrd, R. H., et al. (1995). *A limited memory algorithm for bound constrained optimization*. SIAM Journal on Scientific Computing, 16(5), 1190–1208.
 
 2. **Convergence diagnosis and debugging**:
-   - Dennis, J. E., & Schnabel, R. B. (1996). *Numerical methods for unconstrained optimization and nonlinear equations*. SIAM. (Chapter 6 discusses convergence tests and failure modes.)
+   - Dennis, J. E., & Schnabel, R. B. (1996). *Numerical methods for unconstrained optimization and nonlinear equations*. SIAM. (Chapter 7 covers stopping, scaling, and testing.)
    - Conn, A. R., Gould, N. I. M., & Toint, P. L. (2000). *Trust‑region methods*. SIAM. (Although focused on trust‑region methods, the discussion of convergence diagnostics is widely applicable.)
 
 3. **Reproducibility in computational science**:
@@ -479,7 +481,7 @@ After studying this chapter, you should be able to:
 
 4. **Inverse design case studies in electromagnetics**:
    - Molesky, S., et al. (2018). *Inverse design in nanophotonics*. Nature Photonics, 12(11), 659–670.
-   - Christiansen, R. E., & Sigmund, O. (2021). *Compact 200‑line MATLAB code for inverse design in photonics by topology optimization*. Computer Physics Communications, 269, 108117.
+   - Christiansen, R. E., & Sigmund, O. (2021). *Compact 200 line MATLAB code for inverse design in photonics by topology optimization: tutorial*. Journal of the Optical Society of America B, 38(2), 510.
 
 5. **Julia optimization libraries**:
    - `Optim.jl` – General‑purpose optimization library (includes L‑BFGS).
