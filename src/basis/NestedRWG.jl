@@ -8,9 +8,12 @@ RWG coefficients into the fine basis; `Q` selects native fine coordinates
 that complete `P` to a nonsingular basis. `parent_triangles` maps each fine
 triangle to its coarse parent. No vertex is projected onto another surface.
 
-`pivot_ratio` is the smallest/largest absolute diagonal entry of the
-rank-revealing QR factor, not a condition-number estimate. The complement is
-a coordinate completion, not an orthogonal complement in field energy.
+`pivot_rows` holds one fine edge on every coarse edge. Only the function of that
+coarse edge has a normal component there, so `P` is diagonal on these rows.
+`pivot_ratio` is the smallest excess of a diagonal entry over the rounding errors
+beside it, relative to the largest entry. It is close to one for a resolved
+geometry, and it is not a condition-number estimate. The complement is a
+coordinate completion, not an orthogonal complement in field energy.
 """
 struct NestedRWGPair
     coarse_mesh::TriMesh
@@ -43,16 +46,12 @@ function _nested_rwg_work_bytes(mesh::TriMesh)
     nv = BigInt(nvertices(mesh))
     nt = BigInt(ntriangles(mesh))
     # A manifold triangular mesh has at most 3Nt/2 interior edges. Midpoint
-    # subdivision gives 4Nt triangles and at most Nv+3Nt vertices. Reserve
-    # dense worst-case sparse-QR fill and its factor/work arrays before setup.
-    nc = 3nt ÷ 2
+    # subdivision gives 4Nt triangles and at most Nv+3Nt vertices.
     nf = 6nt
-    qr_bytes = 8sizeof(Float64) * (nc * nf + nc^2)
     # Connectivity, edge maps, both RWG records, sparse triplet builders,
     # parent/pivot vectors and sparse construction transients. This includes
     # a conservative per-edge dictionary/object allowance.
-    geometry_bytes = 1024 * (nv + 3nt + nf) + 128 * (4nt + nf)
-    total = qr_bytes + geometry_bytes
+    total = 1024 * (nv + 3nt + nf) + 128 * (4nt + nf)
     total <= typemax(Int) ||
         throw(ArgumentError("nested RWG workspace estimate overflows Int"))
     return Int(total)
@@ -102,15 +101,41 @@ function _midpoint_rwg_injection(
     return sparse(rows, columns, coefficients, fine.nedges, coarse.nedges)
 end
 
+# On the two halves of a coarse edge only the function of this edge has a normal
+# component. One half of every coarse edge therefore gives rows on which the
+# injection is diagonal up to rounding errors. Return these rows and the smallest
+# excess of a diagonal entry over the errors beside it, relative to the largest
+# entry. A positive value proves the full rank.
+function _half_edge_pivots(injection::SparseMatrixCSC{Float64,Int},
+                           fine::RWGData{Float64}, parents::Vector{Int})
+    rows, values = rowvals(injection), nonzeros(injection)
+    count = size(injection, 2)
+    pivots, diagonal = zeros(Int, count), zeros(count)
+    row_sums = zeros(size(injection, 1))
+    for column in 1:count, i in nzrange(injection, column)
+        edge, magnitude = rows[i], abs(values[i])
+        # The triangles beside the other fine edges have the same parent.
+        parents[fine.tplus[edge]] == parents[fine.tminus[edge]] && continue
+        row_sums[edge] += magnitude
+        if magnitude > diagonal[column]
+            pivots[column], diagonal[column] = edge, magnitude
+        end
+    end
+    all(>(0), pivots) || return pivots, 0.0
+    excess = minimum(2diagonal[column] - row_sums[pivots[column]] for column in 1:count)
+    return pivots, excess / maximum(diagonal)
+end
+
 """
     build_nested_rwg_pair(coarse_mesh; max_work_bytes=536_870_912,
                           rank_rtol=sqrt(eps(Float64)))
 
 Subdivide every coarse triangle into four coplanar triangles using the
 canonical midpoint-refinement routine. Construct the fine RWG injection from
-oriented normal traces, and use sparse rank-revealing QR to select a native
-coordinate complement. Reject invalid meshes, unresolved coordinates, deficient
-rank, and a workspace budget below the conservative preallocation bound.
+oriented normal traces. The complement selects all fine edges except one half of
+every coarse edge. Reject invalid meshes, unresolved coordinates, a
+`pivot_ratio` below `rank_rtol`, and a workspace budget below the conservative
+preallocation bound, which grows linearly with the number of triangles.
 
 This supports standard nonperiodic RWG spaces on fixed faceted surfaces with
 or without boundary. It does not project a faceted sphere onto a smooth sphere
@@ -137,15 +162,9 @@ function build_nested_rwg_pair(coarse_mesh::TriMesh;
     # _midpoint_refine_once emits four consecutive children for each parent.
     parents = [cld(triangle, 4) for triangle in 1:ntriangles(fine_mesh)]
     injection = _midpoint_rwg_injection(coarse, fine, parents)
-    factor = LinearAlgebra.qr(sparse(transpose(injection)); tol=tolerance)
-    diagonal = abs.(LinearAlgebra.diag(factor.R))
-    length(diagonal) == coarse.nedges && !isempty(diagonal) ||
-        throw(ArgumentError("nested RWG injection is rank deficient"))
-    largest = maximum(diagonal)
-    ratio = iszero(largest) ? 0.0 : minimum(diagonal) / largest
+    pivots, ratio = _half_edge_pivots(injection, fine, parents)
     isfinite(ratio) && ratio > tolerance ||
         throw(ArgumentError("nested RWG injection fails the rank threshold"))
-    pivots = Vector{Int}(factor.pcol[1:coarse.nedges])
     remaining = trues(fine.nedges)
     remaining[pivots] .= false
     selected = findall(remaining)

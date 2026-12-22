@@ -173,7 +173,9 @@ end
         @test size(pair.Q) == (fine.nedges, fine.nedges - coarse.nedges)
         @test rank(Matrix(hcat(pair.P, pair.Q))) == fine.nedges
         @test cond(Matrix(hcat(pair.P, pair.Q))) < 100
-        @test pair.pivot_ratio > sqrt(eps(Float64))
+        # Only one coarse function flows across each of these fine edges.
+        @test abs.(Matrix(pair.P[pair.pivot_rows, :])) ≈ I(coarse.nedges) atol=1e-12
+        @test pair.pivot_ratio ≈ 1 atol=1e-12
         coefficients = randn(rng, ComplexF64, coarse.nedges)
         lifted = pair.P * coefficients
         for triangle in 1:ntriangles(pair.fine_mesh)
@@ -224,6 +226,10 @@ end
         @test changed_injection[:, 1] ≈ -pair.P[:, 1] atol=1e-12
         @test changed_injection[:, 2:end] ≈ pair.P[:, 2:end] atol=1e-12
     end
+    # The workspace grows linearly with the mesh, and its estimate bounds all
+    # allocations of the call. The default limit accepts thousands of triangles.
+    large = @timed DiffMoM.build_nested_rwg_pair(make_rect_plate(1.0, 1.0, 40, 40))
+    @test large.bytes < large.value.work_bytes_upper_bound < 64 * 1024^2
     @test_throws ArgumentError DiffMoM.build_nested_rwg_pair(plate; max_work_bytes=1)
     @test_throws ArgumentError DiffMoM.build_nested_rwg_pair(plate; rank_rtol=0)
     @test_throws ArgumentError DiffMoM.build_nested_rwg_pair(plate; rank_rtol=NaN)

@@ -213,9 +213,9 @@ Krylov work are checked against the same total budget.
 
 `build_nested_rwg_pair(mesh)` subdivides each facet without changing the
 polyhedral surface. Its sparse `P` reconstructs the coarse RWG field on the
-fine mesh using oriented normal traces. Sparse QR selects a native-coordinate
-complement `Q`; `[P Q]` is a complete fine-space basis. The returned QR
-`pivot_ratio` is a rank diagnostic, not a condition number.
+fine mesh using oriented normal traces. The complement `Q` selects all fine edges
+except one half of every coarse edge, and `[P Q]` is a complete fine-space basis.
+The returned `pivot_ratio` is a rank diagnostic, not a condition number.
 
 The identity `A = P' * Z_f * P` defines the consistently restricted coarse
 operator. Independently assembling a coarse matrix generally introduces a
