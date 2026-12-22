@@ -958,10 +958,11 @@ end
     # not move the plane), LINK resolves its wall-to-vertex distance and
     # duplicate records keep the verified first-wins intake semantics.
     mils=2.54e-5
-    for (name,mode,len) in (("d_f630",:fix,630mils),("drp_fix1000",:fix,1000mils),
-            ("d_lc",:fix,1000mils),("d_dup",:fix,1000mils),
-            ("drp_none500",:none,0.0),("drp_none1000",:none,0.0),
-            ("d_link",:link,0.0))
+    for (name,mode,len,calibration) in (("d_f630",:fix,630mils,630mils),
+            ("drp_fix1000",:fix,1000mils,1000mils),
+            ("d_lc",:fix,1000mils,1000mils),("d_dup",:fix,1000mils,1000mils),
+            ("drp_none500",:none,0.0,500mils),("drp_none1000",:none,0.0,1000mils),
+            ("d_link",:link,0.0,0.0))
         model=sonnet_planar_problem(
             read_sonnet_project(joinpath(fixture,name*".son"));
             freq=2.5e9,_materials=true,_details=true)
@@ -969,6 +970,7 @@ end
         @test spec!==nothing
         @test spec.mode==mode
         @test spec.length≈len
+        @test spec.calibration≈calibration
         @test spec.kind==:wall
     end
 end

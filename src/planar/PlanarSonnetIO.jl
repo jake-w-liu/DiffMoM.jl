@@ -3132,7 +3132,9 @@ function sonnet_planar_problem(p::SonnetProject;freq::Real=1e9,grid=nothing,
                 end
                 drp_spec=rp.mode===:fix && span<=0 ? nothing :
                     rp.mode===:none && span<=0 ? nothing :
-                    (mode=rp.mode,length=drp_length,record=rp.record,kind=:wall)
+                    (mode=rp.mode,length=drp_length,
+                        calibration=rp.mode===:none ? span : drp_length,
+                        record=rp.record,kind=:wall)
             elseif row!==nothing
                 span=row.length
                 row.mode===:fix || (span=0.0)
@@ -3143,7 +3145,7 @@ function sonnet_planar_problem(p::SonnetProject;freq::Real=1e9,grid=nothing,
                     span<=5*perp+1e-9*perp && throw(ArgumentError(
                         "Reference plane for port $(abs(ps.number)) on $name box wall is too short."))
                 end
-                drp_spec=(mode=row.mode,length=span,
+                drp_spec=(mode=row.mode,length=span,calibration=row.length,
                     record=isempty(ps.records) ? nothing : first(ps.records),
                     kind=:wall)
             end
@@ -3316,8 +3318,9 @@ end
 # Lite 18.53 probe findings (validation/sonnet_stripline/drp_feed_reference):
 # `OPTIONS -d` emits de-embedded S for every wall port even without DRP
 # records — the default removes the launch discontinuity only. `DRP1 <wall>
-# NONE [callen]` is the same removal; the optional calibration length only
-# re-selects the reported feed parameters. `DRP1 <wall> FIX <len>` unrolls a
+# NONE [callen]` is the same removal with calibration standards of the length
+# `callen`, and a declared plane has standards of its own length; short ones
+# change S and the reported feed parameters. `DRP1 <wall> FIX <len>` unrolls a
 # feed line of the declared length (the native too-short diagnostic below 5
 # half-cells is preserved at problem build). `DRP1 <wall> LINK` unrolls a
 # feed line whose length is the wall-to-vertex distance projected on the
@@ -3364,20 +3367,36 @@ function _sonnet_feed_profile(prob,port,sheet_zs,edge=nothing)
     return xaxis ? src[cell,:] : src[:,cell]
 end
 
+# Cells of a feed's shorter standard: as long as the declared plane or
+# calibration length `len`, as in the native program. Without one, enough
+# cells for ~0.3 rad of electrical length at the highest stackup epsilon.
+function _sonnet_feed_cells(prob,port,freq,len=0.)
+    spacing=port.wall in (:west,:east) ? prob.grid.dx : prob.grid.dy
+    len>0 && return clamp(round(Int,len/spacing),2,512)
+    ee=maximum(real(l.epsr*l.mur) for l in prob.stack.layers)
+    k0=2π*freq/299792458.0
+    return clamp(ceil(Int,0.35/(k0*sqrt(ee)*spacing)),8,512)
+end
+
+# The calibrated line `cal.line` continued to the length `len`.
+function _sonnet_feed_line(prob,cal,len,freq)
+    len≈cal.length && return cal.line
+    zc,gl=_line_params_of_abcd(cal.line)
+    # The logarithm is known up to full turns. The strip is slower than the
+    # fastest layer and faster than the slowest one.
+    ee=extrema(real(l.epsr*l.mur) for l in prob.stack.layers)
+    turn=2π*freq/299792458.0*cal.length*sum(sqrt,ee)/2
+    gl+=2π*im*round((turn-imag(gl))/2π)
+    return planar_line_abcd(zc,gl*(len/cal.length))
+end
+
 """Feed-line characterization `(yd, zc, gamma)` for a wall port's launch
 section, extracted by Rautio double-delay on two thru-standards of length
-`nfeed` and `2*nfeed` feed-direction cells. `nfeed` defaults to enough cells
-for ~0.3 rad of electrical length at the highest stackup epsilon."""
+`nfeed` and `2*nfeed` feed-direction cells (`_sonnet_feed_cells`)."""
 function _sonnet_feed_params(prob::PlanarProblem,port::PlanarPort,freq;
-        nfeed::Union{Nothing,Integer}=nothing,sheet_zs=nothing,profile_edge=nothing,
-        solve_kw...)
+        nfeed::Integer=_sonnet_feed_cells(prob,port,freq),sheet_zs=nothing,
+        profile_edge=nothing,solve_kw...)
     gr=prob.grid
-    if nfeed===nothing
-        ee=maximum(real(l.epsr*l.mur) for l in prob.stack.layers)
-        k0=2π*freq/299792458.0
-        spacing=port.wall in (:west,:east) ? gr.dx : gr.dy
-        nfeed=clamp(ceil(Int,0.35/(k0*sqrt(ee)*spacing)),8,512)
-    end
     len=nfeed*(port.wall in (:west,:east) ? gr.dx : gr.dy)
     # Modal-grid overrides (mx/my) name a density on the *solved* problem's
     # feed axis — re-emit them at the same density on each standard's own
@@ -3433,18 +3452,19 @@ function _sonnet_wall_feed_chains(model,freq;deembed::Bool=true,solve_kw...)
     ports=isempty(joined) ? nothing : [unit() for _ in prob.ports]
     cache=Dict{Any,PlanarDoubleDelayCalibration}()
     # Feeds of the same strip on the same metal share their standards.
-    function calibrate(port,edge=nothing)
+    function calibrate(port;edge=nothing,len=0.)
         profile=_sonnet_feed_profile(prob,port,sheet_zs,edge)
-        key=(port.level,port.wall in (:west,:east),port.cells,port.z0,
+        nfeed=_sonnet_feed_cells(prob,port,freq,len)
+        key=(port.level,port.wall in (:west,:east),port.cells,port.z0,nfeed,
             profile===nothing ? nothing : profile[port.cells])
         return get!(()->_sonnet_feed_params(prob,port,freq;
-            sheet_zs,profile_edge=edge,solve_kw...),cache,key)
+            nfeed,sheet_zs,profile_edge=edge,solve_kw...),cache,key)
     end
     function wallchain(i)
-        cal=calibrate(prob.ports[i]);spec=model.feed_drp[i]
-        (spec===nothing || spec.length<=0) && return cal.launch
-        zc,gl=_line_params_of_abcd(cal.line)
-        return cal.launch*planar_line_abcd(zc,gl*(spec.length/cal.length))
+        spec=model.feed_drp[i]
+        spec===nothing && return calibrate(prob.ports[i]).launch
+        cal=calibrate(prob.ports[i];len=spec.calibration)
+        return spec.length>0 ? cal.launch*_sonnet_feed_line(prob,cal,spec.length,freq) : cal.launch
     end
     for i in joined;ports[i]=wallchain(i);end
     for j in eachindex(labels)
@@ -3464,9 +3484,8 @@ function _sonnet_wall_feed_chains(model,freq;deembed::Bool=true,solve_kw...)
             # SIMPLE terminals realized as via ports keep their pad metadata
             # on the spec rather than the physical port.
             cal=calibrate(PlanarPort(spec.level,spec.xaxis ? :west : :south,
-                spec.padedge,port.z0),spec.edge)
-            zc,gl=_line_params_of_abcd(cal.line)
-            labels[j]=planar_line_abcd(zc,gl*(spec.length/cal.length))
+                spec.padedge,port.z0);edge=spec.edge)
+            labels[j]=_sonnet_feed_line(prob,cal,spec.length,freq)
         elseif deembed && length(inds)==1 && prob.ports[only(inds)].wall in (:west,:east,:south,:north)
             labels[j]=wallchain(only(inds))
         end
@@ -3530,9 +3549,10 @@ SonnetPlanarResult(project,raw,numbers,y,s,transfer,z0)=
 """Solve a parsed native geometry or circuit project at `freq` [Hz]. Geometry
 returns [`SonnetPlanarResult`](@ref), retaining raw basis currents and native
 terminal-number contraction. Sheet materials and covers are evaluated at the
-requested frequency. A project requesting native de-embedding requires an
-explicit calibration object or `raw=true`; saved native calibration records
-alone do not supply a calibrated standard. `grid=(nx,ny)` selects a new raster;
+requested frequency. A project that requests native de-embedding gets it from
+solved feed standards for its box-wall ports, reference planes and co-calibrated
+groups; one with components or floating ports needs a `calibration` instead.
+`raw=true` skips it. `grid=(nx,ny)` selects a new raster;
 unrepresented geometry and unsupported material/port/component models fail.
 `max_bytes` bounds owned numerical payload, including the retained raw
 solution while CUP and wall-feed calibration standards are solved.

@@ -562,8 +562,7 @@ function _sonnet_float_pin_chains(model,freq;solve_kw...)
         cal=get!(()->_sonnet_feed_params(model.problem,feed,freq;
                 sheet_zs=get(model,:sheet_zs,nothing),profile_edge=port.edge,
                 solve_kw...),cache,key)
-        zc,gl=_line_params_of_abcd(cal.line)
-        chains[k]=planar_line_abcd(zc,gl*(spec.length/cal.length))
+        chains[k]=_sonnet_feed_line(model.problem,cal,spec.length,freq)
     end
     return chains
 end

@@ -251,7 +251,10 @@ by the general double-delay launch extraction on generated
 thru-standards sharing the port's wall-edge cross-section
 (`planar_group_double_delay_calibrate`; both length-n and 2n solves per
 unique section, cached, with user modal-grid overrides rescaled as a
-density on each standard's own feed length). `-d` removes
+density on each standard's own feed length). As in the native program n is
+the declared length: that of the plane, or the calibration length of
+`NONE <len>`. Without one the standard has at least 8 cells and about
+0.3 rad. `-d` removes
 every wall launch even without `DRP` records (Lite de-embeds `nodrp`
 identically). Ports that share a number, or carry it with a minus sign, are
 de-embedded one by one, each with its own strip, metal and plane, and joined
@@ -269,9 +272,9 @@ just the pad-edge strip — the launch junction is the group
 co-calibration's job — and apply without `-d` as part of the
 co-calibrated contract; FLOAT pins compose with a user `calibration`
 instrument-side (`cal·pin` per-label chains). Against the Lite-solved
-`native_drp_reference_planes` oracle the `FIX 1000` de-embed phase
-tracks native within ~3° (the residual is the known baseline
-discretization gap, not the de-embed), and the verified-inert forms
+`native_drp_reference_planes` oracle every entry of `S` agrees within
+0.003 for bare `-d`, `FIX 1000` and `NONE 1000` at all archived
+frequencies from 2.5 to 3.5 GHz, and the verified-inert forms
 (`FIX ≤ 0`, bare/`NONE ≤ 0`, duplicate records' first-wins) reproduce
 bit-identically. Interior gap-port planes reject loudly pending a
 strip-feed adapter; DRP2, TWTYPE/TWVALUE and SUBDIV-level REFPLANE stay
@@ -1802,6 +1805,7 @@ ladder remain open.
 | Bulk conductivity omitted by layout gradient / optimization correctness | a finite-conductivity 15 Ω bar solved correctly forward but the gradient's forward objective and derivative were zero | evaluate the same frequency-dependent bulk models and explicit conductivity override in both gradient paths; analytic `dR/dh=-750000 Ω/m` agrees within `1.5e-9` relative; raw/contracted callback and budget regressions |
 | Native edge vias (`EVIA1`) and component blocks without a leading `ID` row skipped by the reader / geometry | the installed `rfid_system` example carries ten edge vias; an open strip with an edge via to ground was solved as an open strip (reflection angle −21° instead of 126°), and a probe without its component changed `S21` from 0.90 to 6e-5 | a project with edge vias opens but every solve refuses it and names the record; a component block is read whatever its row order and needs exactly one `ID` |
 | Wall ports that share a number, or form a ± pair, de-embedded with the feed of the first one only / de-embedding | two equal strips between opposite walls at 6 GHz with the numbers (1,2,1,2) or (1,2,-1,-2): `S` was off by 0.065 with `-d` alone and by 0.47 with `FIX 4` planes against the same strips with four numbers joined afterwards; a line with a resistive half took the calibration of the other wall when its numbers were exchanged (8.5e-4) | every physical wall port gets the chain of its own strip, metal and plane before the numbers are joined; both routes agree to 1e-9 |
+| Feed standards of 8 cells whatever plane was declared / de-embedding | the archived `drp_fix1000` and `drp_none1000` logs report another line (`Eeff` 1.0485−0.0519j, `Z0` 83.67−15.28j Ω) for the wall with a 1000 mil record than for the other one (1.0543−0.0066j, 87.46−4.29j Ω); with standards of that length ours gives 1.0482−0.0520j and 83.55−15.28j Ω. The former `S` was off by up to 0.14 at 2.5 GHz and at 3.5 GHz had the wrong sign of `S21` with `FIX 1000`, as the 8-cell line was longer than half a wave | the standards have the declared length, and a line that is continued to another length keeps its full turns; all entries within 0.003 of the native ones |
 
 ## Completion gates
 

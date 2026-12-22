@@ -38,6 +38,7 @@
                 @test spec!==nothing
                 @test spec.mode==spec_expect[1]
                 @test spec.length≈spec_expect[2]
+                @test spec.calibration≈700*2.54e-5
                 @test spec.kind==:wall
             end
         end
@@ -113,45 +114,42 @@
 end
 
 @testset "Native wall DRP1 feed de-embedding (Lite oracle)" begin
-    # Lite 18.53 solved these exact projects de-embedded (archived
-    # log_response.log). Their free-space cover is one sheet impedance for
-    # every box mode. `fixm500` (nonpositive FIX) is verified inert in Lite
-    # and is bit-identical to base here too.
+    # Lite 18.53 solved these exact projects de-embedded at 2.5 and 3.5 GHz
+    # (archived log_response.log). Their free-space cover is one sheet
+    # impedance for every box mode. The standards of a wall are as long as its
+    # plane (FIX) or its calibration length (NONE).
     fixture=joinpath(@__DIR__,"fixtures","native_drp_reference_planes")
-    oracle=Dict(
-        "drp_base"     => (0.486888,-26.45,0.815591,-117.8),
-        "drp_fix1000"  => (0.223346,29.162,0.844329,-45.69),
-        "drp_none1000" => (0.452189,-27.19,0.796024,-117.5),
-        "drp_fixm500"  => (0.486888,-26.45,0.815591,-117.8))
-    for name in ("drp_base","drp_fix1000","drp_fixm500")
-        r=solve_sonnet_project(read_sonnet_project(
-            joinpath(fixture,name*".son")),2.5e9;method=:ufft)
-        s11,s21=r.s[1,1],r.s[2,1]
-        n11,n21=oracle[name][1:2],oracle[name][3:4]
-        @test abs(s11)>=0.2 && abs(s11)<=0.7
-        @test abs(s21)>=0.6 && abs(s21)<=1.0
-        name=="drp_fix1000" && continue
-        @test abs(s11-n11[1]*cis(deg2rad(n11[2])))<.003
-        @test abs(s21-n21[1]*cis(deg2rad(n21[2])))<.003
+    solved=Dict{Tuple{String,Float64},Matrix{ComplexF64}}()
+    for name in ("drp_base","drp_fix1000","drp_none1000","drp_fixm500")
+        project=read_sonnet_project(joinpath(fixture,name*".son"))
+        for line in eachline(joinpath(fixture,name,"log_response.log"))
+            row=tryparse.(Float64,split(line))
+            length(row)==9 && row[1] in (2.5,3.5) || continue
+            s=solve_sonnet_project(project,1e9row[1];method=:dense_fft).s
+            native=[row[k]*cis(deg2rad(row[k+1])) for k in 2:2:8] # S11 S21 S12 S22
+            @test vec(s)≈native atol=.003 norm=x->maximum(abs,x)
+            solved[name,row[1]]=s
+        end
     end
-    r_base=solve_sonnet_project(read_sonnet_project(
-        joinpath(fixture,"drp_base.son")),2.5e9;method=:ufft)
-    r_fix=solve_sonnet_project(read_sonnet_project(
-        joinpath(fixture,"drp_fix1000.son")),2.5e9;method=:ufft)
-    r_inert=solve_sonnet_project(read_sonnet_project(
-        joinpath(fixture,"drp_fixm500.son")),2.5e9;method=:ufft)
-    @test r_inert.s==r_base.s
-    # The FIX de-embed phase advance must land inside the native-measured
-    # window (S21 +72.1°, S11 +55.6°): ours are +68.9°/+67.1°.
-    dphase_s21=rad2deg(angle(r_fix.s[2,1])-angle(r_base.s[2,1]))
-    dphase_s11=rad2deg(angle(r_fix.s[1,1])-angle(r_base.s[1,1]))
-    @test 50.0 < dphase_s21 < 90.0
-    @test 40.0 < dphase_s11 < 85.0
+    @test length(solved)==8
+    # `fixm500` (nonpositive FIX) is verified inert in Lite.
+    @test solved["drp_fixm500",2.5]==solved["drp_base",2.5]
+    # A calibrated line may be longer than half a wave. To continue it, its
+    # whole turns must be known.
+    project=read_sonnet_project(joinpath(fixture,"drp_base.son"))
+    problem=sonnet_planar_problem(project;freq=3.5e9,_materials=true).problem
+    mil=2.54e-5;zc=87-4im;gamma=.4+im*2π*3.5e9/299792458*sqrt(1.05)
+    for calibrated in (1000mil,2000mil,5000mil),wanted in (.93calibrated,2100mil,9000mil)
+        cal=DiffMoM.PlanarDoubleDelayCalibration(Matrix{ComplexF64}(I,2,2),
+            planar_line_abcd(zc,gamma*calibrated),calibrated,0.)
+        @test DiffMoM._sonnet_feed_line(problem,cal,wanted,3.5e9)≈
+            planar_line_abcd(zc,gamma*wanted) rtol=1e-9
+    end
     # De-embedded output still converges to the same raw solve: the raw
     # request must bypass every chain.
     r_raw=solve_sonnet_project(read_sonnet_project(
-        joinpath(fixture,"drp_fix1000.son")),2.5e9;method=:ufft,raw=true)
-    @test r_raw.s!=r_fix.s
+        joinpath(fixture,"drp_fix1000.son")),2.5e9;method=:dense_fft,raw=true)
+    @test r_raw.s!=solved["drp_fix1000",2.5]
 end
 
 @testset "Native CUP pin independent reference planes" begin
