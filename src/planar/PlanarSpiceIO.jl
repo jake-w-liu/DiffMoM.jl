@@ -176,17 +176,37 @@ function _spice_expression(text,values,budget=nothing;dialect::Symbol=:spice)
     end
     evaluate(ast,1)
 end
+# Names in an expression, without numbers, their suffixes and functions.
+const _SPICE_NAME=r"(?<![a-zA-Z0-9_.])[a-zA-Z_][a-zA-Z0-9_]*+(?!\s*\()"
+# Set all parameters of one scope. As in ngspice they are known in the whole
+# scope, whatever their lines are, and the last definition of a name counts.
+# Each value is found after those that it needs. Names of an outer scope are
+# removed first, so that none of them can stand in for a value to come.
 function _spice_setparams!(values,fields,budget=nothing;dialect::Symbol=:spice)
-    for (k,v) in fields
-        # Self-reference is not permitted by ngspice .param semantics.
-        previous=pop!(values,k,nothing)
-        try
-            values[k]=_spice_expression(v,values,budget;dialect)
-        catch
-            previous===nothing || (values[k]=previous)
-            rethrow()
+    isempty(fields) && return
+    workspace=512+256length(fields);budget===nothing || _spice_reserve!(budget,workspace)
+    pending=Dict{String,String}(fields);chain=String[];active=Set{String}()
+    foreach(key->delete!(values,key),keys(pending))
+    for (name,_) in fields
+        haskey(pending,name) || continue
+        push!(chain,name);push!(active,name)
+        while !isempty(chain)
+            key=last(chain);text=pending[key];needed=nothing
+            for found in eachmatch(_SPICE_NAME,dialect===:spectre ? text : lowercase(text))
+                haskey(pending,found.match) && (needed=String(found.match);break)
+            end
+            if needed===nothing
+                values[key]=_spice_expression(text,values,budget;dialect)
+                delete!(pending,key);delete!(active,pop!(chain))
+            else
+                needed in active && throw(ArgumentError("circular SPICE parameter definition "*
+                    join([chain[findfirst(==(needed),chain):end];needed]," -> ")))
+                push!(chain,needed);push!(active,needed)
+            end
         end
     end
+    budget===nothing || (budget.used-=workspace)
+    nothing
 end
 
 """Read a bounded linear SPICE library. Relative `.include`/`.inc` paths
@@ -197,8 +217,10 @@ Supported definitions use `.subckt`, `.ends`, numeric `.param`, nested X
 calls, scalar R/L/C, named K coupled inductors, linear E/G/F/H, independent DC V/I,
 lossless T and O using scoped `.model LTRA`. T uses TD or F/NL (default NL=.25).
 LTRA represents the proved RLC/RC/LC/RG subset and retains recognized
-transient controls as metadata. Analysis uses incremental frequency-domain
-equations. Nonlinear/behavioural devices, other `.model` classes,
+transient controls as metadata. A `.param` value is known in its whole
+scope, the main deck with its includes or one subcircuit, whatever its line
+is; the last definition of a name counts and circular definitions reject.
+Analysis uses incremental frequency-domain equations. Nonlinear/behavioural devices, other `.model` classes,
 `.lib`, `.global`, conditional or analysis directives reject. Library mode
 does not silently skip an arbitrary first-line title. Finite nonzero numeric
 values that overflow or underflow Float64 reject. `gnd` aliases global
@@ -429,6 +451,12 @@ function planar_spice_model(lib::PlanarSpiceLibrary,name::AbstractString;
         for (k,v) in def.defaults
             values[k]=haskey(overrides,k) ? overrides[k] : expression(v,values,b)
         end
+        locals=Pair{String,String}[]
+        for c in def.cards
+            lowercase(c.tokens[1])==".param" &&
+                append!(locals,_spice_assignments(c.tokens[2:end];dialect=lib.dialect))
+        end
+        _spice_setparams!(values,locals,b;dialect=lib.dialect)
         models=_spice_line_scope(def.cards,values,inheritedmodels,b)
         push!(active,defname)
         localnames=Set{String}()
@@ -438,11 +466,7 @@ function planar_spice_model(lib::PlanarSpiceLibrary,name::AbstractString;
         try
             for c in def.cards
                 t=c.tokens;kind=uppercase(first(t[1]))
-                if lowercase(t[1])==".param"
-                    _spice_setparams!(values,_spice_assignments(t[2:end];dialect=lib.dialect),b;dialect=lib.dialect)
-                    continue
-                end
-                lowercase(t[1])==".model" && continue
+                lowercase(t[1]) in (".param",".model") && continue
                 localname=identifier(t[1]);localname in localnames && _spice_failure(c,"duplicate library element name")
                 push!(localnames,localname)
                 if kind=='X'

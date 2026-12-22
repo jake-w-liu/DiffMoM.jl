@@ -197,18 +197,15 @@ end
 
 function _spice_line_scope(cards,values,inherited,budget)
     any(card->lowercase(card.tokens[1])==".model",cards) || return inherited
-    _spice_reserve!(budget,512+128length(inherited)+128length(values))
-    models=Dict{String,Any}(k=>v for (k,v) in inherited);context=copy(values);seen=Set{String}()
+    _spice_reserve!(budget,512+128length(inherited))
+    models=Dict{String,Any}(k=>v for (k,v) in inherited);seen=Set{String}()
     for card in cards
-        tag=lowercase(card.tokens[1])
-        tag==".param" && _spice_setparams!(context,_spice_assignments(card.tokens[2:end]),budget)
-        if tag==".model"
-            name=_spice_identifier(card.tokens[2])
-            name in seen && _spice_failure(card,"duplicate case-insensitive local model $name")
-            push!(seen,name)
-            models[name]=lowercase(card.tokens[3])=="w" ?
-                _spice_w_model_spec(card,context,budget) : _spice_ltra_spec(card,context,budget)
-        end
+        lowercase(card.tokens[1])==".model" || continue
+        name=_spice_identifier(card.tokens[2])
+        name in seen && _spice_failure(card,"duplicate case-insensitive local model $name")
+        push!(seen,name)
+        models[name]=lowercase(card.tokens[3])=="w" ?
+            _spice_w_model_spec(card,values,budget) : _spice_ltra_spec(card,values,budget)
     end
     models
 end

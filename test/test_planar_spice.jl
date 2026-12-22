@@ -52,6 +52,57 @@ const _spice_fixture=joinpath(@__DIR__,"fixtures","spice_linear_ngspice47")
     end
 end
 
+@testset "SPICE parameters are known in their whole scope" begin
+    mktempdir() do dir
+        file=joinpath(dir,"scope.lib")
+        function resistors(text;parameters=Dict{String,Float64}(),max_bytes=16*1024^2)
+            write(file,text)
+            model=planar_spice_model(planar_read_spice(file;root=dir),"top";parameters,max_bytes)
+            Dict(last(split(e.name,'/';limit=2))=>e.value for e in model.elements if e.kind=='R')
+        end
+        body(lines...)=".subckt top a b\n"*join(lines,"\n")*"\n.ends\n"
+        # Local values count also in front of their line, not the global ones.
+        @test resistors(".param rx=100\n"*body("R1 a b {rx}",".param rx=5","R2 a b {2*rx}"))==
+            Dict("r1"=>5.,"r2"=>10.)
+        @test resistors(body("R1 a b {rx}")*".param rx={ry/2}\n.param ry=14\n")==Dict("r1"=>7.)
+        # An instance in front of the line passes on and inherits the local value.
+        @test resistors(".param rx=100\n.subckt part a b r=1\nR1 a b {r}\nR2 a b {rx}\n.ends\n"*
+            body("X1 a b part r={3*rx}",".param rx=5"))==Dict("x1/r1"=>15.,"x1/r2"=>5.)
+        # The last definition of a name counts for the whole scope.
+        @test resistors(body(".param rx=1 ry={rx+1}","R1 a b {ry}",".param rx=8","R2 a b {rx}"))==
+            Dict("r1"=>9.,"r2"=>8.)
+        # Formal parameters keep their place between the outer and the local scope.
+        formal=".subckt top a b r=5 s={2*r}\nR1 a b {t}\nR2 a b {s}\n.param t={r+s+u} u=1000\n.ends\n"
+        @test resistors(".param r=70 u=7\n"*formal)==Dict("r1"=>1015.,"r2"=>10.)
+        @test resistors(formal;parameters=Dict("R"=>9.))==Dict("r1"=>1027.,"r2"=>18.)
+        @test resistors(".subckt top a b r=5\nR1 a b {r}\n.param r=7\n.ends\n";parameters=Dict("r"=>9.))==Dict("r1"=>7.)
+        # Models use the same values.
+        write(file,".param r0=1\n"*body("O1 a 0 b 0 loss",".model loss LTRA(R={r0} C={c0} LEN=2)",".param c0={r0*1n} r0=3"))
+        line=only(values(planar_spice_model(planar_read_spice(file;root=dir),"top").lines))
+        @test line.r==3. && line.c≈3e-9
+        # Suffixes, exponents and functions are no names of parameters.
+        @test resistors(body("R1 a b {k+exp+e3}",".param e3={2e3} k={4k} exp={exp(0)+min(k,1)}"))==Dict("r1"=>6002.)
+        # Definitions in any order give the values of the ordered ones.
+        value=Float64[1.];for k in 2:300;push!(value,mod(value[k-1]*3+value[k÷2],997)+k);end
+        text(k)=k==1 ? ".param p1=1" : ".param p$k={$(value[k]-value[k-1]-value[k÷2])+p$(k-1)+P$(k÷2)}"
+        for order in (1:300,300:-1:1,[mod(7k,300)+1 for k in 1:300])
+            found=resistors(join((text(k) for k in order),"\n")*"\n"*body(("R$k a b {p$k}" for k in 1:300)...))
+            @test all(k->found["r$k"]≈value[k],1:300)
+        end
+        # A chain far beyond the depth of a recursive search.
+        chain=join((".param p$k={p$(k+1)+1}" for k in 1:9000),"\n")*"\n.param p9001=1\n"
+        @test resistors(chain*body("R1 a b {p1}");max_bytes=12_000_000)==Dict("r1"=>9001.)
+        # The finished model fits into 11 MB, the ordering of the chain does not.
+        @test planar_spice_model(planar_read_spice(file;root=dir),"top").payload<11_000_000
+        @test_throws r"payload" resistors(chain*body("R1 a b {p1}");max_bytes=11_000_000)
+        for (lines,cycle) in (((".param rx={2*rx}",),"rx -> rx"),((".param rx={ry} ry={rz+1}",".param rz={ry}"),"ry -> rz -> ry"))
+            @test_throws Regex("circular .*"*cycle) resistors(".param rx=1 ry=1 rz=1\n"*body("R1 a b {rx}",lines...))
+            @test_throws Regex("circular .*"*cycle) resistors(join(lines,"\n")*"\n"*body("R1 a b 1"))
+        end
+        @test_throws r"undefined SPICE parameter ry" resistors(body("R1 a b {rx}",".param rx={ry}"))
+    end
+end
+
 @testset "SPICE real exported rational model ingestion vs independent equations and engine" begin
     fixture=joinpath(@__DIR__,"fixtures","spice_export_ngspice47")
     manifest=TOML.parsefile(joinpath(fixture,"sha256.toml"))
