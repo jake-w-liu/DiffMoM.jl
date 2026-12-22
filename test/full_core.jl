@@ -11060,12 +11060,19 @@ workflow_k = DiffMoM._frequency_to_wavenumber(
 workflow_Z = assemble_Z_efie(
     mesh, rwg, workflow_k;
     quad_order=3, eta0=eta0, mesh_precheck=false)
-@test result_dgm.gmres_residual == DiffMoM._true_residual_ratio(
+@test result_dgm.gmres_residual == DiffMoM._assert_true_residual(
     workflow_Z,
     result_dgm.I_coeffs,
     Vector{ComplexF64}(v),
-    "workflow metadata regression",
+    "workflow metadata regression";
+    tol=1e-8,
 )
+@test result_dgm.gmres_residual ≈ DiffMoM._true_residual_ratio(
+    workflow_Z,
+    result_dgm.I_coeffs,
+    Vector{ComplexF64}(v),
+    "exact workflow residual",
+) atol=1e-14
 @test isfinite(result_dgm.gmres_residual)
 rel_dgm = norm(result_dgm.I_coeffs - I_pec) / norm(I_pec)
 println("  Forced dense_gmres vs direct: rel_err=$rel_dgm")
@@ -11098,8 +11105,15 @@ result_dgm_partial = solve_scattering(
     workflow_Z,
     result_dgm_partial.I_coeffs,
     Vector{ComplexF64}(v),
-    "workflow partial metadata regression",
+    "workflow partial metadata regression";
+    decide_at=Inf,
 )
+@test result_dgm_partial.gmres_residual ≈ DiffMoM._true_residual_ratio(
+    workflow_Z,
+    result_dgm_partial.I_coeffs,
+    Vector{ComplexF64}(v),
+    "exact workflow partial residual",
+) atol=1e-14
 @test_throws GMRESConvergenceError solve_scattering(
     mesh, freq, v;
     method=:dense_gmres,

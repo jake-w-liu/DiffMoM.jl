@@ -58,6 +58,7 @@ end
 end
 
 const _LosslessComplexF64Input = Union{Base.IEEEFloat,Complex{<:Base.IEEEFloat}}
+const _ResidualIEEE = Union{Float32,Float64,ComplexF32,ComplexF64}
 
 function _check_complex_rhs_range(converted, rhs)
     if !(eltype(rhs) <: _LosslessComplexF64Input)
@@ -485,7 +486,8 @@ function _true_residual_workspace_bytes(
     array_bytes = BigInt(sizeof(ComplexF64)) * length_big
     array_bytes += 2 * cld(length_big, 64) * sizeof(UInt64)
     if _gmres_is_stored_dense(A) || _gmres_is_stored_band(A)
-        array_bytes += 2 * BigInt(sizeof(Float64)) * length_big
+        # Error bounds of the rows and the errors of a compensated residual.
+        array_bytes += 4 * BigInt(sizeof(Float64)) * length_big
     elseif _gmres_is_stored_sparse(A) || _gmres_is_stored_local_mass(A)
         array_bytes += 4 * BigInt(sizeof(Float64)) * length_big
     end
@@ -1079,8 +1081,6 @@ end
     return nothing
 end
 
-const _ResidualIEEE = Union{Float32,Float64,ComplexF32,ComplexF64}
-
 _residual_row_workspace() =
     (BigFloat(0.0), BigFloat(0.0), BigFloat(0.0; precision=128))
 
@@ -1178,12 +1178,80 @@ function _operator_true_residual_ratio_bigfloat(product, rhs)
     end
 end
 
+# `total + first*second` and the sum of all rounding errors made so far.
+@inline function _residual_add_compensated(total, errors, first, second)
+    product = first * second
+    next_total = total + product
+    shift = next_total - total
+    lost = (total - (next_total - shift)) + (product - shift)
+    return next_total, errors + (lost + fma(first, second, -product))
+end
+
+const _CompensatedResidualMatrix = Union{
+    StridedMatrix{<:_ResidualIEEE},
+    Adjoint{<:_ResidualIEEE,<:StridedMatrix},
+    Transpose{<:_ResidualIEEE,<:StridedMatrix}}
+
+# A*x - rhs with the rounding errors of about twice the working precision
+# (T. Ogita, S. M. Rump and S. Oishi, SIAM J. Sci. Comput. 26, 1955, 2005).
+function _compensated_residual!(
+        residual::Vector{ComplexF64}, A::_CompensatedResidualMatrix,
+        x::AbstractVector{<:_ResidualIEEE}, rhs::Vector{ComplexF64})
+    residual .= .-rhs
+    errors = zeros(ComplexF64, length(rhs))
+    @inline function add!(row, column)
+        @inbounds begin
+            ar, ai = Float64.(reim(A[row, column]))
+            xr, xi = Float64.(reim(x[column]))
+            sr, si = reim(residual[row])
+            er, ei = reim(errors[row])
+            sr, er = _residual_add_compensated(sr, er, ar, xr)
+            sr, er = _residual_add_compensated(sr, er, -ai, xi)
+            si, ei = _residual_add_compensated(si, ei, ar, xi)
+            si, ei = _residual_add_compensated(si, ei, ai, xr)
+            residual[row] = complex(sr, si)
+            errors[row] = complex(er, ei)
+        end
+        return nothing
+    end
+    if A isa StridedMatrix
+        for column in axes(A, 2)
+            @simd for row in axes(A, 1)
+                add!(row, column)
+            end
+        end
+    else
+        for row in axes(A, 1), column in axes(A, 2)
+            add!(row, column)
+        end
+    end
+    residual .+= errors
+    return residual
+end
+
+# The computed relative residual if its rounding errors, bounded by `error_norm`,
+# cannot change on which side of `limit` it lies. Otherwise `nothing`.
+function _certain_true_residual_ratio(residual, rhs, error_norm::Float64, limit::Float64)
+    rhs_norm, residual_norm = norm(rhs), norm(residual)
+    0.0 < rhs_norm < Inf && isfinite(residual_norm) || return nothing
+    largest = limit * rhs_norm
+    # The norms and the subtraction are rounded as well.
+    margin = error_norm + length(rhs) * floatmin(Float64) +
+             4eps(Float64) * length(rhs) * (residual_norm + largest)
+    return abs(residual_norm - largest) > margin ? residual_norm / rhs_norm : nothing
+end
+
+# Rows whose sum cancels to the level of its rounding errors are evaluated exactly.
+# In a good solution that is every row, which is too much work for a decision or a
+# report. With `decide_at`, a ratio that certainly lies on one side of this limit is
+# returned as computed; `Inf` stands for a report without a limit.
 function _true_residual_ratio(
         A::AbstractMatrix,
         x::AbstractVector,
         rhs::Vector{ComplexF64},
         label::AbstractString;
         original_rhs=rhs,
+        decide_at::Union{Nothing,Float64}=nothing,
         max_true_residual_exact_terms::Integer=_DEFAULT_MAX_TRUE_RESIDUAL_EXACT_TERMS)
     exact_term_limit = _validated_nonnegative_resource_limit(
         "max_true_residual_exact_terms", max_true_residual_exact_terms)
@@ -1202,8 +1270,8 @@ function _true_residual_ratio(
     end
     residual = Vector{ComplexF64}(undef, length(rhs))
     mul!(residual, residual_operator, x)
-    analysis = _true_residual_fallback_rows(
-        residual_operator, x, residual)
+    analysis = decide_at == Inf && all(isfinite, residual) ? nothing :
+               _true_residual_fallback_rows(residual_operator, x, residual)
     if analysis === nothing && original_rhs !== rhs && any(_residual_narrows, original_rhs)
         _enforce_true_residual_exact_work(0, length(rhs), label;
             max_true_residual_exact_terms=exact_term_limit)
@@ -1246,6 +1314,17 @@ function _true_residual_ratio(
         residual[index] = difference
     end
     if analysis !== nothing && any(analysis.fallback)
+        if original_rhs === rhs && decide_at !== nothing
+            error_norm = hypot(norm(analysis.real_error), norm(analysis.imag_error))
+            ratio = _certain_true_residual_ratio(residual, rhs, error_norm, decide_at)
+            if ratio === nothing && residual_operator isa _CompensatedResidualMatrix &&
+               eltype(x) <: _ResidualIEEE
+                _compensated_residual!(residual, residual_operator, x, rhs)
+                error_norm *= _ieee_product_error_factor(Float64, 2, size(A, 2))
+                ratio = _certain_true_residual_ratio(residual, rhs, error_norm, decide_at)
+            end
+            ratio === nothing || return ratio
+        end
         _preflight_true_residual_exact_work(
             residual_operator, analysis.fallback, label;
             max_true_residual_exact_terms=exact_term_limit)
@@ -1306,6 +1385,7 @@ function _assert_true_residual(A::AbstractMatrix, x::AbstractVector, rhs::Abstra
     source = eltype(original_rhs) <: _LosslessComplexF64Input ?
              rhs_c : original_rhs
     relres = _true_residual_ratio(A, x, rhs_c, label; original_rhs=source,
+        decide_at=limit,
         max_true_residual_exact_terms=max_true_residual_exact_terms)
     isfinite(relres) && relres <= limit && return relres
     throw(GMRESConvergenceError(
@@ -1335,9 +1415,10 @@ Set both checks to `false` only when intentionally inspecting a partial iterate
 and its `stats`.
 `max_workspace_bytes` bounds the raw payload of the Krylov basis, solver
 vectors, and Hessenberg/rotation storage before Krylov allocates them.
-`max_true_residual_exact_terms` defaults to 2,000,000 terms per residual
-evaluation. It bounds cancellation-sensitive matrix products plus one RHS
-term per affected row. Raising this work budget does not relax accuracy checks.
+Exact arithmetic is used only where rounding errors decide whether the residual
+passes. `max_true_residual_exact_terms`, by default 2,000,000 terms per residual
+evaluation, bounds these matrix products plus one RHS term per affected row.
+Raising this work budget does not relax accuracy checks.
 """
 function solve_gmres(Z::AbstractMatrix{<:Number}, rhs::AbstractVector{<:Number};
                      preconditioner::Union{Nothing, AbstractPreconditionerData}=nothing,

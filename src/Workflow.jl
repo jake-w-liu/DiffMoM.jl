@@ -497,6 +497,7 @@ function solve_scattering(mesh::TriMesh, freq_hz::Real, excitation;
         else
             _true_residual_ratio(
                 selected_operator, I_coeffs, v, "solve_scattering";
+                decide_at=Inf,
                 max_true_residual_exact_terms=exact_term_limit)
         end
     end

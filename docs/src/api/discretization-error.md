@@ -50,12 +50,13 @@ Retained states, nested pairs, conditioning data, and prepared outputs must not
 be mutated behind the API. A new forward right-hand side invalidates error
 objects tied to the old revision. Rebuild those objects before reuse.
 
-Cancellation-sensitive residual checks have a separate work budget:
-`max_true_residual_exact_terms`. Set it when retaining the initial solve if a
-larger coarse system needs more than the default two million terms per residual
-evaluation. Restricted coarse states inherit that limit. Repeated forward and
-adjoint solves can override it for one call; increasing the work budget does not
-relax the residual tolerance or bypass verification.
+Residual checks use exact arithmetic only where rounding errors decide whether
+the solution passes. `max_true_residual_exact_terms` bounds this work. Set it
+when retaining the initial solve if a larger coarse system needs more than the
+default two million terms per residual evaluation. Restricted coarse states
+inherit that limit. Repeated forward and adjoint solves can override it for one
+call; increasing the work budget does not relax the residual tolerance or bypass
+verification.
 
 The runnable `examples/experiments.jl` checks a small full-information case
 against a directly solved fine system. That solve is an algebraic comparison,

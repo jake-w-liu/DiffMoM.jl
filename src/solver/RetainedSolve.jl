@@ -199,7 +199,7 @@ function _solve_retained!(
             else
                 _true_residual_ratio(
                     operator, values, physical_rhs, "retained solve";
-                    original_rhs,
+                    original_rhs, decide_at=Inf,
                     max_true_residual_exact_terms=exact_term_limit)
             end
         end
