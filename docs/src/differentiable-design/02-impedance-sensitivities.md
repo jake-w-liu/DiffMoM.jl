@@ -261,12 +261,12 @@ end
 ```
 
 **Arguments**:
-- `mesh`: triangular mesh (`Mesh` type).
-- `rwg`: RWG basis structure (`RWG` type).
+- `mesh`: triangular mesh (`TriMesh`).
+- `rwg`: RWG basis structure (`RWGData`).
 - `partition`: `PatchPartition` object mapping each triangle to a patch index.
 - `quad_order`: quadrature order for Gaussian integration (default 3).
 
-**Output**: A vector `Mp` of length $P$, where `Mp[p]` is an $N\times N$ sparse matrices (`SparseMatrixCSC`), since the code uses `spzeros` internally.
+**Output**: A vector `Mp` of length $P$, where `Mp[p]` is an $N\times N$ matrix of the type `LocalMassMatrix`, which stores the nonzero entries only.
 
 ### 4.3 Example: Creating a Patch Partition
 
@@ -346,8 +346,8 @@ g = gradient_impedance(Mp, I, λ; reactive=true)
 
 ### 5.3 Gradient Scaling and Units
 
-- **Resistive gradient**: $\partial J/\partial \theta_p$ has units of $\text{W}/\Omega$ (watts per ohm). Its sign depends on the objective and on the current's response to the impedance change.
-- **Reactive gradient**: $\partial J/\partial \theta_p$ has units of $\text{W}/\Omega$ as well, but $\theta_p$ is a reactance. Positive $\theta_p$ (inductive) stores magnetic energy, negative $\theta_p$ (capacitive) stores electric energy.
+- **Resistive gradient**: $\partial J/\partial \theta_p$ has the unit of $J$ per ohm. $J=\mathbf{I}^\dagger\mathbf{Q}\mathbf{I}$ is a radiated power times $2\eta_0$, so this unit is $\text{V}^2/\Omega$ and not $\text{W}/\Omega$. Its sign depends on the objective and on the current's response to the impedance change.
+- **Reactive gradient**: $\partial J/\partial \theta_p$ has the same unit, but $\theta_p$ is a reactance. Positive $\theta_p$ (inductive) stores magnetic energy, negative $\theta_p$ (capacitive) stores electric energy.
 
 These sign conventions are consistent with the gradient formulas above.
 
@@ -447,7 +447,7 @@ For thin dielectric layers, the impedance is related to surface susceptibility t
 - **`src/optimization/Adjoint.jl`** – Gradient computation (`gradient_impedance`).
 - **`src/solver/Solve.jl`** – Assembly of full matrix $\mathbf{Z}(\boldsymbol{\theta})$ (`assemble_full_Z`).
 - **`src/assembly/EFIE.jl`** – Assembly of $\mathbf{Z}_{\mathrm{EFIE}}$.
-- **`test/runtests.jl`** – Verification script for impedance sensitivities.
+- **`test/test_focused_scientific_kernels.jl`** – Comparison of impedance sensitivities with finite differences.
 
 ---
 
@@ -473,7 +473,7 @@ For thin dielectric layers, the impedance is related to surface susceptibility t
 ### 10.4 Advanced Challenges
 
 1. **Sparse storage benchmark**: `precompute_patch_mass` stores $\mathbf{M}_p$
-   as `SparseMatrixCSC`. Compare sparse and dense payload size and profile
+   as `LocalMassMatrix`. Compare sparse and dense payload size and profile
    `gradient_impedance` for a sequence of problem sizes; report the measured
    runtime difference rather than assuming a speed-up.
 2. **Gradient with respect to patch geometry**: Suppose patch boundaries can move (changing which triangles belong to which patch). Derive the gradient of $J$ with respect to patch‑boundary positions. This is a shape‑derivative problem that combines impedance and geometry sensitivities.

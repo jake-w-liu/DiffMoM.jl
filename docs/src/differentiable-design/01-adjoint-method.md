@@ -67,9 +67,9 @@ To optimize $J$ with gradient‑based methods (e.g., L‑BFGS), we need $\partia
 ```math
 \frac{d J}{d \theta_p}
 =
-\frac{\partial \Phi}{\partial \mathbf{I}^*} \cdot \frac{\partial \mathbf{I}}{\partial \theta_p}
+\frac{\partial \Phi}{\partial \mathbf{I}} \cdot \frac{\partial \mathbf{I}}{\partial \theta_p}
 +
-\frac{\partial \Phi}{\partial \mathbf{I}} \cdot \frac{\partial \mathbf{I}^*}{\partial \theta_p}.
+\frac{\partial \Phi}{\partial \mathbf{I}^*} \cdot \frac{\partial \mathbf{I}^*}{\partial \theta_p}.
 \tag{2}\label{eq:chain_rule}
 ```
 
@@ -134,9 +134,9 @@ Now recall the chain rule $\eqref{eq:chain_rule}$:
 ```math
 \frac{d J}{d \theta_p}
 =
-\frac{\partial \Phi}{\partial \mathbf{I}^*} \cdot \frac{\partial \mathbf{I}}{\partial \theta_p}
+\frac{\partial \Phi}{\partial \mathbf{I}} \cdot \frac{\partial \mathbf{I}}{\partial \theta_p}
 +
-\frac{\partial \Phi}{\partial \mathbf{I}} \cdot \frac{\partial \mathbf{I}^*}{\partial \theta_p}.
+\frac{\partial \Phi}{\partial \mathbf{I}^*} \cdot \frac{\partial \mathbf{I}^*}{\partial \theta_p}.
 ```
 
 With $\partial \Phi/\partial \mathbf{I}^* = \mathbf{Q}\mathbf{I}$ and $\partial \Phi/\partial \mathbf{I} = (\mathbf{Q}\mathbf{I})^*$, we have
@@ -236,12 +236,12 @@ contraction cost, and solver convergence, so measure them on the target case.
 The adjoint variable $\boldsymbol{\lambda}$ is not merely a mathematical convenience; it has a clear physical meaning. Consider perturbing the right‑hand side $\mathbf{v}$ by a small amount $\delta \mathbf{v}$. The resulting change in the objective is, to first order,
 
 ```math
-\delta J \approx \Re\{ \boldsymbol{\lambda}^\dagger \delta \mathbf{v} \}.
+\delta J \approx 2\,\Re\{ \boldsymbol{\lambda}^\dagger \delta \mathbf{v} \}.
 ```
 
-Thus, $\boldsymbol{\lambda}$ acts as a **Green’s function** that maps perturbations in the incident field to changes in the objective. In the context of impedance optimization, $\boldsymbol{\lambda}$ quantifies how sensitive the radiation pattern is to local changes in the surface current.
+Thus, $\boldsymbol{\lambda}$ acts as a **Green’s function** that maps perturbations in the incident field to changes in the objective. In the context of impedance optimization, $\boldsymbol{\lambda}$ quantifies how sensitive the objective is to a small additional field on the surface.
 
-For a quadratic objective $\mathbf{I}^\dagger \mathbf{Q} \mathbf{I}$, the adjoint source $\mathbf{Q}\mathbf{I}$ is the “desired” current distribution that would maximize $J$. The adjoint equation $\mathbf{Z}^\dagger \boldsymbol{\lambda} = \mathbf{Q}\mathbf{I}$ finds the excitation $\boldsymbol{\lambda}$ that would produce this desired current in a **reciprocal** system (hence the Hermitian transpose).
+For a quadratic objective $\mathbf{I}^\dagger \mathbf{Q} \mathbf{I}$, the adjoint source $\mathbf{Q}\mathbf{I}$ is the derivative of $J$ with respect to $\mathbf{I}^*$. In a **reciprocal** system, $\mathbf{Z}$ is symmetric, and the complex conjugate of the adjoint equation reads $\mathbf{Z}\boldsymbol{\lambda}^* = (\mathbf{Q}\mathbf{I})^*$. The vector $\boldsymbol{\lambda}^*$ is therefore the current that the excitation $(\mathbf{Q}\mathbf{I})^*$ would produce on the same surface. This excitation consists of plane waves that arrive from the observation directions with amplitudes proportional to the complex conjugate far field.
 
 ---
 
@@ -405,7 +405,7 @@ While this package focuses on impedance parameters, the adjoint method also appl
 - **`src/solver/Solve.jl`** – Assembly of $\mathbf{Z}(\boldsymbol{\theta})$ via `assemble_full_Z`.
 - **`src/assembly/Impedance.jl`** – Assembly of impedance contribution `assemble_Z_impedance` and patch mass matrices $\mathbf{M}_p$.
 - **`src/assembly/EFIE.jl`** – Assembly of $\mathbf{Z}_{\mathrm{EFIE}}$.
-- **`test/runtests.jl`** – Verification script comparing adjoint and finite‑difference gradients.
+- **`test/test_focused_scientific_kernels.jl`** – Comparison of adjoint and finite‑difference gradients.
 
 ---
 

@@ -81,7 +81,7 @@ Let $\mathcal{D}_t \subset \mathbb{S}^2$ be the target angular region (e.g., a c
 
 where $\mathbf{g}_n$ are the radiation patterns of the RWG basis functions. The total‑power matrix $\mathbf{Q}_{\mathrm{tot}}$ is defined similarly but integrated over the entire sphere (or over a prescribed solid angle that defines the "total" channel, e.g., the forward hemisphere).
 
-By construction, $\mathbf{Q}_t, \mathbf{Q}_{\mathrm{tot}} \succeq 0$ and $\mathbf{Q}_t \preceq \mathbf{Q}_{\mathrm{tot}}$ (element‑wise) if $\mathcal{D}_t$ is a subset of the total region.
+By construction, $\mathbf{Q}_t, \mathbf{Q}_{\mathrm{tot}} \succeq 0$ and $\mathbf{Q}_t \preceq \mathbf{Q}_{\mathrm{tot}}$ if $\mathcal{D}_t$ is a subset of the total region and both use the same polarization. This is an inequality of the quadratic forms, $\mathbf{I}^\dagger\mathbf{Q}_t\mathbf{I} \le \mathbf{I}^\dagger\mathbf{Q}_{\mathrm{tot}}\mathbf{I}$ for every $\mathbf{I}$, not of the matrix entries.
 
 ### 2.2 Gradient via the Quotient Rule
 
@@ -541,7 +541,7 @@ which is a generalized eigenvalue problem. The gradient‑based approach iterati
 - **`src/optimization/QMatrix.jl`** – Construction of $\mathbf{Q}_t$ and $\mathbf{Q}_{\mathrm{tot}}$ matrices (`build_Q`, masks via `cap_mask` or custom logical masks).
 - **`src/solver/Solve.jl`** – Forward solve and conditioned system preparation.
 - **`examples/03_beamsteering_physical_unitcell.jl`** – Complete beam‑steering example.
-- **`test/runtests.jl`** – Verification script for ratio‑objective gradients.
+- **`test/test_patch_preconditioning.jl`** – Comparison of ratio‑objective gradients with finite differences.
 
 ---
 
