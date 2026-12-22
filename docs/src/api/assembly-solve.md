@@ -501,7 +501,9 @@ Solve `Z * x = rhs` using GMRES from Krylov.jl, with optional near-field precond
 
 Stored dense and sparse systems with extreme global scale are normalized by
 exact powers of two before iteration. This prevents absolute Krylov breakdown
-thresholds from misclassifying a globally tiny, well-conditioned system.
+thresholds from misclassifying a globally tiny, well-conditioned system. An
+operator without stored entries, such as a matrix-free, ACA, or MLFMA operator,
+gets its power of two from the first product when no preconditioner is used.
 
 ---
 

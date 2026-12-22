@@ -262,6 +262,29 @@ end
     @test iszero(state.rhs_revision) && state.rhs == b && state.last_solve === nothing
 end
 
+@testset "Iterations of an operator without stored entries do not depend on its scale" begin
+    A = ComplexF64[4-2im 1 0 0.5im 0; 0 3 1im 0 1; 1 0 5+im 1 0; 0 0.5 0 2-3im 1; 1im 0 1 0 6]
+    b = ComplexF64[1, 2im, -1, 0.5, 3-im]
+    for (solve, M) in ((solve_gmres, A), (solve_gmres_adjoint, A'))
+        reference, stats = solve(CountingOperator(A), b; tol=1e-10)
+        @test reference ≈ M \ b rtol=1e-9
+        for scale in (0x1p-40, 0x1p-600, 0x1p300)
+            x, scaled_stats = solve(CountingOperator(scale * A), b; tol=1e-10)
+            @test scaled_stats.niter == stats.niter
+            @test x == reference / scale
+        end
+    end
+    mesh = make_rect_plate(0.8e-6, 0.8e-6, 6, 6)
+    rwg = build_rwg(mesh)
+    k = 2pi / 1e-6
+    v = assemble_v_plane_wave(mesh, rwg, Vec3(0,0,-k), 1.0, Vec3(1,0,0))
+    current = assemble_Z_efie(mesh, rwg, k) \ v
+    for operator in (build_aca_operator(mesh, rwg, k; leaf_size=16, aca_tol=1e-9),
+                     matrixfree_efie_operator(mesh, rwg, k))
+        @test first(solve_gmres(operator, v; tol=1e-8, memory=96)) ≈ current rtol=1e-5
+    end
+end
+
 @testset "Independent preconditioner and angular input scales" begin
     A = ComplexF64[1 2;0 1]
     P = DiagonalPreconditionerData(fill(ComplexF64(0x1p-400), 2), Inf, 0.5)

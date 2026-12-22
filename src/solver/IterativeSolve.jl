@@ -377,6 +377,41 @@ end
 @inline _gmres_inverse(op, operator_exponent) = operator_exponent == typemin(Int) ?
     op : _EquilibratedGMRESInverse(op, operator_exponent, nothing)
 
+# An operator that supplies only its product gets its power of two from the first
+# product. The entries of a moment matrix grow with the square of the length unit,
+# but the breakdown thresholds of Krylov.jl are absolute.
+mutable struct _EquilibratedGMRESOperator{T,A} <: AbstractMatrix{T}
+    op::A
+    shift::Union{Nothing,Int}
+end
+_EquilibratedGMRESOperator(A::AbstractMatrix{T}) where {T} =
+    _EquilibratedGMRESOperator{T,typeof(A)}(A, nothing)
+
+Base.size(A::_EquilibratedGMRESOperator) = size(A.op)
+
+function LinearAlgebra.mul!(y::AbstractVector, A::_EquilibratedGMRESOperator,
+                            x::AbstractVector)
+    mul!(y, A.op, x)
+    if A.shift === nothing
+        source = _gmres_max_component_exponent(x)
+        target = _gmres_max_component_exponent(y)
+        gain = min(source, target) == typemin(Int) ? 0 : target - source
+        A.shift = -16 <= gain <= 128 ? 0 : -gain
+    end
+    shift = A.shift::Int
+    if !iszero(shift)
+        for i in eachindex(y)
+            y[i] = _gmres_scale_value(y[i], shift, "GMRES operator")
+        end
+    end
+    return y
+end
+
+# Without a preconditioner nothing else brings the product to ordinary magnitudes.
+_gmres_operator(A, operator_exponent) = operator_exponent == typemin(Int) ?
+    _EquilibratedGMRESOperator(A) : A
+_gmres_operator_shift(A) = A isa _EquilibratedGMRESOperator ? something(A.shift, 0) : 0
+
 function _gmres_recover_solution!(
         solution::Vector{ComplexF64},
         shift::Int,
@@ -1450,12 +1485,14 @@ function solve_gmres(Z::AbstractMatrix{<:Number}, rhs::AbstractVector{<:Number};
             workspace_limit, krylov_workspace_bytes)
 
     if preconditioner === nothing
-        x, stats = Krylov.gmres(scaled_Z, scaled_rhs;
+        operator = _gmres_operator(scaled_Z, operator_exponent)
+        x, stats = Krylov.gmres(operator, scaled_rhs;
                                  memory=memory,
                                  restart=true,
                                  rtol=tol, atol=0.0,
                                  itmax=maxiter,
                                  verbose=(verbose ? 1 : 0))
+        solution_shift += _gmres_operator_shift(operator)
     elseif precond_side == :right
         N_op = _gmres_inverse(NearFieldOperator(preconditioner), operator_exponent)
         x, stats = Krylov.gmres(scaled_Z, scaled_rhs;
@@ -1548,12 +1585,14 @@ function solve_gmres_adjoint(Z::AbstractMatrix{<:Number}, rhs::AbstractVector{<:
             promote_adjoint=eltype(Z) <: _ComplexInteger)
 
     if preconditioner === nothing
-        x, stats = Krylov.gmres(adjoint(scaled_Z), scaled_rhs;
+        operator = _gmres_operator(adjoint(scaled_Z), operator_exponent)
+        x, stats = Krylov.gmres(operator, scaled_rhs;
                                  memory=memory,
                                  restart=true,
                                  rtol=tol, atol=0.0,
                                  itmax=maxiter,
                                  verbose=(verbose ? 1 : 0))
+        solution_shift += _gmres_operator_shift(operator)
     elseif precond_side == :right
         N_adj = _gmres_inverse(NearFieldAdjointOperator(preconditioner), operator_exponent)
         x, stats = Krylov.gmres(adjoint(scaled_Z), scaled_rhs;
