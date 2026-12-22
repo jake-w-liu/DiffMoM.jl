@@ -11554,9 +11554,10 @@ ptd_wedge_edges = extract_diffraction_edges(
 # At the reflected ray and along the face the strip integrals stay finite.
 # test_edge_diffraction.jl compares them with the exact wedge currents.
 for (azimuth, angle) in ((0.7, π - 0.7), (0.7, 0.0), (0.7, Float64(π)),
-                         (Float64(π), 0.0), (0.0, Float64(π)))
-    @test all(isfinite, DiffMoM._ptd_regular_strip_integrals(
-        2.0, true, azimuth, complex(angle)))
+                         (Float64(π), 0.0), (0.0, Float64(π))), lit in (true, false)
+    face = (; lit, azimuth, sincos_azimuth=sincos(azimuth),
+            sincos_azimuth_n=sincos(azimuth / 2.0))
+    @test all(isfinite, DiffMoM._ptd_strip_integrals(face, 2.0, 1 - cos(angle)))
 end
 ptd_exact_cap_state = falses(
     DiffMoM._MAX_PTD_EXACT_DIRECTION_VALUES ÷ 3 + 1)

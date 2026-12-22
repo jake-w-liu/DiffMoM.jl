@@ -57,25 +57,42 @@ function direct_strip_integrals(n, lit, azimuth, mu)
     return sum(weights .* hard), sum(weights .* soft)
 end
 
+# The same integrals in closed form, the first one divided by j, for mu = -cos(beta).
+function closed_strip_integrals(n, lit, azimuth, beta)
+    cotangents(x) = cot(x / 2n) / n - (lit ? cot(x / 2) : zero(x))
+    first, second = cotangents(beta + azimuth), cotangents(beta - azimuth)
+    return (first + second) / sin(beta), first - second
+end
+
 @testset "Edge currents of a wedge" begin
     @testset "Closed forms agree with the exact wedge currents" begin
         for n in (2.0, 1.5), azimuth in deg2rad.((25, 100, 150, 200)),
             mu in (-1.3 + 0.2im, -0.2 + 0.2im, 0.9 + 0.2im)
             lit = azimuth < π
-            closed = DiffMoM._ptd_strip_integrals(n, lit, azimuth, acos(mu))
+            closed = closed_strip_integrals(n, lit, azimuth, acos(-mu))
             direct = direct_strip_integrals(n, lit, azimuth, mu)
-            @test closed[1] ≈ direct[1] rtol=1e-5
+            @test im * closed[1] ≈ direct[1] rtol=1e-5
             @test closed[2] ≈ direct[2] rtol=1e-5
         end
-        for mu in (-3.0, -1.2, 1.2, 3.0)
-            @test DiffMoM._ptd_strip_angle(mu) ≈ acos(complex(mu, 1e-12)) atol=1e-10
-        end
-        # Next to the reflected ray two large terms cancel.
-        for azimuth in (0.6, 1.4)
-            ray = complex(π - azimuth)
-            at(shift) = collect(DiffMoM._ptd_regular_strip_integrals(1.5, true, azimuth, ray + shift))
-            @test at(0) ≈ (at(1e-3) + at(-1e-3)) / 2 rtol=1e-5
-            @test at(2e-5) ≈ at(0.5e-5) rtol=1e-4
+        # The function of the package against the closed form in extended precision. Next
+        # to the reflected ray, at beta = azimuth, two large terms cancel, and at beta = 0
+        # numerator and denominator vanish. Beyond mu = -1 beta is imaginary.
+        for n in (2.0, 1.5, 1.03), azimuth in (1e-3, 0.7, 2.6, 3.3)
+            lit = azimuth < π
+            face = (; lit, azimuth, sincos_azimuth=sincos(azimuth),
+                    sincos_azimuth_n=sincos(azimuth / n))
+            steps = (1e-12, 1e-9, 1e-6, 1e-5, 1e-4, 1e-2, 0.2)
+            betas = lit ? (1e-6, 1e-3, 1.0, 3.0, (azimuth .+ steps)...) :
+                          (1e-6, 1e-3, 1.0, 3.0)
+            for one_minus_mu in (map(beta -> 2sin(beta / 2)^2, π .- betas)...,
+                                 2 + 1e-9, 2.01, 4.0, 1e6)
+                beta = one_minus_mu <= 2 ? acos(big(one_minus_mu) - 1) :
+                       im * acosh(big(one_minus_mu) - 1)
+                hard, soft = DiffMoM._ptd_strip_integrals(face, n, one_minus_mu)
+                exact = closed_strip_integrals(big(n), lit, big(azimuth), beta)
+                @test hard ≈ real(exact[1]) rtol=1e-9
+                @test soft ≈ real(exact[2]) rtol=1e-9
+            end
         end
     end
 
@@ -124,10 +141,49 @@ end
             @test turned.E_ff_po ≈ rotation * original.E_ff_po rtol=1e-10
             @test turned.E_ff ≈ rotation * original.E_ff rtol=1e-10
         end
+        # Forward, mirrored and grazing rays, on which the poles of the strip integrals lie.
+        for incidence in (normalize(Vec3(0.3, -0.5, -0.8)), Vec3(0.6, 0, -0.8), Vec3(1, 0, 0))
+            polarization = normalize(cross(incidence, Vec3(0.2, 1, 0.3)))
+            rays = [Vec3(signs .* incidence) for signs in Iterators.product(
+                (1, -1), (1, -1), (1, -1))][:]
+            for axis in 1:3, sign in (1, -1), other in (mod1(axis + 1, 3), mod1(axis + 2, 3))
+                ray = zeros(3)
+                ray[axis] = incidence[axis]
+                ray[other] = sign * sqrt(1 - incidence[axis]^2)
+                push!(rays, Vec3(ray))
+            end
+            edge_field(turn) = solve_ptd(
+                TriMesh(turn * cube(1.0, 2).xyz, cube(1.0, 2).tri), C0,
+                make_plane_wave(Vec3(K * turn * incidence), 1.0, Vec3(turn * polarization));
+                grid=directions([Vec3(turn * ray) for ray in rays])).E_ff_ptd
+            original = edge_field(Matrix(1.0I, 3, 3))
+            @test edge_field(rotation) ≈ rotation * original atol=1e-9 * maximum(abs, original)
+        end
         # A direction rounded by the caller lights opposite sides alike.
         body = cube(1.0, 2)
         wave = make_plane_wave(K * Vec3(1, 0, cos(pi / 2)), 1.0, Vec3(0, 1, 0))
         @test count(solve_po(body, C0, wave; grid=make_sph_grid(4, 8)).illuminated) == 40
+    end
+
+    @testset "A sheet along the wave with E normal to it scatters nothing" begin
+        plate = make_rect_plate(1.0, 0.8, 2, 2)
+        views = [direction(π / 2 - elevation, phi)
+                 for elevation in (0.0, 0.02, 0.2, 0.8, 1.5, 2.6) for phi in (0.0, 0.5)]
+        result = solve_ptd(plate, C0, make_plane_wave(Vec3(K, 0, 0), 1.0, Vec3(0, 0, 1));
+                           grid=directions(views))
+        @test maximum(abs, result.E_ff_po) > 0.1
+        @test maximum(abs, result.E_ff) < 1e-8
+    end
+
+    @testset "The edge loop does not allocate" begin
+        body = cube(1.0, 2)
+        wave = make_plane_wave(K * direction(2.5, 0.4), 1.0, direction(2.5 - π / 2, 0.4))
+        used(grid) = (solve_ptd(body, C0, wave; grid); @allocated solve_ptd(body, C0, wave; grid))
+        small, large = make_sph_grid(10, 20), make_sph_grid(40, 40)
+        added = length(large.w) - length(small.w)
+        payload = DiffMoM._po_work_bytes(48, 1600) + DiffMoM._ptd_additional_work_bytes(24, 1600) -
+                  DiffMoM._po_work_bytes(48, 200) - DiffMoM._ptd_additional_work_bytes(24, 200)
+        @test used(large) - used(small) < payload + 200 * added
     end
 
     @testset "Edge currents bring physical optics closer to the full solution" begin

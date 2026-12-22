@@ -247,20 +247,20 @@ end
 
 @inline function _ptd_accumulate_exact_contribution!(
     totals::Vector{Complex{BigFloat}},
-    electric::CVec3,
-    magnetic::CVec3,
-    tE::Number,
-    tH::Number,
+    electric::Vec3,
+    magnetic::Vec3,
+    tE::Real,
+    tH::Real,
     length::Float64,
     sinc_value::Float64,
     phase::ComplexF64,
 )
-    common = Complex{BigFloat}(_PTD_PREFACTOR) * BigFloat(length) *
+    common = BigFloat(_PTD_PREFACTOR) * BigFloat(length) *
              BigFloat(sinc_value) * Complex{BigFloat}(phase)
     @inbounds for component in 1:3
         totals[component] += common * (
-            Complex{BigFloat}(tE) * Complex{BigFloat}(electric[component]) +
-            Complex{BigFloat}(tH) * Complex{BigFloat}(magnetic[component]))
+            BigFloat(tE) * BigFloat(electric[component]) +
+            BigFloat(tH) * BigFloat(magnetic[component]))
     end
     return nothing
 end
@@ -396,19 +396,25 @@ end
 # Far field of the fringe currents of one edge
 # ═══════════════════════════════════════════════════════════════════
 
-# E∞ = -jkη/(4π) (N - r̂ r̂·N), with kη taken into the strip integrals.
-const _PTD_PREFACTOR = -1im / (4π)
+# E∞ = -jkη/(4π) (N - r̂ r̂·N), with -jkη taken into `_ptd_edge_vectors`.
+const _PTD_PREFACTOR = 1 / (4π)
 
-# Angle α with cos(α) = μ for the strip integral. Beyond ±1 it is the value on
-# the side where the integral converges.
-@inline function _ptd_strip_angle(mu::Float64)
-    -1.0 <= mu <= 1.0 && return complex(acos(mu))
-    decay = acosh(abs(mu))
-    return mu > 0.0 ? complex(0.0, -decay) : complex(Float64(π), -decay)
+# cot(x/2n)/n, minus cot(x/2) on a lit face, where the poles at x = 0 cancel. Any
+# other pole belongs to grazing incidence. Within 1e-5 of it the finite part is used.
+@inline function _ptd_cotangents(x::Number, n::Float64, lit::Bool)
+    lit && abs(x) < 0.1 && return x * evalpoly(x^2, (
+        (1 - n^-2) / 6, (1 - n^-4) / 360,
+        (1 - n^-6) / 15120, (1 - n^-8) / 604800))
+    function finite_cot(period)
+        t = tan(x / period)
+        return abs(period * t) < 1e-5 ? zero(t) : inv(t)
+    end
+    value = finite_cot(2n) / n
+    return lit ? value - finite_cot(2.0) : value
 end
 
 """
-    _ptd_strip_integrals(n, lit, azimuth, alpha) -> (hard, soft)
+    _ptd_strip_integrals(face, n, one_minus_mu) -> (hard, soft)
 
 Integrals of the fringe current over a face of a PEC wedge with exterior angle
 `nπ`. The face is the half-plane `x > 0, y = 0` and free space begins at its
@@ -416,38 +422,56 @@ side `y > 0`. A unit wave arrives from the angle `azimuth`, measured from the
 face through free space. With `u` the total field on the face, relative to the
 incident field at the edge, and `κ` the wavenumber across the edge,
 
-- `hard` is `κ∫ (u - u_PO) exp(jκx cos(alpha)) dx` for a field along the edge
-  with zero normal derivative on the metal (magnetic field),
-- `soft` is `∫ ∂y(u - u_PO) exp(jκx cos(alpha)) dx` for a field along the edge
-  that vanishes on the metal (electric field).
+- `hard` is `-jκ∫ (u - u_PO) exp(jκμx) dx` for a field along the edge with zero
+  normal derivative on the metal (magnetic field),
+- `soft` is `∫ ∂y(u - u_PO) exp(jκμx) dx` for a field along the edge that
+  vanishes on the metal (electric field).
 
 `u_PO` is the field of physical optics on a face that is `lit` and zero
-otherwise. Both integrals follow from the Bessel series of the wedge field.
+otherwise. The Bessel series of the wedge field gives, with `μ = -cos(β)` and
+the function `C` of `_ptd_cotangents`,
+
+`hard = [C(β + azimuth) + C(β - azimuth)] / sin(β)`,
+`soft = C(β + azimuth) - C(β - azimuth)`.
+
+Both are real, also for `μ < -1`, where `β` is imaginary.
 """
 @inline function _ptd_strip_integrals(
-        n::Float64, lit::Bool, azimuth::Float64, alpha::ComplexF64)
-    difference = cos((π - alpha) / n) - cos(azimuth / n)
-    hard = -2im / n * sin((π - alpha) / n) / (sin(alpha) * difference)
-    soft = 2 / n * sin(azimuth / n) / difference
+        face::NamedTuple, n::Float64, one_minus_mu::Float64)
+    (; lit, azimuth) = face
+    if one_minus_mu <= 2
+        # Both integrals are even in β, so a least value removes 0/0 at β = 0. The
+        # pole at β = π belongs to the ray along the face, whose field lacks it.
+        beta = max(π - 2asin(sqrt(one_minus_mu / 2)), 1e-8)
+        sine = sin(min(beta, π - 1e-5))
+        if abs(beta - azimuth) < 0.1
+            first = _ptd_cotangents(beta + azimuth, n, lit)
+            second = _ptd_cotangents(beta - azimuth, n, lit)
+            return (first + second) / sine, first - second
+        end
+        sine_n, cosine_n = sincos(beta / n)
+        ratio = sine_n / sine
+    else
+        decay = acosh(one_minus_mu - 1)
+        if hypot(decay, azimuth) < 0.1
+            value = _ptd_cotangents(complex(azimuth, decay), n, lit)
+            return 2imag(value) / sinh(decay), 2real(value)
+        end
+        cosine_n = cosh(decay / n)
+        ratio = sinh(decay / n) / sinh(decay)
+    end
+    # Away from the poles the cotangents combine to fewer functions.
+    sin_azimuth, cos_azimuth = face.sincos_azimuth
+    sin_azimuth_n, cos_azimuth_n = face.sincos_azimuth_n
+    difference = cosine_n - cos_azimuth_n
+    hard = -2 / n * ratio / difference
+    soft = 2 / n * sin_azimuth_n / difference
     if lit
-        optics = cos(alpha) + cos(azimuth)
-        hard -= 2im / optics
-        soft += 2 * sin(azimuth) / optics
+        optics = 1 - one_minus_mu + cos_azimuth
+        hard -= 2 / optics
+        soft += 2 * sin_azimuth / optics
     end
     return hard, soft
-end
-
-# The poles at the reflected ray and at alpha = π cancel. The one at alpha = 0
-# belongs to the ray along the face, whose field has no component from it.
-# Next to all of them use the mean of two neighbors.
-@inline function _ptd_regular_strip_integrals(
-        n::Float64, lit::Bool, azimuth::Float64, alpha::ComplexF64)
-    near = abs(alpha) < 1e-5 || abs(alpha - π) < 1e-5 ||
-           (lit && abs(alpha - (π - azimuth)) < 1e-5)
-    near || return _ptd_strip_integrals(n, lit, azimuth, alpha)
-    above = _ptd_strip_integrals(n, lit, azimuth, alpha + 1e-4)
-    below = _ptd_strip_integrals(n, lit, azimuth, alpha - 1e-4)
-    return (above[1] + below[1]) / 2, (above[2] + below[2]) / 2
 end
 
 # Which of the two faces carries a physical-optics current. `solve_po` lights a
@@ -457,42 +481,55 @@ end
            edge.face_n != 0 && _faces_source(k_hat, edge.normal_n)
 end
 
-"""
-    _ptd_edge_vectors(edge, k_hat, r_hat) -> (electric, magnetic)
-
-Far field of the fringe currents per unit edge length, up to the factor
-`_PTD_PREFACTOR`, for the components of the incident `E` and `k̂ × E` along the
-edge. Both vectors are perpendicular to `r_hat`.
-"""
-@inline function _ptd_edge_vectors(
-        edge::DiffractionEdge, k_hat::Vec3, r_hat::Vec3)
+# The part of `_ptd_edge_vectors` that all observation directions share.
+@inline function _ptd_edge_incidence(edge::DiffractionEdge, k_hat::Vec3)
     tangent = edge.tangent
     cos_i = dot(tangent, k_hat)
     sin_i = norm(cross(tangent, k_hat))
-    across(v) = v - dot(v, r_hat) * r_hat
-    tangent_across = across(tangent)
     n = edge.alpha / π
     lit_o, lit_n = _ptd_lit_faces(edge, k_hat)
-    # In each face: the direction away from the edge, the normal into free
-    # space, and the sense of their cross product along the edge.
-    faces = edge.face_n == 0 ?
-        ((-edge.uo, edge.normal_o, 1.0, lit_o),
-         (-edge.uo, -edge.normal_o, -1.0, false)) :
-        ((-edge.uo, edge.normal_o, 1.0, lit_o),
-         (cross(tangent, edge.normal_n), edge.normal_n, -1.0, lit_n))
-    electric = zero(CVec3)
-    magnetic = zero(CVec3)
-    for (inward, normal, sense, lit) in faces
+    # In each face: the direction away from the edge, the diffracted ray along the
+    # face, and the sense of inward × normal along the edge. The normal points into
+    # free space. A wave along a sheet has azimuth 0 on both sides, which sees them
+    # alike. Their currents then cancel if E is normal to the sheet, as they must.
+    function face(inward, normal, sense, lit)
         azimuth = clamp(mod2pi(atan(
             0.0 - _grazing_cosine(k_hat, normal), -dot(k_hat, inward))), 0.0, edge.alpha)
-        mu = (sin_i * dot(r_hat, inward) +
-              cos_i * (dot(tangent, r_hat) - cos_i)) / sin_i^2
-        hard, soft = _ptd_regular_strip_integrals(
-            n, lit, azimuth, _ptd_strip_angle(mu))
-        at_edge = 2 / n - 2 * lit
-        electric -= (1im * soft / sin_i^2) * tangent_across
-        magnetic += sense * ((hard / sin_i) * across(inward) -
-            (1im * cos_i * (at_edge + 1im * mu * hard) / sin_i^2) *
+        return (; inward, ray=sin_i * inward + cos_i * tangent, sense, lit, azimuth,
+                sincos_azimuth=sincos(azimuth), sincos_azimuth_n=sincos(azimuth / n))
+    end
+    faces = edge.face_n == 0 ?
+        (face(-edge.uo, edge.normal_o, 1.0, lit_o),
+         face(-edge.uo, -edge.normal_o, -1.0, false)) :
+        (face(-edge.uo, edge.normal_o, 1.0, lit_o),
+         face(cross(tangent, edge.normal_n), edge.normal_n, -1.0, lit_n))
+    return (; tangent, cos_i, sin_i, n, faces)
+end
+
+"""
+    _ptd_edge_vectors(incidence, r_hat) -> (electric, magnetic)
+
+Far field of the fringe currents per unit edge length, up to the factor
+`_PTD_PREFACTOR` and the phase, for the components of the incident `E` and
+`k̂ × E` along the edge. Both vectors are perpendicular to `r_hat`. `incidence`
+comes from `_ptd_edge_incidence`.
+"""
+@inline function _ptd_edge_vectors(incidence::NamedTuple, r_hat::Vec3)
+    (; tangent, cos_i, sin_i, n, faces) = incidence
+    across(v) = v - dot(v, r_hat) * r_hat
+    tangent_across = across(tangent)
+    electric = zero(Vec3)
+    magnetic = zero(Vec3)
+    for face in faces
+        # μ sin_i² = sin_i r̂·inward + cos_i (r̂·tangent - cos_i). Next to the ray along
+        # the face, 1 - μ keeps its digits only in this form.
+        offset = r_hat - face.ray
+        one_minus_mu = dot(offset, offset) / (2 * sin_i^2)
+        hard, soft = _ptd_strip_integrals(face, n, one_minus_mu)
+        at_edge = 2 / n - 2 * face.lit
+        electric -= (soft / sin_i^2) * tangent_across
+        magnetic += face.sense * ((hard / sin_i) * across(face.inward) -
+            (cos_i * (at_edge - (1 - one_minus_mu) * hard) / sin_i^2) *
             tangent_across)
     end
     return electric, magnetic
@@ -521,7 +558,8 @@ function _ptd_direction_big(
         incident_center_phase = _source_directional_phase(
             k, k_vec, k_hat, edge.center, -1.0,
             "PTD incident edge phase")
-        electric, magnetic = _ptd_edge_vectors(edge, k_hat, r_hat)
+        electric, magnetic = _ptd_edge_vectors(
+            _ptd_edge_incidence(edge, k_hat), r_hat)
 
         q_edge = dot(r_hat - k_hat, tangent)
         sinc_value = _ptd_edge_sinc_value(k, q_edge, edge.length)
@@ -694,7 +732,7 @@ function solve_ptd(mesh::TriMesh, freq_hz::Real, excitation::PlaneWaveExcitation
 
     # ── Phase 2: far field of the fringe currents ──
     #
-    # E∞ = -j/(4π) Σ_edges L sinc(kL q/2) exp(jk(r̂ - k̂)·c)
+    # E∞ = 1/(4π) Σ_edges L sinc(kL q/2) exp(jk(r̂ - k̂)·c)
     #      [t̂·Eⁱ v_E + t̂·(k̂×Eⁱ) v_H],   q = (r̂ - k̂)·t̂
     #
     # for edges of length L and center c, with the vectors v_E and v_H of
@@ -727,16 +765,19 @@ function solve_ptd(mesh::TriMesh, freq_hz::Real, excitation::PlaneWaveExcitation
         # The edge-line phase below already contains the incident propagation
         # term.  Keep these coefficients as the unphased incident amplitudes
         # so translating the edge does not apply that phase twice.
-        tE, tH, incident_requires_exact =
+        # The exact path reads them again, so the loop can keep one number type.
+        exact_tE, exact_tH, incident_requires_exact =
             _ptd_incident_components(E0, pol, k_hat, ê)
+        tE, tH = Float64(exact_tE), Float64(exact_tH)
         incident_center_phase = _source_directional_phase(
             k, k_vec, k_hat, Q₀, -1.0, "PTD incident edge phase")
+        incidence = _ptd_edge_incidence(edge, k_hat)
 
         for q in 1:NΩ
             exact_directions[q] && continue
             supplied_r_hat = rhat_vec[q]
             r_hat = _validated_farfield_direction(supplied_r_hat)
-            electric, magnetic = _ptd_edge_vectors(edge, k_hat, r_hat)
+            electric, magnetic = _ptd_edge_vectors(incidence, r_hat)
 
             # ── Edge line integral (sinc × phase) ──
             delta_k = r_hat - k_hat
