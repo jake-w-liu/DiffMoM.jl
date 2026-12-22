@@ -353,7 +353,7 @@ function solve_planar_conformal_defect(prob::PlanarConformalProblem,freq::Number
             outer==0 && (initial_original[p]=residuals[p])
         end
         all(isfinite,residuals) && maximum(residuals)<=tol && break
-        outer==max_outer && error("conformal defect original modal voltage residual $(maximum(residuals)) exceeds $tol after max_outer=$max_outer corrections")
+        outer==max_outer && error("conformal defect original modal voltage residual $(maximum(residuals)) exceeds $tol after max_outer=$max_outer corrections; more modes need fewer corrections")
         for p in 1:np
             residuals[p]<=tol && continue
             defect_rhs.=-view(R,:,p)

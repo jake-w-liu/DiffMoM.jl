@@ -406,7 +406,7 @@ end
     @test length(only(r.diagnostics.correction_iterations))>4
     @test r.s≈dense.s rtol=1e-10
     # Errors name the keyword to raise.
-    @test_throws "max_outer=1" solve_planar_conformal_defect(line,10e9;modes=77,nx=32,max_outer=1)
+    @test_throws "max_outer=1 corrections; more modes" solve_planar_conformal_defect(line,10e9;modes=77,nx=32,max_outer=1)
     @test_throws "max_modal_terms=16383" solve_planar_conformal_defect(line,10e9;max_modal_terms=16383)
     @test_throws "max_pair_mode_products=1000" solve_planar_conformal_defect(line,10e9;modes=77,nx=32,max_pair_mode_products=1000)
 end
