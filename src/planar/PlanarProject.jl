@@ -313,12 +313,12 @@ function load_planar_project(path::AbstractString;ascent::Bool=false,
 end
 
 """Serialize a project without resolving or discarding expressions.
-Schema and variable validation finish before the destination is opened."""
+Schema and variable validation and the conversion to text finish before
+the destination is opened."""
 function write_planar_project(path::AbstractString,project::PlanarProject)
     validated=planar_project_from_dict(project.data;source=project.source)
-    open(path,"w") do io
-        TOML.print(io,validated.data;sorted=true)
-    end
+    text=sprint(io->TOML.print(io,validated.data;sorted=true))
+    write(path,text)
     return path
 end
 

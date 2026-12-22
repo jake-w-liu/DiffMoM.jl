@@ -140,6 +140,10 @@ end
         @test_throws ArgumentError write_planar_project(path,project)
         @test read(path,String)=="sentinel"
         delete!(project.data,"unsupported")
+        # A Rational is a valid number in a dictionary but not in TOML.
+        project.data["box"]["width"]=3//1
+        @test_throws ErrorException write_planar_project(path,project)
+        @test read(path,String)=="sentinel"
     end
 end
 
