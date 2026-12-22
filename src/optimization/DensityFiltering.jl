@@ -793,6 +793,10 @@ Output: g_rho     = ∂J/∂ρ  (gradient w.r.t. raw design variables)
 function gradient_chain_rule(g_rho_bar::AbstractVector, rho_tilde::AbstractVector,
                              W::AbstractSparseMatrix, w_sum::AbstractVector,
                              beta::Real, eta::Real=0.5)
+    length(g_rho_bar) == length(rho_tilde) ||
+        throw(DimensionMismatch(
+            "gradient length $(length(g_rho_bar)) does not match " *
+            "$(length(rho_tilde)) filtered densities"))
     # Chain through Heaviside
     dH = heaviside_derivative(rho_tilde, beta, eta)
     g_rho_tilde = g_rho_bar .* dH

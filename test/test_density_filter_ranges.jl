@@ -79,3 +79,12 @@ end
     gradient = sin.(1:length(centers))
     @test dot(gradient, filtered) ≈ dot(apply_filter_transpose(W, w_sum, gradient), density)
 end
+
+# A vector of length one used to spread over all triangles.
+@testset "The density chain rule checks the vector lengths" begin
+    W, w_sum = build_filter_weights(make_rect_plate(1.0, 1.0, 2, 2), 0.6)
+    gradient, density = ones(8), fill(0.4, 8)
+    @test length(gradient_chain_rule(gradient, density, W, w_sum, 4.0)) == 8
+    @test_throws DimensionMismatch gradient_chain_rule(gradient, density[1:1], W, w_sum, 4.0)
+    @test_throws DimensionMismatch gradient_chain_rule(gradient[1:1], density, W, w_sum, 4.0)
+end
