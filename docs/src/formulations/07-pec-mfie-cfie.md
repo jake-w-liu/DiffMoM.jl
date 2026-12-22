@@ -125,14 +125,14 @@ against the exact Mie series. A row is reproduced by
 
 | $ka$ | $N$ | EFIE | MFIE | CFIE |
 |:-----|----:|-----:|-----:|-----:|
-| 1   | 480  | 2.21e-2 | 2.25e-2 | 2.23e-2 |
-| 1   | 1920 | 5.51e-3 | 5.65e-3 | 5.55e-3 |
+| 1   | 480  | 2.21e-2 | 2.26e-2 | 2.23e-2 |
+| 1   | 1920 | 5.50e-3 | 5.65e-3 | 5.55e-3 |
 | 1   | 7680 | 1.36e-3 | 1.41e-3 | 1.38e-3 |
 | 3   | 480  | 3.82e-2 | 6.43e-2 | 4.74e-2 |
-| 3   | 1920 | 9.39e-3 | 1.62e-2 | 1.18e-2 |
+| 3   | 1920 | 9.38e-3 | 1.62e-2 | 1.18e-2 |
 | 3   | 7680 | 2.30e-3 | 4.05e-3 | 2.91e-3 |
 | 5.4 | 480  | 5.34e-2 | 1.28e-1 | 7.78e-2 |
-| 5.4 | 1920 | 1.26e-2 | 3.23e-2 | 1.88e-2 |
+| 5.4 | 1920 | 1.25e-2 | 3.23e-2 | 1.88e-2 |
 | 5.4 | 7680 | 3.03e-3 | 8.07e-3 | 4.60e-3 |
 | 5   | 480  | 4.85e-2 | 3.48e-1 | 6.99e-2 |
 | 5   | 1920 | 1.15e-2 | 4.01e-1 | 1.69e-2 |
@@ -156,21 +156,21 @@ resonances, compared with $ka = 0.98\,ka_0$:
 |:----------|:------------------|:------------------|:------------------|
 | TM-type, $0.98\,ka_0$ | 26.9 (3.3e-2) | 13.7 (5.9e-2) | 3.40 (3.9e-2) |
 | TM-type, at EFIE / MFIE resonance | 3.0e5 (3.5e-2) | 4.9e2 (5.7e-1) | 3.32 (4.2e-2) |
-| TE-type, $0.98\,ka_0$ | 9.7 (4.6e-2) | 7.6 (9.6e-2) | 3.01 (6.4e-2) |
-| TE-type, at EFIE / MFIE resonance | 1.0e4 (4.6e-2) | 4.6e4 (3.1) | 3.08 (6.6e-2) |
+| TE-type, $0.98\,ka_0$ | 9.6 (4.6e-2) | 7.6 (9.6e-2) | 3.01 (6.4e-2) |
+| TE-type, at EFIE / MFIE resonance | 1.0e4 (4.6e-2) | 3.2e4 (2.4) | 3.08 (6.6e-2) |
 
 The EFIE's far field stays accurate at the resonance, although its current does
 not. The resonant current is a solution for the closed cavity and does not
 radiate: here its far field is below $0.1\%$ of that of an ordinary current of
-the same norm. The EFIE current itself differs from the CFIE current by 7.7
-(TM-type) and 0.7 (TE-type) times the norm of the latter, compared with 0.03 and
-0.06 at $0.98\,ka_0$. Use the CFIE when currents or near fields matter, or when
+the same norm. The EFIE current itself differs from the CFIE current by 8 to 9
+(TM-type) and 0.7 to 1.0 (TE-type) times the norm of the latter, compared with
+0.03 and 0.07 at $0.98\,ka_0$. Use the CFIE when currents or near fields matter, or when
 an iterative solver is used. The MFIE's far field fails as well.
 
-On 1920 unknowns the same behavior appears within $0.3\%$ of the exact
-zeros. Across the TM-type resonance the MFIE error rises to $3.8\times10^{-1}$,
-the EFIE error stays at $8.6\times10^{-3}$, and the CFIE keeps a condition number
-of 7.1–7.2 and an error of $0.98$–$1.03\times10^{-2}$.
+On 1920 unknowns the TM-type resonance of the MFIE lies about $0.3\%$ above the
+exact zero. The MFIE error is $5.7\times10^{-1}$ there, the EFIE error stays at
+$8.6\times10^{-3}$, and the CFIE keeps a condition number of 7.1 and an error of
+$1.03\times10^{-2}$.
 
 ---
 
