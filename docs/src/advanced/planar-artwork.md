@@ -47,10 +47,10 @@ rejects the file rather than producing an incomplete circuit.
 The implementation follows the
 [Ucamco Gerber Layer Format Specification, revision 2026.05](https://www.ucamco.com/files/downloads/file_en/554/gerber-layer-format-specification-revision-2026-05_en.pdf).
 The independent regressions check analytic membership, macro arithmetic,
-polarity and solver lowering. Another 5180 rectangle-line/arc checks use
+polarity and solver lowering. Checks of lines and arcs drawn with rectangles use
 independent line clipping and circle/rectangle min/max-distance oracles,
 including clockwise paths, full circles, single-quadrant zero-length arcs
-and rotated apertures. Another 13680 legacy-transform checks cover fixed
+and rotated apertures. Checks of the legacy transforms cover fixed
 apertures, all transform-order permutations, blocks/repeats, independent
 ellipse distance bounds, circle-normal witnesses, rectangle/ellipse
 intersection, affine regions and a raster allocation gate. All eleven
@@ -184,8 +184,7 @@ selected product directory, and circular symbol/step references reject.
 These rules come from the
 [Siemens ODB++Design Format Specification, 8.1 Update 3](https://odbplusplus.com/wp-content/uploads/sites/2/2021/02/odb_spec_user.pdf).
 The present acceptance uses independent geometric/unit/transform/hierarchy
-fixtures and 77 compression/archive regressions on Windows (76 elsewhere).
-An independent libarchive
+fixtures and compression/archive regressions. An independent libarchive
 3.8.8 producer supplies a UNIX-compress fixture; decoding reproduces the
 SHA-256 of the separately produced 837120-byte uncompressed tar. These
 checks do not certify a complete vendor manufacturing corpus. A separate
@@ -196,16 +195,10 @@ complex S error is `1.18886e-4`, with unchanged `0.06` and recomputed-residual
 gates. Native geometry was not generated from the reader's mask. Evidence:
 `data/sonnet_validation/artwork_native_yoK3Zq`.
 
-The additional symbol suites have 40207 standard-symbol and 19185 rounded
-thermal geometry, reader, orientation, polarity and allocation checks.
-Existing ODB++, legacy unit records and new text
-checks contribute 1751, 39 and 272 respectively; FLIP, matrix references and
-metadata preflight contribute 470; compression contributes 77
-on Windows. This is 62001 ODB++ checks on Windows, separately from the
-19185 Gerber checks. A further 55604 D-Pack checks cover independently
-enumerated pads, units, rounded corners, orientations, polarity, resource
-rejection and constant geometry/membership allocations. Vendor renderer
-compatibility remains scoped above.
+Further tests cover the standard symbols, rounded thermals, text, legacy unit
+records, `FLIP`, matrix references and the limits for metadata. D-Pack arrays are
+compared with independently enumerated pads, with units, rounded corners,
+orientations and polarity, and their memory does not grow with the number of pads.
 
 ## Analytic closed boundaries
 
@@ -319,8 +312,7 @@ the general vector path, so this is a scoped performance result. The tuple
 size cap bounds compilation growth. All these figures measure warmed
 cumulative Julia allocation, excluding peak process memory. Reproduction:
 `validation/planar_audit/artwork_general_composite_allocations.jl` and
-the locally archived `artwork_small_composite_prototype.jl`. The 9826 shared composite checks are
-separate from the format-specific Gerber/ODB++ totals.
+the locally archived `artwork_small_composite_prototype.jl`.
 
 Gerber macros, user symbols and negative ODB++ layers combine any shapes in
 any order. They share one vector type, because a tuple type for each
