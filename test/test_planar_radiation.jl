@@ -57,6 +57,14 @@ end
     @test length(polar.data)==1 && polar.data[1][:theta]≈rad2deg.(p.theta)
     cart=plot_planar_radiation(p;quantity=:etheta,polar=false,db=false)
     @test cart.data[1][:y]==[1.,1.,0.]
+    @test !haskey(cart.layout[:yaxis],:range) && cart.layout[:yaxis][:title]=="etheta [V]"
+    # Rounding noise in a null must not set the scale. All samples stay in the figure.
+    @test polar.layout[:polar][:radialaxis][:range]==[-30.,10.]
+    @test polar.layout[:polar][:angularaxis][:rotation]==90
+    noisy=PlanarRadiationPattern(p.theta,p.phi,p.etheta,p.ephi,reshape([.1,.2,1e-32],3,1),.5,1e9)
+    cut=plot_planar_radiation(noisy;polar=false,db_range=60)
+    @test cut.layout[:yaxis][:range]==[-65.,-5.] && cut.data[1][:y]≈10log10.([.1,.2,1e-32])
+    @test_throws ArgumentError plot_planar_radiation(noisy;db_range=0)
     @test_throws ArgumentError plot_planar_radiation(p;quantity=:directivity)
     mktempdir() do dir
         file=joinpath(dir,"radiation.html");save_planar_plot(file,polar)

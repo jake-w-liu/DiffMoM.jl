@@ -595,25 +595,34 @@ end
 """Interactive angular radiation cuts. `quantity` is :intensity,
 :gain, :directivity, :etheta or :ephi. Power quantities use 10log10 and
 field quantities use 20log10 when `db=true`. One trace per azimuth retains
-the actual sampled polar angles, without smoothing or clipping nulls."""
+the actual sampled polar angles, without smoothing or clipping nulls. The dB
+axis shows `db_range` decibels, since a field that vanishes, as along a ground
+plane, is rounding noise near -300 dB. In a polar plot `theta=0` points up."""
 function plot_planar_radiation(p::PlanarRadiationPattern;quantity::Symbol=:intensity,
-        radiated_power=nothing,db::Bool=true,polar::Bool=true,
+        radiated_power=nothing,db::Bool=true,polar::Bool=true,db_range::Real=40,
         title::AbstractString="Radiation pattern",width::Integer=750,height::Integer=650)
     quantity in (:intensity,:gain,:directivity,:etheta,:ephi) || throw(ArgumentError("unknown radiation plot quantity"))
     accepted=quantity==:gain ? _planar_radiation_power(p.accepted_power) : nothing
     radiated=quantity==:directivity ? _planar_radiation_power(radiated_power,"radiated power") : nothing
     quantity==:gain && accepted===nothing && throw(ArgumentError("gain requires accepted power"))
     quantity==:directivity && radiated===nothing && throw(ArgumentError("directivity requires integrated radiated power"))
+    isfinite(db_range) && db_range>0 || throw(ArgumentError("db_range must be finite and positive"))
     values=quantity==:etheta ? abs.(p.etheta) : quantity==:ephi ? abs.(p.ephi) :
         quantity==:gain ? _planar_radiation_normalized_power.(p.intensity,accepted) : quantity==:directivity ? _planar_radiation_normalized_power.(p.intensity,radiated) : p.intensity
     plotted=db ? (quantity in (:etheta,:ephi) ? 20log10.(values) : 10log10.(values)) : values
     sf=polar ? subplots(1,1;sync=false,show=false,title=String(title),width=Int(width),height=Int(height),
         specs=reshape([Spec(kind="polar")],1,1)) : _planar_plot_canvas(title,width,height)
     for j in eachindex(p.phi)
-        trace=polar ? scatterpolar(theta=rad2deg.(p.theta),r=_planar_plot_finite(plotted[:,j]),mode="lines+markers",name="φ=$(rad2deg(p.phi[j]))°") :
-            scatter(x=rad2deg.(p.theta),y=_planar_plot_finite(plotted[:,j]),mode="lines+markers",name="φ=$(rad2deg(p.phi[j]))°")
+        name="φ=$(round(rad2deg(p.phi[j]);digits=6))°"
+        trace=polar ? scatterpolar(theta=rad2deg.(p.theta),r=_planar_plot_finite(plotted[:,j]),mode="lines+markers",name=name) :
+            scatter(x=rad2deg.(p.theta),y=_planar_plot_finite(plotted[:,j]),mode="lines+markers",name=name)
         addtraces!(sf,trace;row=1,col=1)
     end
-    polar || relayout!(sf.plot,xaxis=attr(title="Theta [deg]"),yaxis=attr(title="$(String(quantity))$(db ? " [dB]" : "")"))
+    unit=db ? " [dB]" : quantity==:intensity ? " [W/sr]" : quantity in (:etheta,:ephi) ? " [V]" : ""
+    axis=attr(title="$quantity$unit")
+    top=db ? maximum(plotted;init=-Inf) : -Inf
+    isfinite(top) && (axis[:range]=5ceil(top/5) .+ [-db_range,0])
+    polar ? relayout!(sf.plot,polar_angularaxis=attr(rotation=90,direction="clockwise"),polar_radialaxis=axis) :
+        relayout!(sf.plot,xaxis=attr(title="Theta [deg]"),yaxis=axis)
     return sf.plot
 end
