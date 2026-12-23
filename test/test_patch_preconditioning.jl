@@ -269,11 +269,14 @@ end
         matrix, rhs[:, 1]; preconditioner_M=matrix, options...)
     # The conditioned system and a copy of the original one for the check, and
     # without given factors also the retained preconditioner and its factors.
+    # Half a matrix is left for the rounding of large arrays, which differs between
+    # systems (98 kB on macOS). A further copy of the matrix exceeds the limit.
     for (matrices, options) in ((4, (;)), (2, (; preconditioner_factor=lu(matrix))))
         conditioning(; options...)
-        # Here, too, macOS may round each large array up.
-        @test conditioning(; options...) <=
-              matrices * (16 * N^2 + 2^14) + check_bytes(N, N, ComplexF64) + 200 * N
+        used, matrix_bytes = conditioning(; options...), 16 * N^2
+        limit = matrices * matrix_bytes + matrix_bytes ÷ 2 +
+                check_bytes(N, N, ComplexF64) + 200 * N
+        @test used <= limit < used + matrix_bytes
     end
 end
 
