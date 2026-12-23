@@ -55,7 +55,7 @@ The visualization module (`src/postprocessing/Visualization.jl`) provides three 
 
 This guarantees that geometric differences reflect true shape changes, not arbitrary axis scaling.
 
-**Aspect ratio enforcement:** Both subplots in `plot_mesh_comparison` use `aspectmode = "data"` internally, ensuring that a unit length in the $x$, $y$, and $z$ directions occupies the same screen distance. Combined with shared limits, this makes visual comparison trustworthy.
+**Aspect ratio enforcement:** The aspect ratio of both subplots in `plot_mesh_comparison` follows these limits, so that a unit length in the $x$, $y$, and $z$ directions has the same scale. Combined with shared limits, this makes visual comparison trustworthy.
 
 ### 2.3 Keyword Arguments and Customization
 
@@ -177,7 +177,6 @@ mesh_sim = coarse.mesh
 plot_mesh_comparison(mesh_rep, mesh_sim;
     title_a = "Repaired (high detail)",
     title_b = "Simulation (coarsened)",
-    # internally uses aspectmode = "data"
 )
 
 # (D) Then build RWG and solve
@@ -208,7 +207,7 @@ This ordering avoids expensive solves on obviously bad meshes.
 **Possible causes and remedies:**
 
 1. **Manual limits exclude the mesh:** Remove `xlims`, `ylims`, and `zlims` to
-   let Plotly scale the view, or compute limits from the mesh coordinates.
+   get a cube around the mesh, or compute limits from the mesh coordinates.
 2. **Unexpected units:** Axis labels use meters. Confirm the import scale before
    interpreting a view whose shape looks correct but whose dimensions do not.
 3. **Camera orientation:** Change the `camera=(azimuth, elevation)` keyword when
@@ -221,8 +220,8 @@ represent the same geometry.
 
 **Checklist:**
 
-- **Shared axis limits:** Verify that `plot_mesh_comparison` is used (not two separate calls to `plot_mesh_wireframe`). Independent plots autoscale axes differently.
-- **Equal aspect ratio:** The implementation uses `aspectmode = "data"` internally.
+- **Shared axis limits:** Verify that `plot_mesh_comparison` is used (not two separate calls to `plot_mesh_wireframe`). Independent plots take their limits from their own mesh.
+- **Equal aspect ratio:** The aspect ratio follows the axis limits. A layout override such as `scene_aspectmode="cube"` or `"data"` changes it.
 - **Padding factor:** If `pad_frac` is too large (e.g., `> 0.5`), the cubic bounding box may dwarf small geometric details. Reduce `pad_frac` to `0.02`–`0.05`.
 
 ### 4.3 Plotting Dependency Failure

@@ -105,7 +105,7 @@ end
 
 _color_str(c) = c isa Symbol ? String(c) : String(c)
 
-function _camera_eye(camera::Tuple{Real, Real}; radius::Float64=1.85)
+function _camera_eye(camera::Tuple{Real, Real}; radius::Float64=2.8)
     az, el = camera
     x = radius * cosd(el) * cosd(az)
     y = radius * cosd(el) * sind(az)
@@ -113,32 +113,40 @@ function _camera_eye(camera::Tuple{Real, Real}; radius::Float64=1.85)
     return attr(x = x, y = y, z = z)
 end
 
-_axis_range(lims) = lims === nothing ? nothing : [Float64(lims[1]), Float64(lims[2])]
+# Plotly's `aspectmode="data"` takes the extent of the data and ignores given axis
+# limits, which distorts the drawing. This ratio makes a meter equally long on every
+# axis. The longest axis has length one, so that the camera stands outside.
+function _scene_aspect_ratio(limits...)
+    halves = [abs(Float64(l[2]) / 2 - Float64(l[1]) / 2) for l in limits]
+    all(half -> isfinite(half) && half > 0, halves) || throw(ArgumentError(
+        "axis limits must be two different finite numbers"))
+    x, y, z = halves ./ maximum(halves)
+    return attr(x = x, y = y, z = z)
+end
 
 function _scene_axis(title::AbstractString, lims; guidefontsize::Int=12, tickfontsize::Int=10)
-    ax = attr(
+    return attr(
         title = attr(text = title, font = attr(size = guidefontsize)),
+        range = [Float64(lims[1]), Float64(lims[2])],
         showgrid = true,
         zeroline = false,
         ticks = "outside",
         tickfont = attr(size = tickfontsize),
     )
-    r = _axis_range(lims)
-    r === nothing || (ax[:range] = r)
-    return ax
 end
 
 function _scene_attr(; camera::Tuple{Real, Real},
-                      xlims=nothing,
-                      ylims=nothing,
-                      zlims=nothing,
+                      xlims,
+                      ylims,
+                      zlims,
                       guidefontsize::Int=12,
                       tickfontsize::Int=10)
     return attr(
         xaxis = _scene_axis("x (m)", xlims; guidefontsize = guidefontsize, tickfontsize = tickfontsize),
         yaxis = _scene_axis("y (m)", ylims; guidefontsize = guidefontsize, tickfontsize = tickfontsize),
         zaxis = _scene_axis("z (m)", zlims; guidefontsize = guidefontsize, tickfontsize = tickfontsize),
-        aspectmode = "data",
+        aspectmode = "manual",
+        aspectratio = _scene_aspect_ratio(xlims, ylims, zlims),
         camera = attr(eye = _camera_eye(camera)),
         bgcolor = "rgba(0,0,0,0)",
     )
@@ -158,6 +166,8 @@ end
     plot_mesh_wireframe(mesh; kwargs...)
 
 Create a 3D wireframe plot of a mesh using package-native mesh segments.
+A meter has the same length on every axis. Without `xlims`, `ylims` and `zlims`
+the axes form a cube around the mesh.
 """
 function plot_mesh_wireframe(mesh::TriMesh;
                              color=:steelblue,
@@ -180,6 +190,7 @@ function plot_mesh_wireframe(mesh::TriMesh;
         mesh;
         max_edge_records=max_edge_records,
         max_output_bytes=max_output_bytes)
+    xlims, ylims, zlims = something.((xlims, ylims, zlims), _realistic_axis_limits([mesh]))
     specs = reshape([Spec(kind = "scene")], 1, 1)
     titles = reshape([title], 1, 1)
     sf = subplots(1, 1; sync = false, width = size[1], height = size[2], specs = specs, subplot_titles = titles, per_subplot_legends = false)

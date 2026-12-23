@@ -27,6 +27,13 @@ using DiffMoM,Test
     geometry=plot_planar_layout(layout)
     @test length(geometry.data)==3
     @test all(z -> isapprox(z,100.;rtol=1e-14),geometry.data[1][:z])
+    # One scale on all axes, the longest side has length one, and everything is visible.
+    scene=geometry.layout[:scene]
+    ranges=[scene[a][:range] for a in (:xaxis,:yaxis,:zaxis)]
+    lengths=[scene[:aspectratio][c] for c in (:x,:y,:z)]
+    @test scene[:aspectmode]=="manual" && maximum(lengths)==1 && minimum(lengths)>=.09
+    @test all(((r,l),)->(r[2]-r[1])/l≈ranges[1][2]-ranges[1][1],zip(ranges,lengths))
+    @test all(r[1]<=v<=r[2] for (r,c) in zip(ranges,(:x,:y,:z)) for t in geometry.data for v in t[c])
     @test_throws ArgumentError plot_planar_layout(layout;unit=:inch)
     mask=falses(3,2);mask[2,1]=true
     jx=zeros(ComplexF64,3,2);jx[2,1]=1+2im

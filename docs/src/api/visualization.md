@@ -29,7 +29,7 @@ Create an interactive 3D wireframe plot of a single mesh.
 | `title` | `AbstractString` | `"Mesh"` | Plot title displayed above the 3D viewport. |
 | `camera` | `Tuple{Real,Real}` | `(30, 30)` | Camera view angles `(azimuth, elevation)` in degrees. `(0, 0)` views the origin from +x; `(0, 90)` looks straight down from +z. |
 | `linewidth` | `Real` | `0.7` | Wireframe line width in pixels. Increase to 1.0--1.5 for coarse meshes; decrease to 0.3--0.5 for dense meshes. |
-| `xlims`, `ylims`, `zlims` | Tuple or `nothing` | `nothing` | Axis limits `(min, max)` in meters. Default: auto-scaled from mesh extents. Set manually to align multiple plots. |
+| `xlims`, `ylims`, `zlims` | Tuple or `nothing` | `nothing` | Axis limits `(min, max)` in meters. Default: a cube around the mesh, 4% larger than its largest extent. Set manually to align multiple plots. |
 | `size` | `Tuple{Int,Int}` | `(700, 500)` | Figure size `(width, height)` in pixels. |
 | `guidefontsize` | `Int` | `12` | Font size for axis labels ("x (m)", "y (m)", "z (m)"). |
 | `tickfontsize` | `Int` | `10` | Font size for axis tick numbers. |
@@ -42,7 +42,7 @@ Create an interactive 3D wireframe plot of a single mesh.
 it. To call the backend's general export function directly, import it explicitly
 with `using PlotlySupply: savefig`.
 
-**How it works:** Internally calls `mesh_wireframe_segments(mesh)` (from `Mesh.jl`) to extract all triangle edges as disconnected line segments, then renders them as a single Plotly `scatter3d` trace with `mode="lines"`. The scene uses `aspectmode = "data"`: axis lengths are proportional to their coordinate ranges, so one meter has the same displayed scale on every axis.
+**How it works:** Internally calls `mesh_wireframe_segments(mesh)` (from `Mesh.jl`) to extract all triangle edges as disconnected line segments, then renders them as a single Plotly `scatter3d` trace with `mode="lines"`. The aspect ratio of the scene follows the axis limits, so one meter has the same displayed length on every axis.
 
 **Example:**
 
@@ -154,7 +154,7 @@ The `camera` parameter is `(azimuth, elevation)` in degrees:
   edges. Use the resource-limit keywords and coarsen a visualization copy when
   interaction becomes slow; do not substitute that copy for the simulation mesh
   without a convergence check.
-- **Aspect ratio:** The default `aspectmode = "data"` preserves physical coordinate scaling, including unequal axis ranges. Comparison plots also share coordinate ranges between panels. Explicit layout overrides can change these defaults.
+- **Aspect ratio:** One meter has the same displayed length on every axis, also with unequal axis limits. Comparison plots also share coordinate ranges between panels. Explicit layout overrides can change these defaults. Plotly's own `aspectmode = "data"` ignores axis limits and distorts a drawing that has them.
 - **Transparent background:** The 3D scene background is transparent (`rgba(0,0,0,0)`), which works well when embedding in papers or presentations.
 
 ---

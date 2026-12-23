@@ -146,8 +146,13 @@ function plot_planar_layout(layout::PlanarLayout;unit::Symbol=:um,
                 name="$(shape.name).$(p.name)",showlegend=false);row=1,col=1)
         end
     end
-    relayout!(sf.plot,scene=attr(aspectmode="data",xaxis=attr(title="x [$label]"),
-        yaxis=attr(title="y [$label]"),zaxis=attr(title="z [$label]")))
+    # True proportions. The axes include the shapes, and a flat layout keeps some height.
+    extent=[extrema(value for trace in sf.plot.data for value in trace[c]) for c in (:x,:y,:z)]
+    longest=maximum(high-low for (low,high) in extent)
+    limits=[(low+high)/2 .+ max(.525*(high-low),.05longest).*(-1,1) for (low,high) in extent]
+    axis(name,limit)=attr(title="$name [$label]",range=collect(limit))
+    relayout!(sf.plot,scene=attr(aspectmode="manual",aspectratio=_scene_aspect_ratio(limits...),
+        xaxis=axis("x",limits[1]),yaxis=axis("y",limits[2]),zaxis=axis("z",limits[3])))
     return sf.plot
 end
 
