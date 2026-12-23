@@ -127,6 +127,15 @@ function build_planar_problem(stack::PlanarStackup, grid::CellGrid,
         vias=vias, vols=vols, bricks=bricks)
     planar_basis_count(basis) == 0 &&
         throw(ArgumentError("no basis functions: check masks/connections"))
+    # The tangential field on a perfectly conducting cover is zero, which leaves
+    # currents on it undetermined.
+    for (name, cover, interface) in (("bottom", stack.bottom, 0), ("top", stack.top, L))
+        cover.kind == TERM_PEC && any(eachindex(basis.kind)) do p
+            basis.kind[p] <= _BASIS_Y_HI && sheets[basis.level[p]].interface == interface
+        end && throw(ArgumentError(
+            "a sheet has metal on interface $interface, the perfectly conducting $name cover; " *
+            "it is part of the cover there. Add a layer between them or remove the metal"))
+    end
     # every port must claim at least one basis
     claimed = falses(length(ports))
     @inbounds for p in eachindex(basis.port)

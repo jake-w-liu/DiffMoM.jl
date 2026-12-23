@@ -250,7 +250,7 @@ result = solve_planar(problem, 1e9; method=:ufft)
 Ports must cover actual connected conductor cells on the selected grid.
 Sheet mappings use explicit bottom-to-top interface indices, with 0 for the
 bottom cover and the number of layers for the top cover. Metal on a grounded
-cover is shorted, and the solver fails. Via mappings
+cover is part of it, so such a problem is refused. Via mappings
 use `(; kind=:via, from_interface, to_interface)`. Multiple artwork layers
 mapped to one sheet are combined after each layer's ordered polarity has
 been evaluated. Material impedances/conductivities and port calibration
