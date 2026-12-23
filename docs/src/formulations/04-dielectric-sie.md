@@ -150,7 +150,7 @@ where the Gram contribution is explained next.
 
 ### 4.3 Touching and Close Triangles
 
-The kernel $\nabla G$ grows as $1/R^2$, so a product rule fails for triangles that touch, however many points it has. On a cube with 288 edges, a 7-point rule leaves an error of 16 % in $K$, and 112 points still leave 4 %. The assembly therefore uses the triangle blocks of the [MFIE](07-pec-mfie-cfie.md):
+The kernel $\nabla G$ grows as $1/R^2$, so a product rule fails for triangles that touch, however many points it has. On a cube with a side of half a wavelength and 288 edges, a 7-point rule leaves an error of 16 % in $K$, and 112 points still leave 4 %. The assembly therefore uses the triangle blocks of the [MFIE](07-pec-mfie-cfie.md):
 
 - The parts $1/(4\pi R)$ and $-k^2R/(8\pi)$ of $G$ are not smooth at $R = 0$. Their source integrals are known in closed form. For the first one, $\int \nabla\tfrac{1}{R} \times (\mathbf{r}'-\mathbf{p})\, dS' = \nabla S(\mathbf{r}) \times (\mathbf{r}-\mathbf{p})$ with $S(\mathbf{r}) = \int dS'/R$.
 - These source integrals still have a logarithmic singularity at the common edge or vertex. The rule over the test triangle has 8 by 8 points that crowd there.
