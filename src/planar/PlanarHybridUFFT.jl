@@ -280,7 +280,7 @@ function solve_planar_hybrid_ufft(prob::PlanarHybridProblem,freq::Number;
         # freshly applied voltage residual still needs iterative refinement.
         # Limit corrections and count every iteration against the user cap.
         total_limit=maxiter==0 ? _checked_payload_sum("hybrid iteration limit",8BigInt(n)) : Int(maxiter)
-        per_limit=min(total_limit,_checked_payload_sum("hybrid iteration limit",2BigInt(n)))
+        per_limit=maxiter==0 ? _checked_payload_sum("hybrid iteration limit",2BigInt(n)) : total_limit
         x,stats=Krylov.gmres(A,rhs;rtol=Float64(rtol)/10,atol=0.,itmax=per_limit,memory=min(Int(memory),n),restart,
             reorthogonalization=true,M=D,N)
         count=stats.niter;rhsnorm=sqrt(sum(abs2(rhs[b]/weights[b]) for b in 1:n));relative=Inf

@@ -836,6 +836,14 @@ function LinearAlgebra.mul!(y::AbstractVector{ComplexF64},
         y, A, xread, Vector{Float64}(undef, N))
 end
 
+function LinearAlgebra.mul!(y::AbstractVector{ComplexF64},
+                            A::MatrixFreeMagneticFieldOperator3D,
+                            x::AbstractVector, alpha::Number, beta::Number)
+    product = A * x
+    iszero(beta) ? fill!(y, zero(ComplexF64)) : rmul!(y, beta)
+    return axpy!(alpha, product, y)
+end
+
 # y = K x for y that shares no memory with x. `sizes` is a workspace with one
 # entry per row.
 function _magnetic_product_3d!(

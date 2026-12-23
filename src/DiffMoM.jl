@@ -212,16 +212,7 @@ include("planar/PlanarArtworkBounds.jl")
 include("planar/PlanarPlots.jl")
 include("planar/PlanarRadiation.jl")
 
-# An element of these operators costs a complete product or is not available. They are
-# displayed by their size and name.
-const _OperatorWithoutElements = Union{
-    MLFMAOperator, MLFMAAdjointOperator, ImpedanceLoadedOperator, ImpedanceLoadedAdjointOperator,
-    PlanarUFFTOperator, PlanarConformalUFFTOperator, PlanarHybridUFFTOperator,
-    _PlanarConformalProjection, _PlanarConformalMultiProjection,
-    _PlanarConformalMaterialProjection, _BalancedDielectricSIE3D, _EquilibratedGMRESOperator}
-Base.show(io::IO, A::_OperatorWithoutElements) =
-    print(io, size(A, 1), "×", size(A, 2), " ", nameof(typeof(A)))
-Base.show(io::IO, ::MIME"text/plain", A::_OperatorWithoutElements) = show(io, A)
+include("solver/OperatorMatrices.jl")
 
 include("Precompile.jl")
 

@@ -380,7 +380,7 @@ end
 # must keep their owned bits even when the caller's BigFloat precision is low.
 function _farfield_q_scale_requires_exact(scale::Number)
     for component in (real(scale), imag(scale))
-        component isa Base.IEEEFloat && continue
+        component isa Union{Bool,Base.IEEEFloat} && continue
         if component isa Integer
             abs(widen(component)) <= 9007199254740992 && continue
         end
