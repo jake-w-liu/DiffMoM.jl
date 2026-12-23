@@ -48,6 +48,20 @@ using DiffMoM,LinearAlgebra,Test
             @test isapprox(value.d,expected)
         end
     end
+    @testset "Series of a derivative ends in every precision" begin
+        # cosh(x) and sinh(x)/x for q = x^2, and their derivatives by q
+        for R in (Float64,BigFloat)
+            x=R(1)/2;q=DiffMoM._PlanarDual(Complex{R}(x^2),one(Complex{R}))
+            even,odd=DiffMoM._planar_conductor_even_series(q)
+            @test even.v≈cosh(x) && even.d≈sinh(x)/2x
+            @test odd.v≈sinh(x)/x && odd.d≈(cosh(x)/x-sinh(x)/x^2)/2x
+            unknown=DiffMoM._PlanarDual(Complex{R}(x^2),Complex{R}(NaN))
+            even,odd=DiffMoM._planar_conductor_even_series(unknown)
+            @test even.v≈cosh(x) && isnan(even.d) && isnan(odd.d)
+        end
+        first,second=(DiffMoM._PlanarDual(big"1.5"+0im,big"2.5"+0im) for _ in 1:2)
+        @test first==second && isequal(first,second) && hash(first)==hash(second)
+    end
     @testset "Caller-retained admittance keeps exactly positive accepted power" begin
         a=b=0.002;grid=CellGrid(a,b,4,4)
         stack=PlanarStackup([PlanarLayer(1.0,1.0,0.001),PlanarLayer(1.0,1.0,0.001)],TERM_SPACE,TERM_SPACE,a,b)

@@ -40,7 +40,8 @@ end
         aterm*=q/((2order-1)*(2order))
         sterm*=q/((2order)*(2order+1))
         next_a=a+aterm;next_series=series+sterm
-        next_a==a && next_series==series && return a,series
+        # `isequal` also ends the series of a derivative that is not a number.
+        isequal(next_a,a) && isequal(next_series,series) && return a,series
         a=next_a;series=next_series;order+=1
     end
 end

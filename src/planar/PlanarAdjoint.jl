@@ -90,6 +90,10 @@ Base.one(x::_PlanarDual) = one(typeof(x))
 Base.iszero(x::_PlanarDual) = iszero(x.v)
 Base.isone(x::_PlanarDual) = isone(x.v)
 Base.isfinite(x::_PlanarDual) = isfinite(x.v)
+# Without these methods, parts of type BigFloat are compared as objects.
+Base.:(==)(x::_PlanarDual, y::_PlanarDual) = x.v == y.v && x.d == y.d
+Base.isequal(x::_PlanarDual, y::_PlanarDual) = isequal(x.v, y.v) && isequal(x.d, y.d)
+Base.hash(x::_PlanarDual, h::UInt) = hash(x.d, hash(x.v, h))
 Base.real(x::_PlanarDual) = real(x.v)
 Base.imag(x::_PlanarDual) = imag(x.v)
 # branch predicates inspect v only
