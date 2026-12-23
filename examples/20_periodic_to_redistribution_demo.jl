@@ -262,7 +262,9 @@ function run_rcs_binary_opt(Z_per, Mt, v, Q_spec, config, W, w_sum, rho0;
                 av[i] = ri * dot(s_list[i], q_v)
                 q_v .-= av[i] .* y_list[i]
             end
-            gamma_bfgs = mc > 0 ? dot(s_list[end], y_list[end]) / dot(y_list[end], y_list[end]) : 0.01
+            # Without curvature information, the largest change of a density is 0.1.
+            gamma_bfgs = mc > 0 ? dot(s_list[end], y_list[end]) / dot(y_list[end], y_list[end]) :
+                         0.1 / max(maximum(abs, g), eps())
             r_v = gamma_bfgs .* q_v
             for i in 1:mc
                 ri = 1.0 / dot(y_list[i], s_list[i])
@@ -322,13 +324,18 @@ function run_rcs_binary_opt(Z_per, Mt, v, Q_spec, config, W, w_sum, rho0;
     return rho, trace, rho_by_beta
 end
 
-println("\n▸ Running RCS optimization with binarization (random init)")
-rho0 = rand(Nt)
+# The problem has many local optima, and changes of 1e-14 in the start densities already
+# decide which one a run finds. Several starts make the result independent of rounding.
+starts = positive_env_int("DMOM_RD_STARTS", "6")
+println("\n▸ Running RCS optimization with binarization ($starts random starts)")
 t0 = time()
-rho_opt_last, trace, rho_by_beta = run_rcs_binary_opt(
-    Z_per, Mt, v, Q_spec, config, W, w_sum, rho0;
-    betas=betas, iters_per_beta=iters_per_beta, alpha_vf=alpha_vf,
-    alpha_bin_max=alpha_bin_max, verbose=true)
+runs = map(1:starts) do start
+    println("\n  Start $start of $starts")
+    run_rcs_binary_opt(
+        Z_per, Mt, v, Q_spec, config, W, w_sum, rand(Nt);
+        betas=betas, iters_per_beta=iters_per_beta, alpha_vf=alpha_vf,
+        alpha_bin_max=alpha_bin_max, verbose=start == 1)
+end
 println("  Runtime: $(round(time()-t0, digits=1)) s")
 
 function evaluate_candidate(rho_raw)
@@ -342,16 +349,18 @@ function evaluate_candidate(rho_raw)
     return (; rho_raw=copy(rho_raw), rho_bar, R00=R00_c, binary=binary_c)
 end
 
-candidates = [evaluate_candidate(rho_opt_last)]
-for beta in sort(collect(keys(rho_by_beta)))
-    push!(candidates, evaluate_candidate(rho_by_beta[beta]))
-end
+# The densities at the end of all stages of all starts
+candidates = [(; start, evaluate_candidate(rho_by_beta[beta])...)
+              for (start, (_, _, rho_by_beta)) in enumerate(runs)
+              for beta in sort(collect(keys(rho_by_beta)))]
 eligible = filter(c -> c.binary >= MIN_BINARY_FRACTION, candidates)
 isempty(eligible) && error(
     "No density candidate reached a $(round(100 * MIN_BINARY_FRACTION, digits=1))% " *
     "near-binary fraction; increase DMOM_RD_ITERS or inspect the optimization trace")
 best_candidate = eligible[argmin([c.R00 for c in eligible])]
 rho_opt = best_candidate.rho_raw
+trace = runs[best_candidate.start][2]
+println("  Best design from start $(best_candidate.start)")
 
 # ── Final analysis ─────────────────────────────────────────────────────────
 rho_bar_final = best_candidate.rho_bar

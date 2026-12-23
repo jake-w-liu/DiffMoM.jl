@@ -99,6 +99,19 @@ end
     @test used <= 1.5 * usual + 100_000
 end
 
+# While a row is summed exactly, its sum consists of several parts. If they do not fit in the
+# workspace, the row takes thousands of times longer.
+@testset "Places for the parts of exact sums" begin
+    rng = MersenneTwister(7)
+    for spread in (0, 20, 60, 120), terms in (10, 300, 1500), trial in 1:5
+        half = randn(rng, ComplexF64, 1, terms) .* exp2.(spread .* (2 .* rand(rng, 1, terms) .- 1))
+        factors = randn(rng, ComplexF64, terms)
+        counts = DiffMoM._row_expansions!(
+            DiffMoM._expansion_parts()..., hcat(half, -half), 1, vcat(factors, factors))
+        @test all(>=(0), counts)
+    end
+end
+
 # Rows whose terms cancel are summed again, correctly rounded, and other rows keep the
 # ordinary product.
 @testset "Exact sums of cancelled rows" begin

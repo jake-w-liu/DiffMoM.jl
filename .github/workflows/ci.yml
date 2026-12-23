@@ -9,8 +9,10 @@ permissions:
   actions: write
   contents: read
 
+# Every commit on main keeps its own run, because a cancelled run looks like a failed one on
+# the page of the commit. A new push to a pull request replaces the earlier run.
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}
+  group: ci-${{ github.workflow }}-${{ github.event_name == 'push' && github.sha || github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -43,7 +45,9 @@ jobs:
           - os: ubuntu-latest
             julia: '1.13'
             threads: 4
-          - os: macos-latest
+          # Machines with Apple processors are often not available for hours. The run then fails
+          # although no test has run.
+          - os: macos-26-intel
             julia: '1.13'
             threads: 1
           - os: windows-latest

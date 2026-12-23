@@ -222,7 +222,9 @@ function run_optimization_beamsteer(Z_per::Matrix{ComplexF64}, Mt, v, Q_target,
                 av[i] = ri * dot(s_list[i], q_v)
                 q_v .-= av[i] .* y_list[i]
             end
-            gamma = mc > 0 ? dot(s_list[end], y_list[end]) / dot(y_list[end], y_list[end]) : 0.01
+            # Without curvature information, the largest change of a density is 0.1.
+            gamma = mc > 0 ? dot(s_list[end], y_list[end]) / dot(y_list[end], y_list[end]) :
+                    0.1 / max(maximum(abs, g), eps())
             r_v = gamma .* q_v
             for i in 1:mc
                 ri = 1.0 / dot(y_list[i], s_list[i])
@@ -291,7 +293,28 @@ function run_optimization_beamsteer(Z_per::Matrix{ComplexF64}, Mt, v, Q_target,
     selected_rho = rho_by_beta[selected_beta]
     verbose && println("  Selected source β=$(Int(selected_beta)) under the shared " *
                        "β=$(Int(betas[end])) evaluation")
-    return copy(selected_rho), trace
+    return copy(selected_rho), trace, candidate_objectives[selected_index]
+end
+
+# The problem has many local optima, and changes of 1e-15 in the excitation already decide
+# which one a run finds. Several starts near the initial density make the result independent
+# of rounding. The first start is the initial density itself.
+function best_of_starts(Q, rho_init)
+    starts = positive_env_int("DMOM_BS_STARTS", "6")
+    runs = map(1:starts) do start
+        rho0 = start == 1 ? copy(rho_init) :
+               clamp.(rho_init .+ 0.1 .* (rand(Nt) .- 0.5), 0.0, 1.0)
+        run_optimization_beamsteer(
+            Z_per, Mt, v, Q, config, W, w_sum, rho0;
+            betas=betas, iters_per_beta=iters_per_beta, alpha_vf=alpha_vf,
+            alpha_bin=alpha_bin, verbose=start == 1)
+    end
+    objectives = last.(runs)
+    best = argmin(objectives)
+    println("  Objectives of the $starts starts: ", join(round.(objectives; sigdigits=4), ", "),
+            "; best start $best")
+    rho, trace, _ = runs[best]
+    return rho, trace
 end
 
 # Baseline 1: uniform density
@@ -311,10 +334,7 @@ res_phase = evaluate_design(rho_phase, 64.0, Z_per, Mt, v, Q_target,
 # Initialize from the phase-ramp reference (uniform ρ=0.5 has zero target-mode
 # power with reactive Z_max, producing zero gradients).
 println("\n▸ Running beam-steering optimization (init from phase-ramp)")
-rho_opt, trace = run_optimization_beamsteer(
-    Z_per, Mt, v, Q_target, config, W, w_sum, copy(rho_phase);
-    betas=betas, iters_per_beta=iters_per_beta, alpha_vf=alpha_vf,
-    alpha_bin=alpha_bin, verbose=true)
+rho_opt, trace = best_of_starts(Q_target, rho_phase)
 res_opt = evaluate_design(rho_opt, 64.0, Z_per, Mt, v, Q_target,
                           W, w_sum, config, mesh, rwg, k, lattice)
 
@@ -560,10 +580,7 @@ println("  Phase-ramp y: (1,0)=$(round(100*res_dual_phase_y.pfrac_10, digits=2))
 rho_dual_init = 0.5 .* (rho_phase .+ rho_phase_y)
 rho_dual_init .= clamp.(rho_dual_init .- mean(rho_dual_init) .+ 0.5, 0.0, 1.0)
 println("\n▸ Running dual-target optimization (initialization: 2D phase ramp)")
-rho_dual_opt, trace_dual = run_optimization_beamsteer(
-    Z_per, Mt, v, Q_dual, config, W, w_sum, copy(rho_dual_init);
-    betas=betas, iters_per_beta=iters_per_beta, alpha_vf=alpha_vf,
-    alpha_bin=alpha_bin, verbose=true)
+rho_dual_opt, trace_dual = best_of_starts(Q_dual, rho_dual_init)
 res_dual_opt = evaluate_dual(rho_dual_opt, 64.0)
 
 println("\n  Dual-target results:")

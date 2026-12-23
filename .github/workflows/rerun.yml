@@ -2,11 +2,13 @@ name: Restart lost jobs
 
 # GitHub sometimes finds no free machine for a job, most often for macOS, and then ends the whole run although no test has
 # failed. This workflow starts such jobs again, at most nine times. A run with a real failure stays as it is, and so does
-# a run that somebody has cancelled.
+# a run that somebody has cancelled. Such a run starts again if its number is in the message of a commit: [rerun 123456].
 "on":
   workflow_run:
-    workflows: [CI, Full validation]
+    workflows: [CI, Full validation, Examples]
     types: [completed]
+  push:
+    branches: [main]
 
 permissions:
   actions: write
@@ -14,9 +16,29 @@ permissions:
   contents: read
 
 jobs:
+  named:
+    name: Restart the run named in the message
+    if: github.event_name == 'push' && contains(github.event.head_commit.message, '[rerun ')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+      MESSAGE: ${{ github.event.head_commit.message }}
+    steps:
+      - name: Restart it
+        shell: bash
+        run: |
+          set -euo pipefail
+          grep -oE '\[rerun [0-9]+\]' <<< "$MESSAGE" | tr -dc '0-9\n' | while read -r id; do
+            gh api --method POST "repos/$REPO/actions/runs/$id/rerun"
+            echo "Run $id starts again."
+          done
+
   restart:
     name: Restart jobs that never got a machine
     if: >-
+      github.event_name == 'workflow_run' &&
       contains(fromJSON('["failure", "cancelled"]'), github.event.workflow_run.conclusion) &&
       github.event.workflow_run.run_attempt < 10
     runs-on: ubuntu-latest
@@ -25,19 +47,11 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       REPO: ${{ github.repository }}
       RUN_ID: ${{ github.event.workflow_run.id }}
-      BRANCH: ${{ github.event.workflow_run.head_branch }}
-      SHA: ${{ github.event.workflow_run.head_sha }}
     steps:
       - name: Look for lost jobs and restart them
         shell: bash
         run: |
           set -euo pipefail
-          # Restarting an old commit would cancel the run of the newer one, because both share a concurrency group.
-          head=$(gh api "repos/$REPO/git/ref/heads/$BRANCH" --jq .object.sha || true)
-          if [ "$head" != "$SHA" ]; then
-            echo "$SHA is no longer the head of the branch. Nothing to do."
-            exit 0
-          fi
           gh api "repos/$REPO/actions/runs/$RUN_ID/jobs?per_page=100" > jobs.json
           # A lost job has no steps, and GitHub says that no machine took it.
           jq -r '.jobs[] | select(.conclusion != "success" and .conclusion != "skipped")

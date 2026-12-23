@@ -42,7 +42,7 @@ using JSON
         matrix, 1, DiffMoM._true_residual_component_bits(current), rhs[1]) > 256
 end
 
-@testset "Saturated expansion retains every exact residual term" begin
+@testset "A row that needs many places keeps every exact residual term" begin
     # Freeze the failing numerical inputs, not a recomputed LU solution whose
     # rounded coefficients can vary with the BLAS implementation or settings.
     # The fixture contains no expected residual; MPFR supplies that oracle.
@@ -60,22 +60,27 @@ end
         expected[1] = ComplexF64(residual)
         expected, Float64(abs(residual) / abs(Complex{BigFloat}(rhs[1])))
     end
-    parts = zeros(Float64, DiffMoM._RESIDUAL_EXPANSION_SLOTS)
-    imaginary_parts = similar(parts)
-    saturated = setprecision(BigFloat, 4352) do
-        DiffMoM._true_residual_expansion_row(
-            matrix, 1, current, rhs[1], parts, imaginary_parts) === nothing
+    residual_row(parts) = setprecision(BigFloat, 4352) do
+        row = DiffMoM._true_residual_expansion_row(matrix, 1, current, rhs[1], parts...)
+        row === nothing ? nothing : ComplexF64(row)
     end
-    @test saturated
-    actual_ratio = DiffMoM._true_residual_ratio(matrix, current, rhs, "saturated expansion")
+    # Sixteen places are too few for this row, and the caller has to hear of it.
+    small() = (zeros(16), zeros(16))
+    @test residual_row(small()) === nothing
+    @test residual_row(DiffMoM._expansion_parts()) == expected_vector[1]
+    actual_ratio = DiffMoM._true_residual_ratio(matrix, current, rhs, "row with many places")
     @test isapprox(actual_ratio, expected_ratio; rtol=4eps(Float64), atol=0.0)
     # Express the residual as a matrix product too, exercising its independent
     # caller of the same bounded expansion rather than only the norm path.
     extended = hcat(matrix, -rhs)
     vector = reshape(vcat(current, 1.0+0im), :, 1)
     for operator in (extended, adjoint(copy(adjoint(extended))))
-        result = DiffMoM._finite_matrix_columns(operator, vector, "saturated column product")
+        result = DiffMoM._finite_matrix_columns(operator, vector, "column with many places")
         @test result[:, 1] == expected_vector
+        product_row(parts) = DiffMoM._expansion_product_row(
+            ComplexF64, operator, 1, view(vector, :, 1), parts...)
+        @test product_row(small()) === nothing
+        @test product_row(DiffMoM._expansion_parts()) == expected_vector[1]
     end
     @test DiffMoM._residual_expansion_add!(Float64[], 0, 1.0) == -1
     @test DiffMoM._residual_expansion_add!(zeros(1), -1, 1.0) == -1

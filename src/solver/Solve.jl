@@ -83,9 +83,10 @@ const _IEEE_DENSE_PRODUCT_FALLBACK_PRECISION = 4352
 
 const _IEEENumber = Union{Float32,Float64,ComplexF32,ComplexF64}
 
-# A small scratch budget, not a mathematical bound on expansion length.
-# Crowded expansions use the existing exact MPFR row reduction instead.
-const _RESIDUAL_EXPANSION_SLOTS = 16
+# Rows with strong cancellation and factors between 2^-180 and 2^180 need up to about 40
+# parts while they are added. This is no strict bound. A longer expansion uses the exact MPFR
+# row reduction, which is thousands of times slower.
+const _RESIDUAL_EXPANSION_SLOTS = 64
 
 @inline _true_residual_exact_ieee(value) = Complex{BigFloat}(
     BigFloat(real(value); precision=64), BigFloat(imag(value); precision=64))
@@ -432,6 +433,19 @@ function _product_row_underflows(
     end
 end
 
+# Places for the real and imaginary parts of an exact sum
+_expansion_parts() = (Vector{Float64}(undef, _RESIDUAL_EXPANSION_SLOTS),
+                      Vector{Float64}(undef, _RESIDUAL_EXPANSION_SLOTS))
+
+# Correctly rounded sum of the products of one row, or `nothing` if its parts do not fit
+function _expansion_product_row(::Type{T}, matrix, row, vector,
+                                real_parts, imag_parts) where {T}
+    nr, ni = _row_expansions!(real_parts, imag_parts, matrix, row, vector)
+    (nr < 0 || ni < 0) && return nothing
+    real_sum = _round_expansion(real_parts, nr)
+    return T <: Complex ? T(real_sum, _round_expansion(imag_parts, ni)) : real_sum
+end
+
 # Correctly rounded sum of the products of one row. `in_range` promises that no product
 # underflows and no partial sum overflows. `number` is the row for the error message.
 @noinline function _exact_product_row(
@@ -443,13 +457,8 @@ end
         real_exact && imag_exact &&
             return T <: Complex ? T(real_sum, imag_sum) : T(real_sum)
         if real(T) === Float64
-            real_parts = Vector{Float64}(undef, _RESIDUAL_EXPANSION_SLOTS)
-            imag_parts = Vector{Float64}(undef, _RESIDUAL_EXPANSION_SLOTS)
-            nr, ni = _row_expansions!(real_parts, imag_parts, matrix, row, vector)
-            if nr >= 0 && ni >= 0
-                real_sum = _round_expansion(real_parts, nr)
-                return T <: Complex ? T(real_sum, _round_expansion(imag_parts, ni)) : real_sum
-            end
+            value = _expansion_product_row(T, matrix, row, vector, _expansion_parts()...)
+            value === nothing || return value
         end
     end
     exact = setprecision(BigFloat, _IEEE_DENSE_PRODUCT_FALLBACK_PRECISION) do
@@ -462,18 +471,19 @@ end
     return value
 end
 
-# Repeat a row with more digits if its terms cancel to rounding level, or if its products
-# leave the range of the type. Returns its value and whether the ordinary one was not
+# Whether a component of the sum cancelled to rounding level or is not finite
+@inline _product_row_is_suspicious(value::T, real_size::R, imag_size::R,
+                                   error_factor::R) where {T,R} =
+    _ieee_product_component_is_suspicious(real(value), real_size, error_factor) ||
+    (T <: Complex &&
+     _ieee_product_component_is_suspicious(imag(value), imag_size, error_factor))
+
+# Repeat a row with more digits. Returns its value and whether the ordinary one was not
 # enough.
-@inline function _checked_product_row(
-        value::T, real_size::R, imag_size::R, underflows::Bool, error_factor::R,
+function _repeat_product_row(
+        value::T, real_size::R, imag_size::R, underflows::Bool,
         matrix::AbstractMatrix, row::Int, vector::AbstractVector,
         label::AbstractString, number::Int=row) where {T,R}
-    underflows ||
-        _ieee_product_component_is_suspicious(real(value), real_size, error_factor) ||
-        (T <: Complex &&
-         _ieee_product_component_is_suspicious(imag(value), imag_size, error_factor)) ||
-        return value, false
     in_range = !underflows && real_size < floatmax(R) / 4 && imag_size < floatmax(R) / 4
     exact = _exact_product_row(matrix, row, vector, T, in_range, label, number)
     return exact, !in_range || exact != value
@@ -504,8 +514,10 @@ function _repair_product!(
             row = offset + slot
             value = result[row]
             underflows = tiny && _product_row_underflows(matrix, row, vector, value)
-            result[row], changed = _checked_product_row(
-                value, real_sizes[slot], imag_sizes[slot], underflows, error_factor,
+            underflows || _product_row_is_suspicious(
+                value, real_sizes[slot], imag_sizes[slot], error_factor) || continue
+            result[row], changed = _repeat_product_row(
+                value, real_sizes[slot], imag_sizes[slot], underflows,
                 matrix, row, vector, label)
             repaired |= changed
         end
@@ -537,19 +549,18 @@ function _repair_product!(
     by_row = nothing
     for row in eachindex(result)
         value = result[row]
-        tiny[row] ||
-            _ieee_product_component_is_suspicious(
-                real(value), real_sizes[row], error_factor) ||
-            (T <: Complex && _ieee_product_component_is_suspicious(
-                imag(value), imag_sizes[row], error_factor)) || continue
+        suspicious = _product_row_is_suspicious(
+            value, real_sizes[row], imag_sizes[row], error_factor)
+        suspicious || tiny[row] || continue
         # The columns of the transposed matrix are the rows.
         by_row === nothing && (by_row = copy(transpose(matrix)))
         positions = nzrange(by_row, row)
         entries = reshape(nonzeros(by_row)[positions], 1, :)
         factors = vector[rowvals(by_row)[positions]]
-        result[row], changed = _checked_product_row(
-            value, real_sizes[row], imag_sizes[row],
-            _product_row_underflows(entries, 1, factors, value), error_factor,
+        underflows = tiny[row] && _product_row_underflows(entries, 1, factors, value)
+        suspicious || underflows || continue
+        result[row], changed = _repeat_product_row(
+            value, real_sizes[row], imag_sizes[row], underflows,
             entries, 1, factors, label, row)
         repaired |= changed
     end
