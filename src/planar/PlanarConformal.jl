@@ -229,6 +229,95 @@ function _planar_conformal_edge_port(stack,mesh,edge,ports)
     found
 end
 
+# Metal that goes on beyond the end of a port carries current around it and short-circuits it.
+function _planar_warn_shorted_ports(mesh,basis,ports)
+    side(b)=view(basis.edges,:,b)
+    at=Dict((basis.interfaces[b],minmax(side(b)...)...)=>b for b in eachindex(basis.port))
+    for p in eachindex(ports)
+        line=findall(==(p),basis.port);uses=Dict{Int,Int}()
+        for b in line,v in side(b)
+            uses[v]=get(uses,v,0)+1
+        end
+        for b in line,v in side(b)
+            uses[v]==1 || continue
+            # Turn around the end v from each side of the line to the next side without current,
+            # port or contact at a wall, or back to the line.
+            limits=map(filter(!=(0),basis.triangles[:,b])) do t
+                last=b
+                while true
+                    third=only(i for i in view(mesh.triangles,:,t) if !(i in side(last)))
+                    last=get(at,(basis.interfaces[b],minmax(v,third)...),0)
+                    last==0 && return :rim
+                    last==b && return :line
+                    basis.port[last]==0 || return :port
+                    basis.triangles[2,last]==0 && return :wall
+                    t=basis.triangles[1,last]==t ? basis.triangles[2,last] : basis.triangles[1,last]
+                end
+            end
+            :line in limits || all(==(:wall),limits) || continue
+            @warn "Metal beyond the end of port $p at ($(mesh.vertices[1,v]), $(mesh.vertices[2,v])) on interface " *
+                "$(basis.interfaces[b]) short-circuits the port. A port has to reach from rim to rim of the metal, " *
+                "and at a wall it has to cover all the metal that touches the wall."
+            break
+        end
+    end
+end
+
+# Coordinates that are rounded to a few digits leave gaps where metal is meant to be joined and
+# bridges where it is meant to be cut. Look for places of the rim that nearly touch each other, or
+# a wall with a contact, although the way along the rim is long.
+function _planar_warn_near_misses(stack,mesh,edges,wall_contacts)
+    v=mesh.vertices;point(i)=(v[1,i],v[2,i]);side(a,b)=hypot(v[1,a]-v[1,b],v[2,a]-v[2,b])
+    rounding=64eps(Float64)*max(stack.a,stack.b)
+    for level in unique(mesh.interfaces)
+        rim=[(a,b,only(faces)) for ((l,a,b),faces) in edges if l==level && length(faces)==1]
+        next=Dict{Int,Vector{Int}}()
+        for (a,b,_) in rim
+            push!(get!(next,a,Int[]),b);push!(get!(next,b,Int[]),a)
+        end
+        function joined(start,limit,arrived)
+            way=Dict(start=>0.);open=[start]
+            while !isempty(open)
+                p=pop!(open);arrived(p) && return true
+                for q in next[p]
+                    length=way[p]+side(p,q)
+                    length<=limit && length<get(way,q,Inf) && (way[q]=length;push!(open,q))
+                end
+            end
+            false
+        end
+        order=sort!(collect(keys(next));by=i->v[1,i]);x=v[1,order];closest=Inf;place=nothing
+        for (a,b,t) in rim
+            reach=1e-3side(a,b);lo,hi=minmax(v[1,a],v[1,b])
+            for k in searchsortedfirst(x,lo-reach):searchsortedlast(x,hi+reach)
+                i=order[k];(i==a || i==b) && continue
+                d=_planar_conformal_segment_distance(point(i)...,point(a),point(b))
+                d<min(reach,closest) && !joined(i,100d,in((a,b))) && ((closest,place)=(d,(i,a,b,t)))
+            end
+        end
+        if place!==nothing
+            i,a,b,t=place;c=only(j for j in view(mesh.triangles,:,t) if j!=a && j!=b)
+            metal=_planar_tri_orientation(v,a,b,c)*_planar_tri_orientation(v,a,b,i)>0
+            @warn "The metal on interface $level is only $closest m " * (metal ? "wide" : "away from other metal") *
+                " at $(point(i)). " * (metal ? "If it is meant to be cut there, let the void reach beyond the rim." :
+                "If both are meant to be joined, let the polygons overlap.")
+        end
+        for contact in wall_contacts
+            contact.interface==level || continue
+            dim=contact.wall in (:west,:east) ? 1 : 2;lo,hi=contact.span
+            wall=contact.wall in (:west,:south) ? 0. : dim==1 ? stack.a : stack.b
+            touches(i)=abs(v[dim,i]-wall)<=rounding
+            for (a,b,_) in rim,i in (a,b)
+                d=abs(v[dim,i]-wall)
+                rounding<d<1e-3side(a,b) && lo-d<=v[3-dim,i]<=hi+d && !joined(i,100d,touches) || continue
+                @warn "The metal on interface $level ends $d m before the $(contact.wall) wall at $(point(i)) and is " *
+                    "not connected to it. If it is meant to touch the wall, move its rim there."
+                break
+            end
+        end
+    end
+end
+
 function PlanarConformalProblem(stack::PlanarStackup,mesh::PlanarConformalMesh,
         ports::AbstractVector{PlanarConformalPort};sidewalls::SidewallKind=WALL_PEC,
         wall_contacts::AbstractVector{PlanarConformalPort}=PlanarConformalPort[],
@@ -271,7 +360,9 @@ function PlanarConformalProblem(stack::PlanarStackup,mesh::PlanarConformalMesh,
     end
     for (p,port) in enumerate(ports)
         selected=findall(==(p),assignment)
-        isempty(selected) && throw(ArgumentError("conformal port $p has no boundary edges"))
+        isempty(selected) && throw(ArgumentError(port.wall===:internal ?
+            "no sides of triangles lie on the line of conformal port $p" :
+            "no metal touches the $(port.wall) wall within the span of conformal port $p"))
         abs(sum(widths[selected])-(port.span[2]-port.span[1]))<=
             64eps(Float64)*length(selected)*max(stack.a,stack.b) ||
             throw(ArgumentError("conformal port $p span is not completely covered by conductor"))
@@ -280,7 +371,10 @@ function PlanarConformalProblem(stack::PlanarStackup,mesh::PlanarConformalMesh,
     for b in 1:nb
         em[:,b].=be[b];tm[:,b].=bt[b]
     end
-    PlanarConformalProblem(stack,mesh,collect(ports),sidewalls,_PlanarConformalBasis(em,tm,levels,widths,assignment,senses),collect(wall_contacts))
+    basis=_PlanarConformalBasis(em,tm,levels,widths,assignment,senses)
+    _planar_warn_shorted_ports(mesh,basis,ports)
+    _planar_warn_near_misses(stack,mesh,edges,wall_contacts)
+    PlanarConformalProblem(stack,mesh,collect(ports),sidewalls,basis,collect(wall_contacts))
 end
 
 @inline function _planar_conformal_half_values(prob,b,half)
@@ -420,10 +514,14 @@ end
 # is left out, because a few small ones hardly change the result. Those at a
 # port always count: the charges on its two sides cancel in modes that are too
 # coarse, and the current gets far too large.
+# The same happens between two thin triangles side by side, as at a curve with
+# many corners: their charges look alike in modes whose half waves are longer
+# than twice the distance of their centres, and 1.5 times is safe. Such pairs
+# get up to eight times the modes, unless even these would be too few.
 function _planar_conformal_mode_counts(prob)
     v,basis=prob.mesh.vertices,prob.basis
     sides=[maximum(hypot(v[1,t[j]]-v[1,t[mod1(j+1,3)]],v[2,t[j]]-v[2,t[mod1(j+1,3)]]) for j in 1:3) for t in eachcol(prob.mesh.triangles)]
-    cell=isempty(sides) ? Inf : partialsort!(sides,cld(length(sides),10))/sqrt(2)
+    cell=isempty(sides) ? Inf : partialsort!(sides,cld(length(sides),10))/sqrt(2);finest=0
     for p in eachindex(prob.ports)
         # The mean height of the triangles over the edges of the port.
         width,inverse=0.,0.
@@ -431,19 +529,44 @@ function _planar_conformal_mode_counts(prob)
             t==0 && continue
             width+=basis.width[b];inverse+=basis.width[b]^2/2prob.mesh.areas[t]
         end
-        cell=min(cell,width/inverse)
+        width/inverse<cell && ((cell,finest)=(width/inverse,p))
+    end
+    pair=(0.,0.)
+    for (t,u) in eachcol(basis.triangles)
+        u==0 && continue
+        distance=ntuple(d->abs(sum(j->v[d,prob.mesh.triangles[j,t]]-v[d,prob.mesh.triangles[j,u]],1:3))/3,2)
+        pair=max.(pair,distance./sum(abs2,distance))
     end
     # Rounding must not add a mode to a whole number of cells.
-    modes(side)=max(64,ceil(Int,2side/cell-1e-6))
-    modes(prob.stack.a),modes(prob.stack.b)
+    whole(x)=ceil(x-1e-6);sizes=(prob.stack.a,prob.stack.b)
+    counts=max.(64.,whole.(2 .*sizes./cell));needed=max.(counts,whole.(2 .*sizes.*pair./3))
+    enough=3 .*needed.<=32 .*counts;modes=ifelse.(enough,min.(needed,8 .*counts),counts)
+    prod(modes)<=1e8 || throw(ArgumentError("the default would be $(modes[1]) by $(modes[2]) modes, because the triangles " *
+        (finest==0 ? "are" : "at port $finest are") * " only $cell m high. Remove lines and corners of the metal that " *
+        "nearly touch, or lines beside a port or a via, or give mx and my"))
+    if any(needed.>4 .*counts)
+        cause="Thin triangles side by side, as at curves with many corners, need $(Int(needed[1])) by $(Int(needed[2])) modes"
+        remedy="Draw curves with fewer corners, for example with rim_tolerance in build_planar_conformal_layout, or give mx and my."
+        if all(enough)
+            @warn "$cause and much time. $remedy" maxlog=1
+        else
+            @warn "$cause. With the default of $(Int(modes[1])) by $(Int(modes[2])) the currents between them and the " *
+                "metal loss can be far too large. $remedy" maxlog=1
+        end
+    end
+    Int.(modes)
 end
 
 """Exact finite TE/TM Galerkin modal sum for genuine triangular currents.
 `mx,my` are the numbers of box modes along x and y. The default resolves the
 triangles at the ports and nine tenths of the others with two modes per cell,
 where two triangles make a cell, and it is at least 64. Modes that are too
-coarse for the triangles at a port give useless results. Strips and gaps
-narrower than the triangles need more modes. The time grows with `mx*my`.
+coarse for the triangles at a port give useless results. Curves with many
+corners make thin triangles side by side. With too few modes the currents
+between them and the metal loss come out far too large, while Y and S hardly
+change. The default takes up to eight times as many modes for them and warns
+if this is not enough. Strips and gaps narrower than the
+triangles need more modes. The time grows with `mx*my`.
 `surface_zs` is a scalar or one scalar per physical triangle. No Green or
 surface quadrature is used."""
 function assemble_planar_conformal_z(prob::PlanarConformalProblem,freq::Number;

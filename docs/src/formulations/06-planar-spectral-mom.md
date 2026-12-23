@@ -175,6 +175,16 @@ comes out far too large. Strips and gaps that are narrower than the triangles
 need more modes. Mixed problems with a bulk grid take at least these numbers
 and two modes per cell of the grid.
 
+Curves with many corners make thin triangles side by side at the rim. If their
+centres are closer than half of a half wave of every mode, the charges on them
+look alike, and large currents can flow between them without any voltage.
+Y and S hardly notice, but the current maps and the metal loss come out far
+too large. The default therefore also resolves these distances with a margin of
+one third, if up to eight times the modes are enough for it. A warning tells
+when this takes long or when the distances are too small. It is faster to draw
+a curve with fewer corners, or to pass `rim_tolerance` to the layout functions
+below.
+
 `planar_conformal_mesh(polygon; edge_size, interior_size)` triangulates a
 simple concave or convex polygon, then bisects sides that are longer than
 their size. After each bisection the vertices around it are connected again
@@ -260,8 +270,26 @@ acceptance work.
 polygons, explicit void holes, material seams and interior source constraints.
 Its constrained Delaunay triangulation uses the actual vertices and line
 intersections of each interface, and the resulting triangles retain sloped
-boundaries. Metal elsewhere on the interface does not cut the triangles of
-a conductor. Rectangular bulk
+boundaries. Polygons of one metal that overlap or touch become one shape without lines
+inside it, and metal elsewhere on the interface does not cut the triangles of
+a conductor.
+
+With `rim_tolerance`, a length, corners are left out as long as rims and seams
+move by at most this much. The default 0 keeps every corner. For a strip with
+a round pad of 1000 corners, a hundredth of `edge_size` reduced the time for
+one frequency to a fraction of a second, and the metal loss changed by less than
+one per cent. A tolerance that would make rims meet is refused.
+
+The ends of a port have to lie on the rim of the metal. An end that misses it
+by less than a thousandth of `edge_size` and of the length of the port, as after
+rounding coordinates to a few digits, is moved onto it. Metal beyond an end of
+a port short-circuits the port, however narrow it is, and a warning says so.
+Polygons are never moved. Warnings point to gaps and to strips of metal that
+are far narrower than the triangles, because these are usually two polygons
+that were meant to touch or to end at the same line. Ports of the rectangular solver
+also have to span the whole width of the metal.
+
+Rectangular bulk
 contact footprints add physical constraints before refinement. Generated
 contact coordinates preserve a unique polygon or source coordinate within
 one neighboring Float64 value of the lattice calculation. Distinct physical

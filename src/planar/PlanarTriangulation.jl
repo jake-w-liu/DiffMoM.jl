@@ -198,10 +198,11 @@ function _planar_refine!(m::_PlanarTriangulation,he,hi,band,check)
     corners(t)=map(i->m.vertices[i],m.faces[t])
     rim=[(corners(t)[j],corners(t)[mod1(j+1,3)]) for t in eachindex(m.faces) for j in 1:3 if m.neighbors[t][j]==0]
     lengths(t)=(v=corners(t);ntuple(j->hypot(v[j][1]-v[mod1(j+1,3)][1],v[j][2]-v[mod1(j+1,3)][2]),Val(3)))
+    beside(x,a,b)=min(a,b)-band<=x<=max(a,b)+band
     function target(t)
-        0 in m.neighbors[t] && return he
+        (he==hi || 0 in m.neighbors[t]) && return he
         x,y=sum(first,corners(t))/3,sum(last,corners(t))/3
-        any(((a,b),)->_planar_conformal_segment_distance(x,y,a,b)<=band,rim) ? he : hi
+        any(((a,b),)->beside(x,a[1],b[1]) && beside(y,a[2],b[2]) && _planar_conformal_segment_distance(x,y,a,b)<=band,rim) ? he : hi
     end
     function bisect!(t,j)
         check(length(m.vertices)+1,length(m.faces)+(m.neighbors[t][j]==0 ? 1 : 2))

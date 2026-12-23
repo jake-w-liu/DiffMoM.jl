@@ -175,7 +175,8 @@ Vertices in the native source BOX half-cell wall band attach to that wall;
 interior coordinates and caller-owned records remain unchanged.
 Sheets extending beyond the box are clipped exactly. Source edge identities
 remain native; their driven attachment must still lie within the box band.
-`edge_size,interior_size` declare independent physical mesh bounds.
+`edge_size,interior_size` declare independent physical mesh bounds, and
+`rim_tolerance` leaves out corners of curves as in [`planar_conformal_mesh`](@ref).
 
 Via columns retain the supported native uniform-grid footprints and exact
 axial kernels; BAR requires its dedicated adapter. Cell boundaries constrain
@@ -188,7 +189,7 @@ Shared native terminal numbers preserve common voltages; corresponding
 negative terminals supply floating references with balanced total current."""
 function sonnet_conformal_layout(project::SonnetProject;freq::Real=1e9,
         grid=nothing,variables=Dict{String,Float64}(),
-        edge_size::Real,interior_size::Real,edge_band::Real=2edge_size,
+        edge_size::Real,interior_size::Real,edge_band::Real=2edge_size,rim_tolerance::Real=0,
         max_triangles::Integer=100_000,max_bytes::Integer=_default_max_dense_payload_bytes(),
         scalar_files=nothing,scalar_root=dirname(project.source),scalar_outside::Symbol=:reject,
         scalar_max_files::Integer=64,scalar_max_bytes::Integer=8*1024^2,
@@ -453,7 +454,7 @@ function sonnet_conformal_layout(project::SonnetProject;freq::Real=1e9,
         PlanarConformalLayout(bulk,polygons,Int[],String[],Any[])
     else
         build_planar_conformal_layout(stack,polygons,cp;metals,wall_contacts=contacts,clip_to_box=true,
-            bulk_grid=isempty(vias) ? nothing : gr,vias,bulk_ports=bp,edge_size,interior_size,edge_band,max_triangles,max_bytes=max_bytes-reserve)
+            bulk_grid=isempty(vias) ? nothing : gr,vias,bulk_ports=bp,edge_size,interior_size,edge_band,rim_tolerance,max_triangles,max_bytes=max_bytes-reserve)
     end
     _enforce_payload_limit(_checked_payload_sum("native conformal contraction",reserve,
         _planar_conformal_layout_payload(layout),_checked_array_payload_bytes(Float64,3,length(allnumbers),length(unique(allnumbers)))),
@@ -473,17 +474,18 @@ end
 """Solve a native project with genuine sheet polygons and analytic
 triangle/bulk Galerkin reactions. Native calibration requests require
 `calibration` or explicit `raw=true`; gap-plane results retain actual
-current coefficients. `edge_size,interior_size` control physical meshing;
-no sheet grid approximation is introduced."""
+current coefficients. `edge_size,interior_size,rim_tolerance` control physical
+meshing as in [`planar_conformal_mesh`](@ref); no sheet grid approximation is
+introduced."""
 function solve_sonnet_conformal(project::SonnetProject,freq::Real;raw::Bool=false,calibration=nothing,
         grid=nothing,variables=Dict{String,Float64}(),edge_size::Real,interior_size::Real,edge_band::Real=2edge_size,
-        max_triangles::Integer=100_000,max_bytes::Integer=_default_max_dense_payload_bytes(),
+        rim_tolerance::Real=0,max_triangles::Integer=100_000,max_bytes::Integer=_default_max_dense_payload_bytes(),
         scalar_files=nothing,scalar_root=dirname(project.source),scalar_outside::Symbol=:reject,
         scalar_max_files::Integer=64,scalar_max_bytes::Integer=8*1024^2,
         scalar_max_nodes::Integer=100000,scalar_max_line_bytes::Integer=16384,kw...)
     requested=any(r->_sonnet_ieq(r.tokens[1],"OPTIONS") && any(occursin("d",t) for t in r.tokens[2:end]),project.records)
     requested && !raw && calibration===nothing && throw(ArgumentError("native conformal project requests calibration; supply it or explicitly request raw=true"))
-    model=sonnet_conformal_layout(project;freq,grid,variables,edge_size,interior_size,edge_band,max_triangles,max_bytes,
+    model=sonnet_conformal_layout(project;freq,grid,variables,edge_size,interior_size,edge_band,rim_tolerance,max_triangles,max_bytes,
         scalar_files,scalar_root,scalar_outside,scalar_max_files,scalar_max_bytes,scalar_max_nodes,scalar_max_line_bytes)
     n=size(model.contraction,2);nr=size(model.contraction,1)
     reserve=_checked_payload_sum("native conformal contraction",_checked_array_payload_bytes(ComplexF64,8,nr,n),

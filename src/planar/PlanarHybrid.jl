@@ -123,27 +123,11 @@ function _planar_hybrid_cross_metadata(prob,mx,my)
     return (;mg,fxb,fyb,elems,clevels,rlevels,pairs,pairindex,vlay,volay,workspace,nc,nr)
 end
 
-# Default mode counts for both geometries. The steepest corner function of a
-# triangle of area A has the x slope dy/2A, dy being its y extent, so the box
-# width times this slope counts such triangles across the box. With less than
-# one mode for each, the charges of neighbouring triangles look alike and the
-# matrix is singular. Needles are followed up to eight times the mean count.
-# The triangles need at least the modes that they get without the grid, which
-# resolve the ports.
+# Default mode counts for both geometries: two per bulk cell, and as many as
+# the triangles get without the grid.
 function _planar_hybrid_modes(prob::PlanarHybridProblem)
-    mesh=prob.conformal.mesh;n=length(mesh.areas);box=(prob.stack.a,prob.stack.b)
-    cells=(prob.bulk.grid.nx,prob.bulk.grid.ny)
-    n==0 && return 2 .*cells
-    alone=_planar_conformal_mode_counts(prob.conformal)
-    return ntuple(2) do k
-        total=largest=0.
-        for t in 1:n
-            lo,hi=extrema(mesh.vertices[3-k,mesh.triangles[j,t]] for j in 1:3)
-            count=box[k]*(hi-lo)/2mesh.areas[t]
-            total+=count;largest=max(largest,count)
-        end
-        max(2cells[k],alone[k],ceil(Int,clamp(largest,2total/n,8total/n)-1e-6))
-    end
+    cells=2 .*(prob.bulk.grid.nx,prob.bulk.grid.ny)
+    isempty(prob.conformal.mesh.areas) ? cells : max.(cells,_planar_conformal_mode_counts(prob.conformal))
 end
 
 """Exact analytic modal Galerkin matrix including all sheet/via/volume
@@ -151,8 +135,8 @@ cross reactions. The two self blocks retain their established analytic
 assemblers; cross kernels reuse the same TE/TM cascade and axial moments.
 `surface_zs` applies per triangle; `via_sigma`/`volume_sigma` apply to bulk
 levels. No surface, volume or Green quadrature is used. The default mode
-counts `mx,my` are two per bulk cell or per mean triangle, whichever is
-finer, and more for meshes with needle triangles."""
+counts `mx,my` are two per bulk cell, or those of
+[`assemble_planar_conformal_z`](@ref) if they are larger."""
 function assemble_planar_hybrid_z(prob::PlanarHybridProblem,freq::Number;
         mx::Integer=_planar_hybrid_modes(prob)[1],my::Integer=_planar_hybrid_modes(prob)[2],
         surface_zs=0.,via_sigma=Inf,volume_sigma=Inf,

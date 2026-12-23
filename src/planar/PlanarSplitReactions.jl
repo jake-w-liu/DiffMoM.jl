@@ -295,7 +295,8 @@ function _planar_split_currents(S::_PlanarSplitReactions, rhs, weights, rtol, bi
                 relative <= rtol && !(progress && change > 1e-12) && return X, residual
                 progress || throw(ErrorException(
                     "planar currents do not converge: relative voltage residual $relative > $rtol; " *
-                    "the frequency is too low for these cells, or at a box resonance"))
+                    "the frequency is too low for these cells or at a box resonance, or there are " *
+                    "too few modes for thin triangles"))
                 step = Complex{BigFloat}.(solve!(copy(residual)))
                 if scale < 1
                     # The sum of both terms needs all digits.
