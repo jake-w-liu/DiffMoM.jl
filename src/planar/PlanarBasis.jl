@@ -459,7 +459,8 @@ function build_planar_basis(grid::CellGrid, sheets::Vector{SheetLevel},
                     wall === :east ? sheet.mask[nx, idx] :
                     wall === :south ? sheet.mask[idx, 1] : sheet.mask[idx, ny]
                 metal && connections[idx] || throw(ArgumentError(
-                    "port $(ids[idx]) includes unconnected $wall edge $idx"))
+                    "port $(ids[idx]) includes unconnected $wall edge $idx; " *
+                    "draw metal that reaches a wall with connected=true"))
             end
         end
 
