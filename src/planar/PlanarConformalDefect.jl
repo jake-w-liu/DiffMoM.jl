@@ -323,9 +323,8 @@ function solve_planar_conformal_defect(prob::PlanarConformalProblem,freq::Number
         mul!(inner,A,x);inner.-=view(rhs,:,p)
         initial_projected[p]=_planar_projection_voltage_residual(inner,weights,source_norm[p])
         # Arnoldi's recurrence can underestimate the recomputed voltage error
-        # after low-frequency cancellation. Normalize the correction source
-        # so Krylov's absolute machine-precision stop does not truncate a tiny
-        # residual solve. Rounding can need several corrections; bound retries
+        # after low-frequency cancellation. Solve again for the normalized
+        # remainder. Rounding can need several corrections; bound retries
         # by eight and retain the original total iteration limit.
         for retry in 1:8
             isfinite(initial_projected[p]) && initial_projected[p]>tol || break

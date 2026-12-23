@@ -282,7 +282,6 @@ function solve_planar_contracted(prob::PlanarProblem,freq::Number,C::AbstractMat
             source_scale=maximum(abs,rhs)
             isfinite(source_scale) && source_scale>0 || throw(ArgumentError(
                 "physical port $q must have finite nonzero source excitation"))
-            # Krylov also stops at an absolute machine-precision floor.
             # Normalize so that small voltage contracts retain the same
             # relative solve accuracy.
             rhs ./= source_scale

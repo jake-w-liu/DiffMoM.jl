@@ -926,11 +926,12 @@ Base.size(plan::_EquilibratedDenseLUPlan) =
     size(plan.factorization)
 Base.size(plan::_EquilibratedDenseLUPlan, dimension::Integer) =
     size(plan.factorization, dimension)
-Base.:\(plan::_EquilibratedDenseLUPlan, rhs) =
+Base.:\(plan::_EquilibratedDenseLUPlan, rhs::AbstractVecOrMat{<:Number}) =
     _solve_equilibrated_plan(plan, rhs, "equilibrated dense solve")
 LinearAlgebra.issuccess(plan::_EquilibratedDenseLUPlan) =
     issuccess(plan.factorization)
-function LinearAlgebra.ldiv!(plan::_EquilibratedDenseLUPlan, rhs)
+function LinearAlgebra.ldiv!(plan::_EquilibratedDenseLUPlan,
+                             rhs::AbstractVecOrMat{<:Number})
     solution = _solve_equilibrated_plan(
         plan, rhs, "equilibrated dense solve")
     copyto!(rhs, solution)
@@ -1514,11 +1515,12 @@ function _solve_factored_linear_system(
     return _solve_bigfloat_plan(factorization, rhs, label)
 end
 
-Base.:\(plan::_BigFloatDenseLUPlan, rhs) =
+Base.:\(plan::_BigFloatDenseLUPlan, rhs::AbstractVecOrMat{<:Number}) =
     _solve_bigfloat_plan(plan, rhs, "exact dense solve")
 LinearAlgebra.issuccess(plan::_BigFloatDenseLUPlan) =
     issuccess(plan.factorization)
-function LinearAlgebra.ldiv!(plan::_BigFloatDenseLUPlan, rhs)
+function LinearAlgebra.ldiv!(plan::_BigFloatDenseLUPlan,
+                             rhs::AbstractVecOrMat{<:Number})
     solution = _solve_bigfloat_plan(plan, rhs, "exact dense solve")
     copyto!(rhs, solution)
     return rhs
@@ -1719,7 +1721,7 @@ Base.size(factor::_ConditioningFactorization) = size(factor.factorization)
 Base.size(factor::_ConditioningFactorization, dimension::Integer) =
     size(factor.factorization, dimension)
 Base.Matrix(factor::_ConditioningFactorization) = copy(factor.matrix)
-Base.:\(factor::_ConditioningFactorization, rhs) =
+Base.:\(factor::_ConditioningFactorization, rhs::AbstractVecOrMat{<:Number}) =
     _solve_factored_linear_system(
         factor.factorization,
         factor.matrix,
@@ -1734,7 +1736,8 @@ function Base.adjoint(factor::_ConditioningFactorization)
     return _ConditioningFactorization(
         adjoint_factorization, adjoint_matrix)
 end
-LinearAlgebra.ldiv!(factor::_ConditioningFactorization, rhs) =
+LinearAlgebra.ldiv!(factor::_ConditioningFactorization,
+                    rhs::AbstractVecOrMat{<:Number}) =
     _solve_factored_linear_system!(
         rhs,
         factor.factorization,
