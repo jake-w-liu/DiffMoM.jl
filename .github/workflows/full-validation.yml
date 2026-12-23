@@ -39,3 +39,33 @@ jobs:
       - uses: julia-actions/julia-buildpkg@v1
       - name: Run full reference validation
         run: julia --project=. --startup-file=no -e 'using Pkg; Pkg.test(test_args=["full"])'
+
+  lowest:
+    name: Lowest dependency versions
+    if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[full]')
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    env:
+      JULIA_NUM_THREADS: 1
+      JULIA_NUM_PRECOMPILE_TASKS: 1
+      OPENBLAS_NUM_THREADS: 1
+    steps:
+      - uses: actions/checkout@v7
+      - uses: julia-actions/setup-julia@v3
+        with:
+          version: '1.12'
+      - name: Take the lowest versions that Project.toml permits
+        shell: julia --startup-file=no --color=yes {0}
+        run: |
+          using TOML
+          project = TOML.parsefile("Project.toml")
+          for name in keys(project["deps"])
+              isdir(joinpath(Sys.STDLIB, name)) && continue # comes with Julia
+              limits = project["compat"][name]
+              lowest = VersionNumber(strip(first(split(limits, ','))))
+              println(name, ": ", limits, " -> ", lowest)
+              project["compat"][name] = "=$lowest"
+          end
+          open(io -> TOML.print(io, project), "Project.toml", "w")
+      - name: Run the focused suite
+        run: julia --project=. --startup-file=no -e 'using Pkg; Pkg.test()'

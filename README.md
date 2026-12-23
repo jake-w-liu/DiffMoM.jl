@@ -211,6 +211,8 @@ Full validation runs sequential groups in fresh Julia processes to release
 compiler state between groups; any failed group fails the full run.
 GitHub distributes those groups across twelve independent jobs. Every job must
 pass, while a local full run still executes all groups sequentially.
+One more job runs the focused suite on Julia 1.12 with the lowest dependency
+versions that `Project.toml` permits.
 The scientific-kernel, planar, and resource files named `test_focused_*` are
 small substitutes for broader full-mode checks and run only in focused mode.
 The focused optimizer and native-I/O files also run in full mode because

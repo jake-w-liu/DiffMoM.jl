@@ -36,6 +36,7 @@ jobs:
     name: ${{ matrix.file }}
     needs: list
     runs-on: ubuntu-latest
+    timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
