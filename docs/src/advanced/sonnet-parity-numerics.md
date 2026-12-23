@@ -351,9 +351,9 @@ qualification requirements; this benchmark does not certify them.
 
 ### Checked low-frequency dense currents
 
-The checked dense-current solver, owned-precision consumers, resource bounds,
-and their current validation evidence are described in
-[Checked dense currents and numerical bounds](planar-wide-currents.md).
+The checks of the dense solver, its solution at low frequencies and the tests
+are described in
+[Checked planar currents and low frequencies](planar-wide-currents.md).
 
 
 ## Spiral reference equations and empirical scope

@@ -32,9 +32,9 @@ two-sided equilibrated factorization and `basis_scale`; an FFT solve
 retains `operator`. `relative_residuals` are independently recomputed
 voltage residuals after dividing Galerkin rows by their trace measure;
 `galerkin_relative_residuals` also reports the unscaled residual. Dense
-residuals are available for retained and compact dense solutions. Rare
-low-frequency recovery retains owned wider coefficients and may retain a
-factorization of the original matrix with unit `basis_scale`."""
+residuals are available for retained and compact dense solutions. At low
+frequencies the coefficients can have the type `Complex{BigFloat}`, see
+[`solve_planar`](@ref)."""
 struct PlanarSourceResult{F,O,T<:Complex}
     problem::PlanarProblem
     freq::ComplexF64
@@ -131,19 +131,6 @@ function _planar_contracted_rhs!(rhs,prob,C,q)
     return rhs
 end
 
-# Account for the source's owned wide currents and, after direct recovery,
-# its independently retained original-matrix factorization and pivot vector.
-function _planar_source_wide_payload(X,F)
-    bits=_planar_current_precision(X)
-    currents=_checked_array_payload_bytes(UInt8,_planar_wide_complex_payload(bits),size(X)...)
-    factor=eltype(F.factors)===ComplexF64 ? 0 :
-        _checked_payload_sum("owned wide source factor",
-            _checked_array_payload_bytes(UInt8,_planar_wide_complex_payload(
-                _planar_current_precision(F.factors)),size(F.factors)...),
-            _checked_array_payload_bytes(Int,length(F.ipiv)))
-    _checked_payload_sum("owned wide source result",currents,factor)
-end
-
 function _planar_source_y(prob,C,X)
     n=size(C,2);Y=zeros(ComplexF64,n,n)
     if eltype(X)!==ComplexF64
@@ -173,75 +160,6 @@ function _planar_source_y(prob,C,X)
         end
     end
     return Y
-end
-
-@inline function _planar_source_compensated_add(high,low,a,b)
-    product=a*b;total=high+product;recovered=total-high
-    error=fma(a,b,-product)+(high-(total-recovered))+(product-recovered)
-    return total,low+error
-end
-
-function _planar_source_compensated_residual!(buffer,rhs,Z,x,imaginary)
-    if imaginary && all(z->iszero(real(z)),x) && all(z->iszero(imag(z)),rhs)
-        fill!(buffer,0)
-        for j in axes(Z,2),i in axes(Z,1)
-            high,low=_planar_source_compensated_add(real(buffer[i]),imag(buffer[i]),-imag(Z[i,j]),imag(x[j]))
-            buffer[i]=complex(high,low)
-        end
-        for i in eachindex(buffer,rhs)
-            high,low=_planar_source_compensated_add(real(buffer[i]),imag(buffer[i]),-real(rhs[i]),1.)
-            buffer[i]=complex(high+low,0.)
-        end
-    else
-        for i in axes(Z,1)
-            real_high=0.;real_low=0.;imag_high=0.;imag_low=0.
-            for j in axes(Z,2)
-                a=real(Z[i,j]);b=imag(Z[i,j]);c=real(x[j]);d=imag(x[j])
-                real_high,real_low=_planar_source_compensated_add(real_high,real_low,a,c)
-                real_high,real_low=_planar_source_compensated_add(real_high,real_low,-b,d)
-                imag_high,imag_low=_planar_source_compensated_add(imag_high,imag_low,a,d)
-                imag_high,imag_low=_planar_source_compensated_add(imag_high,imag_low,b,c)
-            end
-            real_high,real_low=_planar_source_compensated_add(real_high,real_low,-real(rhs[i]),1.)
-            imag_high,imag_low=_planar_source_compensated_add(imag_high,imag_low,-imag(rhs[i]),1.)
-            buffer[i]=complex(real_high+real_low,imag_high+imag_low)
-        end
-    end
-    return buffer
-end
-
-# Two reusable vectors fit the existing four-vector dense-source reservation.
-# Preserve the returned column until both residual measures improve. Acceptance
-# continues to use the original ordinary full-matrix voltage residual.
-function _planar_dense_source_refine!(X,rhs,residual,weights,Z,F,scale,C,prob,rtol,voltage,galerkin)
-    any(v->isfinite(v) && v>rtol,voltage) || return nothing
-    imaginary=all(z->iszero(real(z)),Z)
-    trial=similar(rhs);carry=similar(rhs)
-    weighted_norm(values)=norm((values[k]/weights[k] for k in eachindex(values,weights)))
-    for port in axes(X,2)
-        isfinite(voltage[port]) && voltage[port]>rtol || continue
-        _planar_contracted_rhs!(rhs,prob,C,port)
-        source_norm=weighted_norm(rhs)
-        column=view(X,:,port);copyto!(trial,column);fill!(carry,0)
-        _planar_source_compensated_residual!(residual,rhs,Z,trial,imaginary)
-        previous=weighted_norm(residual)/source_norm;best=previous
-        # Each correction is quadratic; this bounds refinement by the
-        # cubic direct factorization cost and still stops on nonprogress.
-        for iteration in 1:size(Z,1)
-            residual .*= scale;ldiv!(F,residual);residual .*= scale
-            _planar_projection_compensated_update!(trial,residual,-1.,carry)
-            vr,gr=_planar_source_residuals!(residual,rhs,weights,Z,trial)
-            _planar_source_compensated_residual!(residual,rhs,Z,trial,imaginary)
-            accurate=weighted_norm(residual)/source_norm
-            isfinite(accurate) && accurate<previous || break
-            if isfinite(vr) && vr<voltage[port] && accurate<best
-                copyto!(column,trial);voltage[port]=vr;galerkin[port]=gr;best=accurate
-            end
-            voltage[port]<=rtol && break
-            previous=accurate
-        end
-    end
-    return nothing
 end
 
 @inline function _planar_source_residuals!(residual,rhs,weights,A,x)
@@ -322,7 +240,7 @@ function solve_planar_contracted(prob::PlanarProblem,freq::Number,C::AbstractMat
     rhs=zeros(ComplexF64,nb);residual=similar(rhs)
     iterations=zeros(Int,n);voltage_residuals=Float64[];galerkin_residuals=Float64[]
     Z=nothing;F=nothing;A=nothing
-    method===:auto && (method=_planar_dense_method(prob,BigInt(max_bytes)-common-
+    method===:auto && (method=_planar_dense_method(prob,freq,BigInt(max_bytes)-common-
         _checked_array_payload_bytes(ComplexF64,nb,nb,2);kw...))
     if method!==:ufft
         compact_components=!retain_matrix && method===:dense
@@ -349,46 +267,16 @@ function solve_planar_contracted(prob::PlanarProblem,freq::Number,C::AbstractMat
         end
         ldiv!(F,X)
         X .*= scale
-        initial_factor=F
-        X,voltage_residuals,F=_planar_dense_checked_currents(X,original,F,prob,work,max_bytes;
-            contracts=stored,basis_scale=scale,rtol=tolerance)
-        # A wide recovery factors the original physical matrix, without the
-        # two-sided scaling used by the initial Float64 factorization.
-        F===initial_factor || fill!(scale,1.)
+        X,voltage_residuals,galerkin_residuals=_planar_dense_checked_currents(X,original,F,prob,omega,
+            work,max_bytes;contracts=stored,scale,rtol=tolerance,kw...)
         Z=retain_matrix ? original : nothing
-        if eltype(X)===ComplexF64
-            for q in 1:n
-                _planar_contracted_rhs!(rhs,prob,stored,q)
-                _planar_source_compensated_residual!(residual,rhs,original,view(X,:,q),false)
-                push!(galerkin_residuals,norm(residual)/norm(rhs))
-            end
-        else
-            bits=_planar_current_precision(X)
-            _enforce_payload_limit(_checked_payload_sum("wide source residual reporting",work,
-                _planar_source_wide_payload(X,F),
-                # Read-only component references share the solved scalars.
-                _checked_array_payload_bytes(UInt8,2sizeof(BigFloat),nb,n),
-                _checked_array_payload_bytes(ComplexF64,2,nb,n),
-                _checked_array_payload_bytes(UInt8,_planar_wide_scalar_payload(bits),4)),
-                max_bytes,"wide source residual reporting","max_bytes")
-            parts=(re=map(real,X),im=map(imag,X));scratch=_planar_wide_dot_scratch(bits)
-            sources=Matrix{ComplexF64}(undef,nb,n);errors=similar(sources)
-            for q in 1:n
-                _planar_contracted_rhs!(view(sources,:,q),prob,stored,q)
-            end
-            for q in 1:n
-                voltage_residuals[q]=_planar_wide_physical_residual!(view(errors,:,q:q),original,
-                    (re=view(parts.re,:,q:q),im=view(parts.im,:,q:q)),
-                    view(sources,:,q:q),weights,scratch)
-                push!(galerkin_residuals,norm(view(errors,:,q))/norm(view(sources,:,q)))
-            end
-        end
     else
         A=planar_ufft_operator(prob,freq;max_bytes=max_bytes-work,kw...)
         spare=max_bytes-work-_planar_fft_layout(prob,false;kw...).payload
         M,(N,kept)=precondition ? (Diagonal(scale),
             _planar_ufft_preconditioner(prob,A,omega,weights,spare)) : (I,(I,0))
         ceiling=max_memory===nothing && restart ? _planar_krylov_ceiling(nb,Int(mem),spare-kept) : mem
+        change=0.
         for q in 1:n
             _planar_contracted_rhs!(rhs,prob,stored,q)
             source_scale=maximum(abs,rhs)
@@ -404,16 +292,11 @@ function solve_planar_contracted(prob::PlanarProblem,freq::Number,C::AbstractMat
             _planar_contracted_rhs!(rhs,prob,stored,q)
             vr,gr=_planar_source_residuals!(residual,rhs,weights,A,x)
             _planar_ufft_gate(A,x,weights,norm(rhs./weights),vr,rtol,"contracted FFT port $q",count)
+            change=max(change,_planar_ufft_rounding_error(A,x,rhs,.-residual.*weights,M,N,weights))
             X[:,q].=x;iterations[q]=count
             push!(voltage_residuals,vr);push!(galerkin_residuals,gr)
         end
-    end
-    if eltype(X)!==ComplexF64
-        bits=_planar_current_precision(X)
-        _enforce_payload_limit(_checked_payload_sum("wide source terminal extraction",work,
-            _planar_source_wide_payload(X,F),
-            _checked_array_payload_bytes(UInt8,_planar_wide_scalar_payload(bits),4)),
-            max_bytes,"wide source terminal extraction","max_bytes")
+        _planar_warn_rounding(change,freq,_PLANAR_UFFT_REMEDY)
     end
     Y=_planar_source_y(prob,stored,X);S=planar_y_to_s(Y,refs)
     raw=PlanarSourceResult(prob,ComplexF64(freq),omega,stored,refs,Z,F,A,scale,

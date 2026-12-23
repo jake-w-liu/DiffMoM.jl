@@ -70,7 +70,7 @@ solve.
   - [Debugging Playbook](advanced/04-debugging-playbook.md)
   - [Sonnet Parity Ledger](advanced/sonnet-parity.md)
   - [Sonnet Parity — Numerics](advanced/sonnet-parity-numerics.md)
-  - [Checked Planar Currents and Numerical Bounds](advanced/planar-wide-currents.md)
+  - [Checked Planar Currents and Low Frequencies](advanced/planar-wide-currents.md)
   - [Planar TOML Projects](advanced/planar-projects.md)
   - [Planar Fabrication Artwork](advanced/planar-artwork.md)
 - **Tutorials**

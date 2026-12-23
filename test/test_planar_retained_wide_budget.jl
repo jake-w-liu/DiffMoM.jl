@@ -49,13 +49,13 @@ end
         _materials=true,_details=true)
     @test planar_basis_count(model.problem.basis)==26
     options=(mx=12,my=12,surface_zs=model.sheet_zs,via_sigma=model.via_sigma)
-    # At 1 Hz the reactions of the current loops vanish in the rounding of
-    # the charges, so that the solution needs wide factors.
-    raw=solve_planar(model.problem,1.;options...,retain_matrix=false,max_bytes=2*1024^2)
+    # At 1 kHz the reactions of the current loops vanish in the rounding of
+    # the charges, so that the solution needs currents with more digits.
+    frequency=1e3
+    raw=solve_planar(model.problem,frequency;options...,retain_matrix=false,max_bytes=2^18)
     @test eltype(raw.currents)===Complex{BigFloat}
-    @test eltype(raw.lu_fact.factors)===Complex{BigFloat}
     expected=array_payload(raw_arrays(raw))
-    @test expected>100_000
+    @test expected>sum(Base.summarysize,(raw.lu_fact.factors,ComplexF64.(raw.currents)))
     @test DiffMoM._subdivision_retained_payload(raw)==expected
     @test DiffMoM._sonnet_retained_solve_payload(raw)==expected
     @test DiffMoM._subdivision_retained_payload(raw.problem)==0
@@ -66,22 +66,22 @@ end
     plan=PlanarSubdivision(PlanarCircuit(2,[1,2]),fill(model.problem,count),
         [[1,2] for _ in 1:count])
     part_keywords=fill(options,count)
-    # Before the fix, this accepted 2 MiB while retaining over 2.5 MiB of
-    # wide factors/currents alone. All numerical systems have only 26 rows.
-    @test_throws ArgumentError solve_planar_subdivision(plan,1.;
-        retain_results=true,part_keywords,max_bytes=2*1024^2)
-    result=solve_planar_subdivision(plan,1.;retain_results=true,part_keywords,
-        max_bytes=4*1024^2)
+    # Each part fits this limit, but not together with the results of the others.
+    limit=2^18+(count-1)*expected÷2
+    @test_throws ArgumentError solve_planar_subdivision(plan,frequency;
+        retain_results=true,part_keywords,max_bytes=limit)
+    result=solve_planar_subdivision(plan,frequency;retain_results=true,part_keywords,
+        max_bytes=4limit)
     @test length(result.results)==count
     @test all(r->eltype(r.currents)===Complex{BigFloat},result.results)
     retained=array_payload(Iterators.flatten(raw_arrays(r) for r in result.results))+
         sizeof(result.results)
-    @test 2*1024^2<retained<4*1024^2
+    @test count*expected<=retained<4limit
     @test DiffMoM._subdivision_retained_payload(result.results)==retained
-    # Retaining coefficients must change only resource use. At 1 Hz this
-    # fixture has nearly singular Y, so compare the same
-    # circuit path rather than round-tripping its admittance through S.
-    control=solve_planar_subdivision(plan,1.;part_keywords,max_bytes=2*1024^2)
+    # Retaining coefficients must change only resource use. This fixture has
+    # a nearly singular Y, so compare the same circuit path rather than
+    # round-tripping its admittance through S.
+    control=solve_planar_subdivision(plan,frequency;part_keywords,max_bytes=limit)
     @test result.y≈control.y rtol=1e-12
     @test result.s≈control.s rtol=1e-12
 end

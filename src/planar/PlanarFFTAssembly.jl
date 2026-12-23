@@ -216,11 +216,14 @@ function assemble_planar_z_ufft(prob::PlanarProblem,freq::Number;
     return Z
 end
 
-# Assembly for `method=:auto`. Both give the same matrix. The modal sum costs
+# Assembly for `method=:auto`. Both give the same matrix, but the transforms mix
+# real and imaginary parts in their rounding, which destroys a small complex step
+# of the frequency. The modal sum costs
 # operations for every pair of unknowns and mode, the lattice kernels for
 # every pair of groups and mode; measured times are equal at about 16
 # unknowns per group.
-function _planar_dense_method(prob::PlanarProblem,available::Integer;kw...)
+function _planar_dense_method(prob::PlanarProblem,freq::Number,available::Integer;kw...)
+    isreal(freq) || return :dense
     layout=_planar_fft_layout(prob,true;_fold_dense=true,kw...)
     return planar_basis_count(prob.basis)>16length(layout.group_keys) &&
         layout.payload<=available ? :dense_fft : :dense

@@ -41,6 +41,7 @@ const FULL_REFERENCE_BEFORE_CORE = [
     "test_planar_sonnet_array_loss.jl",
     "test_planar_sonnet_endpoints.jl",
     "test_planar_wide_currents.jl",
+    "test_planar_low_frequency.jl",
     "test_planar_contracted_source_accuracy.jl",
     "test_planar_radiation_range.jl",
     "test_planar_current_types.jl",

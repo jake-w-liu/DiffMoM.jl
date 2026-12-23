@@ -224,49 +224,7 @@ end
     ccall((:mpfr_div,_planar_mpfr_library),Cint,(Ref{BigFloat},Ref{BigFloat},Ref{BigFloat},Cint),out,a,b,_planar_mpfr_nearest)
     out
 end
-function _planar_wide_current_parts(x,bits=_planar_current_precision(x))
-    re=Matrix{BigFloat}(undef,size(x));im=similar(re)
-    for i in eachindex(x)
-        re[i]=BigFloat(real(x[i]);precision=bits);im[i]=BigFloat(imag(x[i]);precision=bits)
-    end
-    (re=re,im=im)
-end
 _planar_wide_dot_scratch(bits)=ntuple(_->BigFloat(0.;precision=bits),4)
-function _planar_wide_physical_residual!(out,Z,parts,rhs,weights,scratch)
-    real_sum,imag_sum,coefficient,product=scratch
-    maximum_relative=0.
-    for q in axes(rhs,2)
-        residual_norm=0.;source_norm=0.
-        for i in axes(rhs,1)
-            _planar_wide_set!(real_sum,-real(rhs[i,q]));_planar_wide_set!(imag_sum,-imag(rhs[i,q]))
-            for j in axes(Z,2)
-                z=Z[i,j]
-                _planar_wide_set!(coefficient,real(z));_planar_wide_mul!(product,coefficient,parts.re[j,q]);_planar_wide_add!(real_sum,real_sum,product)
-                _planar_wide_set!(coefficient,-imag(z));_planar_wide_mul!(product,coefficient,parts.im[j,q]);_planar_wide_add!(real_sum,real_sum,product)
-                _planar_wide_set!(coefficient,imag(z));_planar_wide_mul!(product,coefficient,parts.re[j,q]);_planar_wide_add!(imag_sum,imag_sum,product)
-                _planar_wide_set!(coefficient,real(z));_planar_wide_mul!(product,coefficient,parts.im[j,q]);_planar_wide_add!(imag_sum,imag_sum,product)
-            end
-            value=complex(Float64(real_sum),Float64(imag_sum));out[i,q]=value
-            # Normalize before narrowing, preserving a subnormal physical reaction.
-            _planar_wide_set!(coefficient,weights[i])
-            _planar_wide_div!(product,real_sum,coefficient);weighted_real=Float64(product)
-            _planar_wide_div!(product,imag_sum,coefficient);weighted_imag=Float64(product)
-            residual_norm=hypot(residual_norm,hypot(weighted_real,weighted_imag))
-            source_norm=hypot(source_norm,abs(rhs[i,q])/weights[i])
-        end
-        maximum_relative=max(maximum_relative,residual_norm/source_norm)
-    end
-    maximum_relative
-end
-function _planar_wide_current_update!(parts,correction,scratch)
-    coefficient=scratch[3]
-    for i in eachindex(correction)
-        _planar_wide_set!(coefficient,real(correction[i]));_planar_wide_sub!(parts.re[i],parts.re[i],coefficient)
-        _planar_wide_set!(coefficient,imag(correction[i]));_planar_wide_sub!(parts.im[i],parts.im[i],coefficient)
-    end
-    parts
-end
-
 # Two Float64 significands cover a product; summation adds at most the
 # binary digit count of similarly scaled terms. Round to complete machine limbs.
 # This is an initial working precision, with acceptance checked independently
@@ -279,6 +237,7 @@ function _planar_dense_current_precision(nterms::Integer)
 end
 const _PLANAR_DENSE_CURRENT_BITS=_planar_dense_current_precision(0)
 const _PLANAR_DENSE_VOLTAGE_RTOL=1e-9
+const _PLANAR_DENSE_CURRENT_RTOL=1e-6
 # The MPFR custom interface reports significand storage for the loaded library.
 # Derive the remaining object cost from Julia's public representation measure;
 # no per-call BigFloat allocation is needed for a payload calculation.
@@ -308,13 +267,72 @@ function _planar_dense_source_rhs!(rhs,prob)
     end
     rhs
 end
-function _planar_dense_checked_currents(X,Z,F,prob,reserved,max_bytes;
-        contracts=nothing,basis_scale=nothing,rtol=_PLANAR_DENSE_VOLTAGE_RTOL)
-    nb,np=size(X);bits=_planar_dense_current_precision(nb)
-    ordinary_bytes=_checked_payload_sum("dense physical residual",
-        _checked_array_payload_bytes(ComplexF64,nb,np),
-        _checked_array_payload_bytes(ComplexF64,nb),_checked_array_payload_bytes(Float64,nb))
-    _enforce_payload_limit(_checked_payload_sum("dense physical solve",reserved,ordinary_bytes),max_bytes,"dense physical solve","max_bytes")
+# Sources, residual and weights of the check below
+_planar_dense_check_bytes(nb,np)=_checked_payload_sum("dense physical workspace",
+    _checked_array_payload_bytes(ComplexF64,nb,np),_checked_array_payload_bytes(ComplexF64,nb,4),
+    _checked_array_payload_bytes(Float64,nb,2))
+# LU factors of Z. Currents in vias and thick metal have other units than those in
+# sheets, so that the pivots are chosen in the balanced matrix. The scales are
+# powers of two, which add no rounding.
+function _planar_balanced_lu!(Z,weights)
+    scale=exp2.(round.(log2.(weights./first(weights))))
+    all(isone,scale) && return lu!(Z)
+    Z./=scale.*transpose(scale)
+    F=lu!(Z);rows=scale[F.p]
+    for j in axes(Z,2),i in axes(Z,1)
+        F.factors[i,j]*=i<=j ? rows[i]*scale[j] : rows[i]/rows[j]
+    end
+    return F
+end
+# Relative change of the currents X by rounding errors of a matrix with the factors
+# F, up to eps*|L|*|U| in size. At low frequencies it is large in loops, where a small
+# voltage drives a large current. The voltages and the currents of the ports do not
+# show it. The factors may belong to currents X./scale.
+function _planar_rounding_error(F,X;weights=true,scale=true)
+    A=F.factors;n=size(A,1);largest=0.
+    work=Vector{ComplexF64}(undef,n);bound=Vector{Float64}(undef,n)
+    magnitude(z)=abs(real(z))+abs(imag(z))
+    for x in eachcol(X)
+        work.=x./scale;fill!(bound,0)
+        @inbounds for j in 1:n  # |U|*|x|
+            current=abs(work[j])
+            @simd for i in 1:j
+                bound[i]+=magnitude(A[i,j])*current
+            end
+        end
+        @inbounds for j in n:-1:1  # |L| times this
+            voltage=bound[j]
+            @simd for i in j+1:n
+                bound[i]+=magnitude(A[i,j])*voltage
+            end
+        end
+        for i in eachindex(work)  # signs without a pattern
+            work[i]=isodd(count_ones(0x9e3779b97f4a7c15*i)) ? eps()*bound[i] : -eps()*bound[i]
+        end
+        ldiv!(LinearAlgebra.UnitLowerTriangular(A),work);ldiv!(LinearAlgebra.UpperTriangular(A),work)
+        work.*=scale.*weights;change=norm(work)
+        work.=x.*weights;largest=max(largest,change/norm(work))
+    end
+    return largest
+end
+# For the solvers that cannot compute the currents from the two parts of the matrix
+function _planar_warn_rounding(change,freq,remedy)
+    change<=1e-3 && return nothing
+    limit=round(real(freq)*sqrt(change/1e-3);sigdigits=2)
+    @warn "The cells are small for this frequency: rounding errors change the currents around loops, " *
+        "and inductances, by a part of about $(round(change;sigdigits=1)). It falls with the square " *
+        "of the frequency and is below 1e-3 above about $limit Hz. $remedy"
+    return nothing
+end
+# The currents and their residuals, relative to the source: of the voltages and of
+# the unweighted equations. Where the stored matrix Z has too few digits, the
+# currents are computed anew from its two parts (see PlanarSplitReactions.jl).
+# F holds the factors of Z, or of scale.*Z.*transpose(scale).
+function _planar_dense_checked_currents(X,Z,F,prob,omega,reserved,max_bytes;
+        contracts=nothing,scale=true,rtol=_PLANAR_DENSE_VOLTAGE_RTOL,options...)
+    nb,np=size(X)
+    reserved=_checked_payload_sum("dense physical solve",reserved,_planar_dense_check_bytes(nb,np))
+    _enforce_payload_limit(reserved,max_bytes,"dense physical solve","max_bytes")
     rhs=similar(X)
     if contracts===nothing
         _planar_dense_source_rhs!(rhs,prob)
@@ -325,197 +343,17 @@ function _planar_dense_checked_currents(X,Z,F,prob,reserved,max_bytes;
     end
     weights=Float64[_planar_port_weight(prob.basis,b) for b in 1:nb]
     all(w->isfinite(w) && w>0,weights) || throw(ArgumentError("source basis has invalid physical trace measures"))
-    work=Vector{ComplexF64}(undef,nb);errors=Vector{Float64}(undef,np)
-    for q in 1:np
-        _planar_source_compensated_residual!(work,view(rhs,:,q),Z,view(X,:,q),false)
-        numerator=0.;denominator=0.
-        for b in 1:nb
-            numerator=hypot(numerator,abs(work[b])/weights[b])
-            denominator=hypot(denominator,abs(rhs[b,q])/weights[b])
-        end
-        errors[q]=numerator/denominator
+    relative(r,q)=(norm(r[b]/weights[b] for b in 1:nb)/norm(rhs[b,q]/weights[b] for b in 1:nb),
+        norm(r)/norm(view(rhs,:,q)))
+    work=Vector{ComplexF64}(undef,nb);total=Matrix{Float64}(undef,nb,4)
+    residuals=[relative(_planar_double_residual!(work,Z,view(X,:,q),view(rhs,:,q),total),q) for q in 1:np]
+    if !(all(<=(rtol),first.(residuals)) && _planar_rounding_error(F,X;weights,scale)<=_PLANAR_DENSE_CURRENT_RTOL)
+        split=_planar_split_reactions(prob,omega;max_bytes,options...,
+            reserved=_checked_payload_sum("planar split solve",reserved,_planar_split_solve_bytes(nb,np)))
+        X,left=_planar_split_currents(split,rhs,weights,rtol,_planar_dense_current_precision(nb))
+        residuals=[relative(view(left,:,q),q) for q in 1:np]
     end
-    all(e->isfinite(e) && e<=rtol,errors) && return X,errors,F
-    scalarbytes=_planar_wide_scalar_payload(bits)
-    wide_bytes=_checked_payload_sum("dense wide current recovery",ordinary_bytes,
-        _checked_array_payload_bytes(UInt8,scalarbytes,2,nb,np),
-        _checked_array_payload_bytes(UInt8,scalarbytes,4),
-        _checked_array_payload_bytes(ComplexF64,nb,np),
-        # The separate real/imaginary reference arrays and returned complex
-        # reference array can coexist while sharing the same scalar data.
-        _checked_array_payload_bytes(UInt8,2sizeof(BigFloat)+sizeof(Complex{BigFloat}),nb,np))
-    _enforce_payload_limit(_checked_payload_sum("dense wide current solve",reserved,wide_bytes),max_bytes,"dense wide current solve","max_bytes")
-    parts=_planar_wide_current_parts(X,bits);scratch=_planar_wide_dot_scratch(bits)
-    correction=similar(rhs)
-    relative=Inf
-    previous=Inf
-    # Each correction costs O(nb^2). A dimension-derived cap keeps total
-    # refinement work O(nb^3), the same order as the direct recovery below.
-    # Stop earlier when the original physical residual ceases to decrease.
-    for iteration in 0:nb
-        relative=_planar_wide_physical_residual!(correction,Z,parts,rhs,weights,scratch)
-        isfinite(relative) && relative<=rtol && break
-        (iteration==nb || !isfinite(relative) || relative>=previous) && break
-        previous=relative
-        all(isfinite,correction) || throw(ArgumentError("dense physical correction is outside finite Float64 range"))
-        basis_scale===nothing || (correction .*= basis_scale)
-        ldiv!(F,correction)
-        basis_scale===nothing || (correction .*= basis_scale)
-        all(isfinite,correction) || throw(ArgumentError("dense physical current correction is outside finite Float64 range"))
-        _planar_wide_current_update!(parts,correction,scratch)
-    end
-    if !(isfinite(relative) && relative<=rtol)
-        return _planar_dense_wide_factor_currents(Z,rhs,weights,reserved,wide_bytes,max_bytes;rtol)
-    end
-    currents=complex.(parts.re,parts.im)
-    # Stored wide coefficients have owned precision. No global precision
-    # change occurs in the residual or update loops.
-    fill!(errors,relative)
-    currents,errors,F
-end
-# A reusable complex arithmetic workspace: two products, two multiplication
-# temporaries, denominator, two division numerators and the pivot norm.
-const _planar_wide_factor_scratch_roles=(
-    :product_re,:product_im,:t1,:t2,:denominator,:numerator_re,:numerator_im,:pivot_norm)
-_planar_wide_factor_scratch(bits)=ntuple(
-    _->BigFloat(0.;precision=bits),length(_planar_wide_factor_scratch_roles))
-@inline function _planar_wide_set!(out::BigFloat,x::BigFloat)
-    ccall((:mpfr_set,_planar_mpfr_library),Cint,
-        (Ref{BigFloat},Ref{BigFloat},Cint),out,x,_planar_mpfr_nearest)
-    out
-end
-function _planar_wide_complex_product!(re,im,a,b,scratch)
-    t1,t2=scratch[3],scratch[4]
-    _planar_wide_mul!(t1,real(a),real(b));_planar_wide_mul!(t2,imag(a),imag(b))
-    _planar_wide_sub!(re,t1,t2)
-    _planar_wide_mul!(t1,real(a),imag(b));_planar_wide_mul!(t2,imag(a),real(b))
-    _planar_wide_add!(im,t1,t2)
-    nothing
-end
-function _planar_wide_complex_divide!(target,source,divisor,scratch)
-    t1,t2=scratch[3],scratch[4]
-    den,nre,nim=scratch[5],scratch[6],scratch[7]
-    a,b=real(source),imag(source);c,d=real(divisor),imag(divisor)
-    _planar_wide_mul!(t1,c,c);_planar_wide_mul!(t2,d,d);_planar_wide_add!(den,t1,t2)
-    iszero(den) && throw(LinearAlgebra.SingularException(0))
-    _planar_wide_mul!(t1,a,c);_planar_wide_mul!(t2,b,d);_planar_wide_add!(nre,t1,t2)
-    _planar_wide_mul!(t1,b,c);_planar_wide_mul!(t2,a,d);_planar_wide_sub!(nim,t1,t2)
-    _planar_wide_div!(real(target),nre,den);_planar_wide_div!(imag(target),nim,den)
-    nothing
-end
-function _planar_wide_squared_norm!(output,value,scratch)
-    t1,t2=scratch[3],scratch[4]
-    _planar_wide_mul!(t1,real(value),real(value));_planar_wide_mul!(t2,imag(value),imag(value))
-    _planar_wide_add!(output,t1,t2)
-end
-function _planar_owned_wide_lu!(matrix::Matrix{Complex{BigFloat}},scratch)
-    n=size(matrix,1);size(matrix,2)==n || throw(DimensionMismatch("wide factor must be square"))
-    pivots=Vector{Int}(undef,n)
-    pr,pi=scratch[1],scratch[2];candidate,best=scratch[5],scratch[8]
-    for k in 1:n
-        pivot=k;_planar_wide_squared_norm!(best,matrix[k,k],scratch)
-        for row in k+1:n
-            _planar_wide_squared_norm!(candidate,matrix[row,k],scratch)
-            if candidate>best
-                pivot=row;_planar_wide_set!(best,candidate)
-            end
-        end
-        pivots[k]=pivot
-        iszero(matrix[pivot,k]) && throw(LinearAlgebra.SingularException(k))
-        if pivot!=k
-            for column in 1:n
-                matrix[k,column],matrix[pivot,column]=matrix[pivot,column],matrix[k,column]
-            end
-        end
-        for row in k+1:n
-            _planar_wide_complex_divide!(matrix[row,k],matrix[row,k],matrix[k,k],scratch)
-        end
-        for column in k+1:n,row in k+1:n
-            _planar_wide_complex_product!(pr,pi,matrix[row,k],matrix[k,column],scratch)
-            target=matrix[row,column]
-            _planar_wide_sub!(real(target),real(target),pr)
-            _planar_wide_sub!(imag(target),imag(target),pi)
-        end
-    end
-    LinearAlgebra.LU(matrix,pivots,0)
-end
-function _planar_owned_wide_factor_solve!(factor,currents::Matrix{Complex{BigFloat}},scratch;
-        transposed::Bool=false)
-    A=factor.factors;n=size(A,1)
-    size(A,2)==n && size(currents,1)==n || throw(DimensionMismatch("wide factor and source dimensions do not match"))
-    factor.info==0 || throw(LinearAlgebra.SingularException(factor.info))
-    pr,pi=scratch[1],scratch[2]
-    subtract!(target,a,b)=begin
-        _planar_wide_complex_product!(pr,pi,a,b,scratch)
-        _planar_wide_sub!(real(target),real(target),pr)
-        _planar_wide_sub!(imag(target),imag(target),pi)
-    end
-    if transposed
-        # A = P' L U, so A^T x = b solves U^T, L^T, then P' in order.
-        for column in axes(currents,2),row in 1:n
-            for j in 1:row-1;subtract!(currents[row,column],A[j,row],currents[j,column]);end
-            _planar_wide_complex_divide!(currents[row,column],currents[row,column],A[row,row],scratch)
-        end
-        for column in axes(currents,2),row in n:-1:1
-            for j in row+1:n;subtract!(currents[row,column],A[j,row],currents[j,column]);end
-        end
-        for k in n:-1:1
-            pivot=factor.ipiv[k]
-            if pivot!=k
-                for column in axes(currents,2)
-                    currents[k,column],currents[pivot,column]=currents[pivot,column],currents[k,column]
-                end
-            end
-        end
-    else
-        for k in 1:n
-            pivot=factor.ipiv[k]
-            if pivot!=k
-                for column in axes(currents,2)
-                    currents[k,column],currents[pivot,column]=currents[pivot,column],currents[k,column]
-                end
-            end
-        end
-        for column in axes(currents,2),row in 1:n
-            for j in 1:row-1;subtract!(currents[row,column],A[row,j],currents[j,column]);end
-        end
-        for column in axes(currents,2),row in n:-1:1
-            for j in row+1:n;subtract!(currents[row,column],A[row,j],currents[j,column]);end
-            _planar_wide_complex_divide!(currents[row,column],currents[row,column],A[row,row],scratch)
-        end
-    end
-    currents
-end
-
-function _planar_dense_wide_factor_currents(Z,rhs,weights,reserved,wide_bytes,max_bytes;
-        rtol=_PLANAR_DENSE_VOLTAGE_RTOL)
-    nb,np=size(rhs);bits=_planar_dense_current_precision(nb)
-    scalar=_planar_wide_scalar_payload(bits)
-    payload=_checked_payload_sum("dense wide factor recovery",reserved,wide_bytes,
-        _checked_array_payload_bytes(UInt8,_planar_wide_complex_payload(bits),nb,nb),
-        _checked_array_payload_bytes(UInt8,_planar_wide_complex_payload(bits)+2sizeof(BigFloat),nb,np),
-        _checked_array_payload_bytes(Int,nb),
-        _checked_array_payload_bytes(UInt8,scalar,length(_planar_wide_factor_scratch_roles)))
-    _enforce_payload_limit(payload,max_bytes,"dense wide factor recovery","max_bytes")
-    setprecision(BigFloat,bits) do
-        setrounding(BigFloat,RoundNearest) do
-            matrix=Matrix{Complex{BigFloat}}(undef,nb,nb)
-            for j in 1:nb,i in 1:nb
-                matrix[i,j]=Complex{BigFloat}(Z[i,j])
-            end
-            factor_scratch=_planar_wide_factor_scratch(bits)
-            factor=_planar_owned_wide_lu!(matrix,factor_scratch)
-            currents=Complex{BigFloat}.(rhs)
-            _planar_owned_wide_factor_solve!(factor,currents,factor_scratch)
-            all(isfinite,currents) || throw(ArgumentError("dense wide factor currents are non-finite"))
-            parts=_planar_wide_current_parts(currents,bits)
-            work=similar(rhs);scratch=_planar_wide_dot_scratch(bits)
-            relative=_planar_wide_physical_residual!(work,Z,parts,rhs,weights,scratch)
-            isfinite(relative) && relative<=rtol ||
-                throw(ErrorException("dense planar wide factor physical voltage residual failed: $relative > $rtol"))
-            currents,fill(relative,np),factor
-        end
-    end
+    return X,first.(residuals),last.(residuals)
 end
 function _planar_owned_current_product(currents,contracts,bits)
     rows,inner=size(currents)
@@ -607,16 +445,21 @@ S-parameters. The mode counts `mx`, `my` (default two per cell) must exceed
 the cell counts. `method=:dense` sums the modes for every pair of unknowns and
 `:dense_fft` evaluates the same sum with FFTs; the default `:auto` takes the
 faster of the two that fits `max_bytes`. `:ufft` solves without a stored
-matrix. Physical voltage residuals use the stored original matrix.
-Rare low-frequency recovery derives its initial precision from Float64
-significands, the system dimension and machine limb size, and retains the
-owned current precision while
-reusing the Float64 factorization. `retain_matrix=false` returns
-`z_mom=nothing`. The compact path of the modal sum factors in place and
-reuses the assembly's real and imaginary accumulators for exact residual
-checks, saving a matrix allocation. Checked solving needs two matrices at peak
-and retains only the factorization afterward. `max_bytes` bounds operation-owned raw array
-payloads and is checked before assembly.
+matrix. `relative_residuals` holds the relative errors of the port voltages.
+
+At low frequencies the reaction between charges exceeds that of the vector
+potential by the square of the cell size in wavelengths, and their stored sum
+loses the inductance of loops. If the voltages of the first solution are wrong
+by more than 1e-9, or if rounding errors change its currents by more than about
+1e-6, the currents are computed anew from the two separate parts. They then have
+the type `Complex{BigFloat}`, and `relative_residuals` refers to the separate
+parts, not to `z_mom`.
+
+`retain_matrix=false` returns `z_mom=nothing`. The compact path of the modal
+sum factors in place and reuses the assembly's real and imaginary accumulators
+for the check, which saves a matrix. The solve needs two matrices at peak, and
+up to three more at low frequencies, and retains only the factors afterwards.
+`max_bytes` bounds the arrays of the operation and is checked before assembly.
 """
 function solve_planar(prob::PlanarProblem, freq::Number;
         method::Symbol=:auto,
@@ -643,15 +486,12 @@ function solve_planar(prob::PlanarProblem, freq::Number;
         _checked_array_payload_bytes(Float64, 3, nports),
         _checked_array_payload_bytes(ComplexF64, 2, nports);
         label="planar solve")
-    physical_work=_checked_payload_sum("dense physical workspace",
-        _checked_array_payload_bytes(ComplexF64,nb,nports),
-        _checked_array_payload_bytes(ComplexF64,nb),_checked_array_payload_bytes(Float64,nb))
-    est=_checked_payload_sum("dense checked solve",base_est,physical_work)
+    est=_checked_payload_sum("dense checked solve",base_est,_planar_dense_check_bytes(nb,nports))
     _enforce_payload_limit(est, max_bytes, "planar solve", "max_bytes")
     # Validate reference impedances before an expensive assembly/solve.
     z0 = _planar_reference_values([p.z0 for p in prob.ports], nports;freq=real(freq))
 
-    method===:auto && (method=_planar_dense_method(prob,BigInt(max_bytes)-est;kw...))
+    method===:auto && (method=_planar_dense_method(prob,freq,BigInt(max_bytes)-est;kw...))
     compact_components=!retain_matrix && method===:dense
     assembled = if method===:dense_fft
         matrix_bytes=_checked_array_payload_bytes(ComplexF64,nb,nb)
@@ -662,7 +502,6 @@ function solve_planar(prob::PlanarProblem, freq::Number;
             _retain_components=compact_components,max_bytes,kw...)
     end
     Z=compact_components ? assembled.matrix : assembled
-    physical=assembled
     pbs = _port_basis_indices(prob.basis, nports)
 
     # a non-finite entry means an exact box resonance (infinite modal
@@ -670,7 +509,8 @@ function solve_planar(prob::PlanarProblem, freq::Number;
     all(isfinite, Z) || throw(ArgumentError(
         "planar impedance matrix is non-finite: frequency is at/near " *
         "a box resonance"))
-    F = compact_components ? lu!(Z) : lu(Z)
+    F = _planar_balanced_lu!(compact_components ? Z : copy(Z),
+        [_planar_port_weight(prob.basis, b) for b in 1:nb])
     # s_p: +1 for :west/:south, -1 for :east/:north (into-network direction)
     sgn = [_planar_port_sign(p) for p in prob.ports]
     RHS = zeros(ComplexF64, nb, nports)
@@ -682,7 +522,7 @@ function solve_planar(prob::PlanarProblem, freq::Number;
         end
     end
     X = ldiv!(F, RHS)   # solves in place over the RHS buffer
-    X,relative_residuals,F=_planar_dense_checked_currents(X,physical,F,prob,base_est,max_bytes)
+    X,relative_residuals,_=_planar_dense_checked_currents(X,assembled,F,prob,omega,base_est,max_bytes;kw...)
 
     Y = _planar_dense_port_y(prob,pbs,sgn,X)
 

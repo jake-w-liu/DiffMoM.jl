@@ -22,16 +22,12 @@ object graph is unsupported. Touchstone carries supported network data;
 it does not carry current coefficients, geometry, factorizations or solver
 accuracy evidence. Preserve those original inputs when a new solve is needed.
 
-The checked-current implementation changes `PlanarResult` to retain wider
-coefficients/factors and physical residuals, and adds a current element-type
-parameter to `PlanarSourceResult`. Binary objects written with the prior
-definitions require the recovery procedure above. Existing ordinary result
-constructors keep their supported coefficient conversion behavior. Actual
-old-code recovery followed by Touchstone export/current-code import preserves
-the checked common-real-reference examples' frequency, references and complex
-network values exactly on both supported Julia versions. This verifies the
-documented recovery route for those examples; it does not establish a general
-binary upgrader or certify an old solution's physical accuracy.
+Since version 0.2.0, `PlanarResult` can hold currents with more digits than
+`Float64` and has voltage residuals, and `PlanarSourceResult` has a parameter
+for the element type of its currents. Files written by older versions need the
+procedure above. In a test with such files, the export to Touchstone by the old
+version and the import by the new one preserved the frequencies, the references
+and the network values exactly.
 
 ---
 

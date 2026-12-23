@@ -250,8 +250,8 @@ retaining the unchanged complete voltage-residual gate and iteration cap.
 `planar_hybrid_current_maps` returns both physical representations. By
 default the mode counts follow the finer of the two geometries; a triangle
 smaller than the bulk cells raises them.
-Contact footprints should constrain the triangle mesh so sheet divergence
-resolves the galvanic footprint. Independent grounded/interlevel contact
+The edges of each via cell must be edges of triangles. Otherwise the contact
+acts like a capacitor, and a warning tells so. Independent grounded/interlevel contact
 and finite-conductivity via resistance tests exercise actual solves.
 Native mixed conformal geometry lowering and mesh convergence remain
 acceptance work.
@@ -409,7 +409,9 @@ complex-step perturbations of `epsr`, `mur`, `thickness`, `zs`, or `freq`
 propagate through the cascade and the real/imag split in the impedance
 assembly preserves the perturbation exactly (both parts are kept). Solve
 with `solve_planar(prob, ComplexF64(f0, tiny))` to complex-step the
-frequency.
+frequency. The default method then takes the modal sum. The transforms of
+`:dense_fft` and `:ufft` mix both parts in their rounding and need a step of
+at least about `1e-6*f0`.
 
 `planar_objective_gradient(prob, freq, f)` differentiates a real port-space
 objective `f(Y)` with respect to `PlanarParam` descriptors covering every
@@ -487,8 +489,8 @@ length/double-length lines and geometric reflect stubs for uniform
 multiconductor cross-sections. Every sheet, including unported floating
 reference strips, is retained. Its `ordering` places responses in
 `[left;right]` order for group double-delay extraction. A four-port EM
-fixture reconstructs and removes its coupled launches with residual
-4.44e-15; this test does not establish native GLG calibration accuracy.
+fixture reconstructs and removes its coupled launches with a relative error
+of 4e-15; this test does not establish native GLG calibration accuracy.
 `deembed_cocal_group(Y,ports,chain)` removes a full coupled ABCD group,
 including mutual launch terms. `planar_mixed_mode(S,pairs;z0)` changes to
 differential/common power waves and returns the corresponding references.
@@ -609,10 +611,12 @@ one wavelength. Larger circuits need more, a spiral across three wavelengths
 fit `max_bytes`, the diagonal is used, which needs hundreds of iterations for
 such circuits.
 
-`method=:dense_fft` is as fast for up to about 500 unknowns, shares one
-factorization between all ports, and uses extended precision where small cells
-at low frequencies need it. There `method=:ufft` accepts a voltage residual of
-up to 1e-6, or stops with an error that recommends `:dense_fft`.
+`method=:dense_fft` is as fast for up to about 500 unknowns and shares one
+factorization between all ports. Where cells are small and frequencies low, it
+computes the currents from [separate parts of the
+matrix](../advanced/planar-wide-currents.md), which preserves the inductance of
+loops. There `method=:ufft` accepts a voltage residual of up to 1e-6, or stops
+with an error that recommends `:dense_fft`.
 
 `assemble_planar_z_ufft(prob,f)` and
 `solve_planar(prob,f;method=:dense_fft)` accelerate retained dense assembly.
@@ -625,9 +629,9 @@ lattice kernels retain the complete analytic modal spectra before folding.
 Inverse FFTs then supply every matrix entry by lookup. This uses the same
 sheet/via/volume kernels and weighted conductor Gram as the independent
 modal assembly; no sampled Green function or numerical quadrature is used.
-The warm 1008-unknown, 96×48-mode benchmark measures 2.6603 s for modal
-assembly and 0.04132 s for FFT assembly, with relative matrix error
-`3.9845e-16`. This measurement excludes factorization time.
+With 1054 unknowns and 96×48 modes, the modal sum takes 0.76 s and the FFT
+assembly 0.04 s, both without the factorization. The two matrices differ by
+2e-15.
 
 ## Radiation from solved currents
 

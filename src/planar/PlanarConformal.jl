@@ -532,7 +532,10 @@ PlanarConformalResult(prob::PlanarConformalProblem,freq,omega,Z,F,scale,X,Y,S,re
 The coefficients have the RWG convention A/m; their normal edge current is
 coefficient×edge length. Every port voltage drives all its boundary edges.
 `mx,my` set the numbers of box modes. By default the dense solve takes them
-from the size of the triangles, see [`assemble_planar_conformal_z`](@ref)."""
+from the size of the triangles, see [`assemble_planar_conformal_z`](@ref).
+If rounding errors of the matrix change the currents by more than about 1e-6, as
+in small triangles at low frequencies, the currents are computed anew from separate
+reactions of charges and currents, to which `relative_residuals` then refers."""
 function solve_planar_conformal(prob::PlanarConformalProblem,freq::Number;
         method::Symbol=:dense,retain_matrix::Bool=true,max_bytes::Integer=_default_max_dense_payload_bytes(),kw...)
     method in (:dense,:ufft) || throw(ArgumentError("conformal method must be :dense or :ufft"))
@@ -542,7 +545,7 @@ function solve_planar_conformal(prob::PlanarConformalProblem,freq::Number;
     nb=length(prob.basis.width);np=length(prob.ports)
     nb>0 && np>0 || throw(ArgumentError("conformal solve needs basis functions and ports"))
     payload=_checked_payload_sum("conformal solve",_checked_array_payload_bytes(ComplexF64,nb,np),
-        _checked_array_payload_bytes(ComplexF64,2,nb),_checked_array_payload_bytes(Float64,nb),
+        _checked_array_payload_bytes(ComplexF64,3,nb),_checked_array_payload_bytes(Float64,2,nb),
         _checked_array_payload_bytes(ComplexF64,5,np,np),_checked_array_payload_bytes(Float64,np),
         _checked_array_payload_bytes(ComplexF64,2,np))
     est=_checked_dense_lu_work_bytes(ComplexF64,nb,retain_matrix ? 2 : 1,payload;label="conformal solve")
@@ -560,7 +563,12 @@ function solve_planar_conformal(prob::PlanarConformalProblem,freq::Number;
     for b in 1:nb
         p=prob.basis.port[b];p==0 || (X[b,p]=-prob.basis.port_sign[b]*prob.basis.width[b]*scale[b])
     end
-    ldiv!(F,X);X .*= scale
+    ldiv!(F,X);separate=_planar_rounding_error(F,X)>_PLANAR_DENSE_CURRENT_RTOL
+    X .*= scale;residuals=Float64[]
+    if separate
+        rhs=ComplexF64[prob.basis.port[b]==p ? -prob.basis.port_sign[b]*prob.basis.width[b] : 0 for b in 1:nb,p in 1:np]
+        X,residuals=_planar_separate_currents(prob,omega,rhs,prob.basis.width;max_bytes,reserved=est,kw...)
+    end
     Y=zeros(ComplexF64,np,np)
     for b in 1:nb
         p=prob.basis.port[b];p==0 && continue
@@ -568,8 +576,7 @@ function solve_planar_conformal(prob::PlanarConformalProblem,freq::Number;
             Y[p,q]+=prob.basis.port_sign[b]*prob.basis.width[b]*X[b,q]
         end
     end
-    residuals=Float64[]
-    if retain_matrix
+    if retain_matrix && !separate
         rhs=zeros(ComplexF64,nb);residual=similar(rhs)
         for p in 1:np
             for b in 1:nb

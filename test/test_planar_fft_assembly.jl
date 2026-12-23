@@ -131,7 +131,10 @@ end
     # The lattice kernels need their own memory. With less the modal sum runs.
     prob=line(5:11)
     payload=DiffMoM._planar_fft_layout(prob,true;_fold_dense=true).payload
-    @test DiffMoM._planar_dense_method(prob,payload)===:dense_fft
-    @test DiffMoM._planar_dense_method(prob,payload-1)===:dense
+    @test DiffMoM._planar_dense_method(prob,9e9,payload)===:dense_fft
+    @test DiffMoM._planar_dense_method(prob,9e9,payload-1)===:dense
+    # The transforms mix the real and imaginary parts, one of which is the
+    # derivative with a complex step of the frequency.
+    @test DiffMoM._planar_dense_method(prob,9e9+1e-6im,payload)===:dense
     @test_throws ArgumentError solve_planar(prob,9e9;method=:fft)
 end

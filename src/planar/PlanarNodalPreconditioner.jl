@@ -88,14 +88,14 @@ end
 
 # The matrix D and the families of its rows. Charges on grounded covers and
 # walls have no potential and are left out.
-function _planar_charges(prob::PlanarProblem, A::PlanarUFFTOperator, elements)
+function _planar_charges(prob::PlanarProblem, families, modes, elements, n::Int)
     grid, px, nlayer = prob.grid, 2prob.grid.nx, length(prob.stack.layers)
     pec = grid.walls === WALL_PEC
     grounded(level) = level == 0 && prob.stack.bottom.kind === TERM_PEC ||
         level == nlayer && prob.stack.top.kind === TERM_PEC
     node = Dict{Tuple{Int,UInt8,Int},Int}()
     rows, cols, values = Int[], Int[], Float64[]
-    for (family, element) in zip(A.families, elements)
+    for (family, element) in zip(families, elements)
         for (level, kind, sx, sy, charge) in _planar_charge_stencil(family.kind, element, grid)
             grounded(level) && continue
             for (b, z) in zip(family.indices, family.lattice)
@@ -112,9 +112,9 @@ function _planar_charges(prob::PlanarProblem, A::PlanarUFFTOperator, elements)
         members = get!(() -> (Int[], Int[]), groups, (level, kind))
         push!(members[1], k); push!(members[2], lattice)
     end
-    families = [_planar_charge_family(grid, A.modes, level, kind, groups[(level, kind)]...)
+    charges = [_planar_charge_family(grid, modes, level, kind, groups[(level, kind)]...)
         for (level, kind) in sort!(collect(keys(groups)))]
-    return sparse(rows, cols, values, length(node), A.n), families
+    return sparse(rows, cols, values, length(node), n), charges
 end
 
 # A product of two modal shapes is a sum of a term in the difference and one in
@@ -364,7 +364,7 @@ function _planar_nodal_preconditioner(prob::PlanarProblem, A::PlanarUFFTOperator
     lists = 384BigInt(A.n) + 32BigInt(2grid.nx + 9) * (2grid.ny + 9) + 40BigInt(A.n) * length(columns)
     available -= lists
     available >= 0 || return nothing
-    D, charges = _planar_charges(prob, A, elements)
+    D, charges = _planar_charges(prob, A.families, A.modes, elements, A.n)
     isempty(charges) && return nothing
     tables = _planar_near_tables(prob, A, omega, elements, charges, available)
     tables === nothing && return nothing

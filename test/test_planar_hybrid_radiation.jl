@@ -4,8 +4,9 @@ using DiffMoM,Test,LinearAlgebra,Random
     grid=CellGrid(.002,.003,4,6)
     stack=PlanarStackup([PlanarLayer(1.,1.,.0004),PlanarLayer(1.,1.,.0006)],
         TERM_GND,TERM_GND,grid.a,grid.b)
-    mesh=PlanarConformalMesh([0. .002 .002 0.;.001 .001 .002 .002],
-        [1 1;2 3;3 4];interfaces=[1,1])
+    # The cell of the via is made up of two triangles, like all others.
+    mesh=PlanarConformalMesh(reduce(hcat,[[i*grid.dx,j*grid.dy] for j in 2:4 for i in 0:4]),
+        reduce(hcat,[[k k;k+1 k+6;k+6 k+5] for k in (1:4...,6:9...)]))
     conformal=PlanarConformalProblem(stack,mesh,[PlanarConformalPort(1,:west,(.001,.002)),
         PlanarConformalPort(1,:east,(.001,.002))])
     via=via_level(1,4,6);via.uni[2,3]=true;via.tap[2,3]=true

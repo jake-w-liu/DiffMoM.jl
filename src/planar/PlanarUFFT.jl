@@ -677,6 +677,16 @@ function _planar_ufft_gate(A, x, weights, source_norm, rr, rtol, label, iteratio
             "use method=:dense_fft, or larger memory, max_memory, maxiter or max_bytes")))
 end
 
+# Rounding errors of the operator show in the voltages of 3x. The preconditioner N*M
+# stands for the inverse and gives the change of the currents x. `residual` belongs to x.
+function _planar_ufft_rounding_error(A, x, rhs, residual, M, N, weights)
+    N === I && return 0.0
+    noise = A * 3x ./ 3 .- (rhs .- residual)
+    change = mul!(similar(noise), N, M * noise)
+    return norm(change .* weights) / norm(x .* weights)
+end
+const _PLANAR_UFFT_REMEDY = "`method=:dense_fft` has no such error."
+
 """Solve the planar port problem by GMRES with the exact FFT operator.
 The complex-symmetric Galerkin matrix is generally indefinite, so the
 iteration uses GMRES rather than positive-definite CG.  `rtol` gates the
@@ -684,7 +694,8 @@ independently recomputed full residual for every port, in volts per volt of
 excitation: the equations of sheets and vias are divided by their widths
 and areas. The default is 1e-9, or up to 1e-6 where the rounding of Float64
 currents permits no less, as in loops of cells much smaller than 1e-4
-wavelengths; `method=:dense_fft` has extended precision for these.
+wavelengths; `method=:dense_fft` has more digits for these. A warning tells if
+rounding errors can change the currents by more than about 1e-3.
 
 The preconditioner treats the reactions of charges and the small reactions of
 loop currents apart and solves a sparse nodal matrix. A few tens of iterations
@@ -737,7 +748,7 @@ function solve_planar_ufft(prob::PlanarProblem, freq::Number;
     ceiling = max_memory === nothing && restart ? _planar_krylov_ceiling(nb, Int(mem), remaining - kept) : mem
     X = Matrix{ComplexF64}(undef, A.n, np)
     Y = zeros(ComplexF64, np, np)
-    its, residuals = zeros(Int, np), zeros(Float64, np)
+    its, residuals, change = zeros(Int, np), zeros(Float64, np), 0.0
     pbs = _port_basis_indices(prob.basis, np)
     rhs, residual = zeros(ComplexF64, A.n), zeros(ComplexF64, A.n)
     sgn = [_planar_port_sign(p) for p in prob.ports]
@@ -750,6 +761,7 @@ function solve_planar_ufft(prob::PlanarProblem, freq::Number;
         xq, stats, rr, nits = _planar_ufft_gmres_adaptive(A, rhs, tolerance,
             Int(maxiter), memory, ceiling, restart, M, N, residual, weights)
         _planar_ufft_gate(A, xq, weights, norm(rhs ./ weights), rr, rtol, "FFT solve port $q", nits)
+        change = max(change, _planar_ufft_rounding_error(A, xq, rhs, residual, M, N, weights))
         X[:, q] .= xq
         its[q], residuals[q] = nits, rr
         for p in 1:np
@@ -760,6 +772,7 @@ function solve_planar_ufft(prob::PlanarProblem, freq::Number;
             Y[p, q] = acc
         end
     end
+    _planar_warn_rounding(change, freq, _PLANAR_UFFT_REMEDY)
     S = planar_y_to_s(Y, refs)
     return PlanarUFFTResult(prob, ComplexF64(freq), 2pi * ComplexF64(freq),
         A, X, Y, S, its, residuals, refs)

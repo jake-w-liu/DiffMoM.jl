@@ -26,12 +26,18 @@ rows=Dict{String,Any}[]
             surface_zs=model.sheet_zs,via_sigma=model.via_sigma) :
             assemble_planar_z_ufft(prob,1e6;mx=40,my=40,
                 surface_zs=model.sheet_zs,via_sigma=model.via_sigma)
+        # The equation is solved in the separate parts of this matrix. Their
+        # rounded sum has no digits left for the currents around loops.
+        parts=DiffMoM._planar_split_reactions(prob,result.omega;mx=40,my=40,
+            surface_zs=model.sheet_zs,via_sigma=model.via_sigma,max_bytes=2^30,reserved=0)
         sources=zeros(ComplexF64,size(result.currents))
         for q in axes(sources,2)
             DiffMoM._planar_contracted_rhs!(view(sources,:,q),prob,C,q)
         end
         weights=Q.([DiffMoM._planar_port_weight(prob.basis,b) for b in axes(sources,1)])
-        residual=exact(original)*exact(result.currents)-exact(sources)
+        X=exact(result.currents);D=exact(Matrix(parts.charges))
+        residual=transpose(D)*(exact(parts.potentials)*(D*X))+
+            exact(Matrix(parts.capacitive))*X+exact(parts.remainder)*X-exact(sources)
         errors=[sum(abs2,residual[:,q]./weights)/sum(abs2,exact(sources[:,q])./weights)
             for q in axes(sources,2)]
         @test all(e->e<=Q(rtol)^2,errors)
@@ -39,9 +45,7 @@ rows=Dict{String,Any}[]
         @test all(isfinite,raw.galerkin_relative_residuals)
         @test retain ? raw.z_mom==original : raw.z_mom===nothing
         @test raw.currents===result.currents && raw.contraction==C
-        if eltype(raw.lu_fact.factors)!==ComplexF64
-            @test all(isone,raw.basis_scale)
-        end
+        @test eltype(raw.lu_fact.factors)===ComplexF64
         push!(rows,Dict("rtol"=>rtol,"method"=>string(method),"retain"=>retain,
             "maximum_exact_relative_squared"=>Float64(maximum(errors)),
             "current_type"=>string(eltype(result.currents))))

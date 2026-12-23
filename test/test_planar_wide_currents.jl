@@ -3,31 +3,40 @@ using DiffMoM,Test,LinearAlgebra
 @test unsafe_string(ccall((:mpfr_print_rnd_mode,DiffMoM._planar_mpfr_library),Cstring,(Cint,),DiffMoM._planar_mpfr_nearest))=="MPFR_RNDN"
 const FIXTURE=joinpath(@__DIR__,"fixtures","native_volume_sheet_selector","triangle_hollow")
 project()=read_sonnet_project(joinpath(FIXTURE,"project.son"))
-function residuals(raw,X=raw.currents)
+# Relative voltage residuals in the separate parts of the reactions. Their rounded sum
+# `z_mom` has no digits left for the currents around loops.
+function residuals(raw,X=raw.currents;transposed=false,options...)
  basis=raw.problem.basis;rhs=zeros(ComplexF64,size(X))
  weights=[basis.width[b]*(basis.kind[b]==DiffMoM._BASIS_VIA_T ? .5 : 1.) for b in axes(X,1)]
  for b in axes(rhs,1)
   q=basis.port[b];q==0 && continue
   port=raw.problem.ports[q]
   sign=port.polarity*(port.wall in (:east,:north,:volume_east,:volume_north,:terminal_x_hi,:terminal_y_hi) ? -1. : 1.)
-  rhs[b,q]=-sign*weights[b]
+  rhs[b,q]=(transposed ? sign : -sign)*weights[b]
  end
+ parts=DiffMoM._planar_split_reactions(raw.problem,raw.omega;max_bytes=2^30,reserved=0,options...)
+ side=transposed ? transpose : identity
  setprecision(BigFloat,256) do
-  a=Complex{BigFloat}.(raw.z_mom);x=Complex{BigFloat}.(X);source=Complex{BigFloat}.(rhs);w=BigFloat.(weights)
-  [Float64(norm((a*x[:,q]-source[:,q])./w)/norm(source[:,q]./w)) for q in axes(X,2)]
+  big(A)=Complex{BigFloat}.(Matrix(A))
+  D=big(parts.charges);x=big(X);w=BigFloat.(weights)
+  r=transpose(D)*(side(big(parts.potentials))*(D*x))+side(big(parts.capacitive))*x+
+   side(big(parts.remainder))*x-big(rhs)
+  [Float64(norm(r[:,q]./w)/norm(rhs[:,q]./w)) for q in axes(X,2)]
  end
 end
+material_options(model)=(mx=40,my=40,surface_zs=model.sheet_zs,via_sigma=model.via_sigma)
 @testset "wide dense currents retain native low-frequency physical reactions" begin
  reference=planar_read_touchstone(joinpath(FIXTURE,"native_raw.s2p"))
  for method in (:dense,:dense_fft),frequency in (1e6,1e7,1e8)
+  model=sonnet_planar_problem(project();freq=frequency,grid=(20,20),_materials=true,_details=true)
   result=solve_sonnet_project(project(),frequency;raw=true,grid=(20,20),mx=40,my=40,method)
   raw=result.raw
   compact=solve_sonnet_project(project(),frequency;raw=true,grid=(20,20),mx=40,my=40,method,retain_matrix=false).raw
   native=reference.s[only(findall(==(frequency),reference.frequencies))]
   @test maximum(abs,result.s-native)<=.06
   @test abs(real(100result.s[1,1]/result.s[2,1])/real(100native[1,1]/native[2,1])-1)<=.05
-  @test maximum(residuals(raw))<=1e-9
-  @test maximum(residuals(raw,compact.currents))<=1e-9
+  @test maximum(residuals(raw;material_options(model)...))<=1e-9
+  @test maximum(residuals(raw,compact.currents;material_options(model)...))<=1e-9
   @test maximum(raw.relative_residuals)<=1e-9
   @test maximum(compact.relative_residuals)<=1e-9
   @test maximum(svdvals(result.s))<=1+1e-9
@@ -36,6 +45,7 @@ end
   @test raw.z_mom!==raw.lu_fact.factors
   @test compact.currents ≈ raw.currents rtol=2e-14
   @test compact.s ≈ raw.s rtol=2e-14
+  @test eltype(raw.lu_fact.factors)==ComplexF64
   @test eltype(raw.currents)==Complex{BigFloat}
   @test all(x->precision(real(x))==128 && precision(imag(x))==128,raw.currents)
  end
@@ -117,10 +127,11 @@ end
   @test r.currents==saved
  end
  identity=Matrix{Float64}(I,np,np)
+ model=sonnet_planar_problem(project();freq=1e6,grid=(20,20),_materials=true,_details=true)
  for original in (r,planar_reference_planes(r))
   a=planar_contract_ports(original,identity;z0=r.z0)
   @test eltype(a.currents)==Complex{BigFloat}
-  @test maximum(residuals(r,a.currents))<=1e-9
+  @test maximum(residuals(r,a.currents;material_options(model)...))<=1e-9
  end
  tasks=[Threads.@spawn setprecision(BigFloat,bits) do
   setrounding(BigFloat,mode) do
@@ -141,21 +152,21 @@ end
  @test all(all(all(t) for t in a) for a in results)
  @test r.currents==saved
 end
-@testset "wide factor of a native fixture at 1 Hz and gradient precision" begin
+@testset "wide currents of a native fixture at 1 Hz and gradient precision" begin
  path=joinpath(@__DIR__,"fixtures","native_box_port_attachment","cases","attachment__baseline","project.son")
  model=sonnet_planar_problem(read_sonnet_project(path);freq=1e9,grid=(8,8),_materials=true,_details=true)
  prob=model.problem;kw=(mx=12,my=12,surface_zs=model.sheet_zs,via_sigma=model.via_sigma)
  # At 1 Hz the reactions of the current loops vanish in the rounding.
  raw=solve_planar(prob,1.;kw...)
  compact=solve_planar(prob,1.;kw...,retain_matrix=false)
- @test eltype(raw.lu_fact.factors)==Complex{BigFloat}
+ @test eltype(raw.lu_fact.factors)==ComplexF64
  @test eltype(raw.currents)==Complex{BigFloat}
- @test all(x->precision(real(x))==128 && precision(imag(x))==128,raw.lu_fact.factors)
+ @test all(x->precision(real(x))==128 && precision(imag(x))==128,raw.currents)
  @test raw.z_mom!==raw.lu_fact.factors
  @test compact.z_mom===nothing
  @test compact.currents ≈ raw.currents rtol=2e-14
  @test compact.s ≈ raw.s rtol=2e-14
- @test maximum(residuals(raw))<=1e-9
+ @test maximum(residuals(raw;kw...))<=1e-9
  @test maximum(raw.relative_residuals)<=1e-9
  params=[PlanarParam(1,:epsr,:re)]
  objective=Y->imag(Y[1,1]);gY=Y->ComplexF64[-im 0;0 0]
@@ -176,23 +187,16 @@ end
 @testset "wide adjoints preserve the original transposed equation" begin
  for method in (:dense,:dense_fft),retain_matrix in (true,false),bits in (32,256)
   model=sonnet_planar_problem(project();freq=1e6,grid=(20,20),_materials=true,_details=true)
-  prob=model.problem;kw=(mx=40,my=40,method,retain_matrix,surface_zs=model.sheet_zs,via_sigma=model.via_sigma)
-  raw=solve_planar(prob,1e6;kw...)
-  Z=retain_matrix ? raw.z_mom : solve_planar(prob,1e6;kw...,retain_matrix=true).z_mom
+  prob=model.problem
+  raw=solve_planar(prob,1e6;method,retain_matrix,material_options(model)...)
   pbs=DiffMoM._port_basis_indices(prob.basis,length(prob.ports));sgn=[DiffMoM._planar_port_sign(p) for p in prob.ports]
   before=(precision(BigFloat),rounding(BigFloat))
   adj=setprecision(BigFloat,bits) do
    setrounding(BigFloat,RoundUp) do
-    DiffMoM._planar_gradient_checked_adjoint(raw,prob,pbs,sgn,0,128,2^30,kw)
+    DiffMoM._planar_gradient_checked_adjoint(raw,prob,pbs,sgn)
    end
   end
-  rhs=DiffMoM._planar_gradient_adjoint_rhs(prob,pbs,sgn)
-  residual=setprecision(BigFloat,512) do
-   A=transpose(Complex{BigFloat}.(Z));X=Complex{BigFloat}.(adj);B=Complex{BigFloat}.(rhs)
-   weights=BigFloat.([DiffMoM._planar_port_weight(prob.basis,b) for b in axes(rhs,1)])
-   maximum(Float64(norm((A*X[:,q]-B[:,q])./weights)/norm(B[:,q]./weights)) for q in axes(X,2))
-  end
-  @test residual<=1e-9
+  @test maximum(residuals(raw,adj;transposed=true,material_options(model)...))<=1e-9
   @test all(z->precision(real(z))==128 && precision(imag(z))==128,adj)
   @test before==(precision(BigFloat),rounding(BigFloat))
  end
@@ -262,62 +266,5 @@ using DiffMoM,LinearAlgebra,Test
         @test before==(precision(BigFloat),rounding(BigFloat))
     end
     @test witness.em.currents==saved
-end
-end
-
-module PlanarOwnedWideFactorTests
-using DiffMoM,LinearAlgebra,Test
-@testset "owned wide factors preserve exact rational equations and bounded arithmetic" begin
-Q=Rational{BigInt};exact(A)=Complex{Q}.(A)
-squarednorm(A)=sum(abs2,A)
-A0=ComplexF64[0 2+im -3;1+2im -4 2;3-im 1 1+im]
-scaled=ComplexF64[0 0 ldexp(1.,-500);ldexp(1.,500) 0 0;0 1 0]
-B0=ComplexF64[1+im -2;2-im 1;3 1+2im]
-for (name,original) in (("nonsymmetric-complex-pivots",A0),("permuted-extreme-dyadic-scales",scaled)),bits in (128,256),caller in (32,8192)
-    A,B=setprecision(BigFloat,bits) do
-        setrounding(BigFloat,RoundNearest) do
-            Complex{BigFloat}.(original),Complex{BigFloat}.(B0)
-        end
-    end
-    scratch=DiffMoM._planar_wide_factor_scratch(bits)
-    before=(precision(BigFloat),rounding(BigFloat))
-    factor,solution,transposed=setprecision(BigFloat,caller) do
-        setrounding(BigFloat,RoundUp) do
-            factor=DiffMoM._planar_owned_wide_lu!(A,scratch)
-            solution=DiffMoM._planar_owned_wide_factor_solve!(factor,deepcopy(B),scratch)
-            transposed=DiffMoM._planar_owned_wide_factor_solve!(factor,deepcopy(B),scratch;transposed=true)
-            factor,solution,transposed
-        end
-    end
-    @test before==(precision(BigFloat),rounding(BigFloat))
-    @test any(factor.ipiv.!=collect(eachindex(factor.ipiv)))
-    weights=[maximum(abs,original[i,:]) for i in axes(original,1)]
-    E=exact(original);rhs=exact(B0);w=Q.(weights)
-    residual=(E*exact(solution)-rhs)./w
-    relative2=squarednorm(residual)/squarednorm(rhs./w)
-    transpose_residual=transpose(E)*exact(transposed)-rhs
-    transpose_relative2=squarednorm(transpose_residual)/squarednorm(rhs)
-    tolerance=Q(DiffMoM._PLANAR_DENSE_VOLTAGE_RTOL)
-    @test relative2<=tolerance^2
-    @test transpose_relative2<=tolerance^2
-    reconstruction=exact(original[factor.p,:])-exact(Matrix(factor.L))*exact(Matrix(factor.U))
-    factor_relative2=squarednorm(reconstruction)/squarednorm(E)
-    @test factor_relative2<=Q(eps(Float64))^2
-    @test all(x->precision(real(x))==bits && precision(imag(x))==bits,solution)
-    @test all(x->precision(real(x))==bits && precision(imag(x))==bits,transposed)
-    @test B==Complex{BigFloat}.(B0)
-    # Warm in-place solve measurements own only the explicit workspace.
-    work=deepcopy(B);DiffMoM._planar_owned_wide_factor_solve!(factor,work,scratch)
-    work=deepcopy(B);bytes=@allocated DiffMoM._planar_owned_wide_factor_solve!(factor,work,scratch)
-    generic=deepcopy(B)
-    setprecision(BigFloat,bits) do;ldiv!(factor,generic);end
-    generic=deepcopy(B)
-    oldbytes=setprecision(BigFloat,bits) do;@allocated ldiv!(factor,generic);end
-    @test bytes<oldbytes
-
-end
-singular=setprecision(BigFloat,128) do;Complex{BigFloat}.([1 2;2 4]);end
-@test_throws SingularException DiffMoM._planar_owned_wide_lu!(singular,DiffMoM._planar_wide_factor_scratch(128))
-@test_throws DimensionMismatch DiffMoM._planar_owned_wide_lu!(zeros(Complex{BigFloat},2,3),DiffMoM._planar_wide_factor_scratch(128))
 end
 end

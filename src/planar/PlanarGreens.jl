@@ -392,18 +392,12 @@ function assemble_planar_z(stack::PlanarStackup, grid::CellGrid,
     return Z
 end
 
-function _planar_mode_workspace(L::Int, hasvia::Bool, hasvol::Bool)
-    cascade() = PlanarCascade(Vector{ComplexF64}(undef, L + 1),
-        Vector{ComplexF64}(undef, L + 1), Vector{ComplexF64}(undef, L),
-        Vector{ComplexF64}(undef, L))
-    scratch = (Vector{ComplexF64}(undef, L), Vector{ComplexF64}(undef, L),
-               Vector{ComplexF64}(undef, L))
-    vsts = hasvia ? Vector{_ViaLayerState{ComplexF64}}(undef, L) :
-                   _ViaLayerState{ComplexF64}[]
-    volsts = hasvol ? (Vector{_VolLayerState{ComplexF64}}(undef, L),
-        Vector{_VolLayerState{ComplexF64}}(undef, L)) :
-        (_VolLayerState{ComplexF64}[], _VolLayerState{ComplexF64}[])
-    return cascade(), cascade(), scratch, vsts, volsts
+function _planar_mode_workspace(L::Int, hasvia::Bool, hasvol::Bool, T::Type=ComplexF64)
+    cascade() = PlanarCascade(Vector{T}(undef, L + 1), Vector{T}(undef, L + 1),
+        Vector{T}(undef, L), Vector{T}(undef, L))
+    volume() = Vector{_VolLayerState{T}}(undef, hasvol ? L : 0)
+    return cascade(), cascade(), ntuple(_ -> Vector{T}(undef, L), 3),
+        Vector{_ViaLayerState{T}}(undef, hasvia ? L : 0), (volume(), volume())
 end
 
 # process one block of modes: modal voltages, weight blocks, dgemm accumulate

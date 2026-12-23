@@ -142,6 +142,31 @@ end
     @test a.y≈b.y rtol=1e-11
 end
 
+@testset "a warning tells of vias that triangles contact only like a capacitor" begin
+    d=50e-6;grid=CellGrid(24d,16d,24,16)
+    stack=PlanarStackup([PlanarLayer(4.,1.,2d),PlanarLayer(1.,1.,d),PlanarLayer(1.,1.,9d)],TERM_GND,TERM_GND,grid.a,grid.b)
+    lower=via_level(1,24,16);lower.uni[13,8]=true
+    upper=via_level(2,24,16);upper.tap[13,8]=true
+    sheet(corners,triangles;interfaces=fill(1,length(triangles)))=PlanarConformalProblem(stack,
+        PlanarConformalMesh(reduce(hcat,corners).*d,reduce(hcat,triangles);interfaces),PlanarConformalPort[])
+    square(x0,y0,x1,y1)=[[x0,y0],[x1,y0],[x1,y1],[x0,y1]]
+    halves=[[1,2,3],[1,3,4]];one=[[1,2,3]]
+    # The via fills the cell from (12,7) to (13,8) in units of the grid.
+    for good in (sheet(square(12,7,13,8),halves),sheet(square(13,7,14,8),halves),sheet(square(13,8,14,9),halves),
+            sheet([[11.,7.1],[12.,7.5],[11.,7.9]],one), # touches an edge
+            sheet([[13.,9.],[11.,9.],[11.,7.]],one)) # touches a corner
+        @test_logs PlanarHybridProblem(good,grid;vias=[lower])
+    end
+    for open in (sheet(square(11,6,14,9),halves),sheet(square(12,7,12.5,8),halves),sheet(square(12.999,7,14,8),halves),
+            sheet(square(12.25,7.25,12.75,7.75),halves),sheet([[11.5,7.1],[12.2,7.5],[11.5,7.9]],one),
+            sheet([[13.1,9.],[11.,9.],[11.,6.9]],one))
+        @test_logs (:warn,r"like a capacitor.*concerns 1 of the contacts, for example cell \(13, 8\) at interface 1") PlanarHybridProblem(open,grid;vias=[lower])
+    end
+    both=sheet([square(12,7,13,8);square(11,6,14,9)],[halves;[h.+4 for h in halves]];interfaces=[1,1,2,2])
+    @test_logs PlanarHybridProblem(both,grid;vias=[lower])
+    @test_logs (:warn,r"cell \(13, 8\) at interface 2") PlanarHybridProblem(both,grid;vias=[lower,upper])
+end
+
 @testset "default modes resolve triangles finer than the bulk grid" begin
     a=8e-3;f=1e9;bulk=CellGrid(a,a,8,8)
     stack=PlanarStackup([PlanarLayer(4.,1.,.5e-3),PlanarLayer(1.,1.,2e-3)],TERM_GND,TERM_GND,a,a)

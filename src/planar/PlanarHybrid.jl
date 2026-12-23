@@ -4,9 +4,10 @@ export assemble_planar_hybrid_z, solve_planar_hybrid, planar_hybrid_current_maps
 """Genuine triangular sheet currents coupled to rectangular via/volume
 currents in the same physical stack and sidewalls. `conformal` supplies all
 sheet geometry; `bulk` is a `PlanarProblem` containing only via/volume
-levels. Ports are ordered conformal first, then bulk. Contact footprints
-should be constraints of the sheet mesh so current divergence at galvanic
-contacts is resolved. Sheet and bulk material models must represent distinct
+levels. Ports are ordered conformal first, then bulk. The edges of each via
+cell must be edges of the sheet mesh, as in `build_planar_conformal_layout`.
+Otherwise the current leaves charge between both, and the contact acts like a
+series capacitor; a warning tells so. Sheet and bulk material models must represent distinct
 conductors, or one consistent volume model without duplicate face IBCs."""
 struct PlanarHybridProblem
     conformal::PlanarConformalProblem
@@ -15,12 +16,69 @@ struct PlanarHybridProblem
     ports::Vector{Union{PlanarConformalPort,PlanarPort}}
 end
 
+# Triangles that lie inside a cell of the grid with the part of the cell that each
+# fills, for all cells as (interface, x, y). Cells count from zero.
+function _planar_triangles_in_cells(mesh, grid)
+    inside = Dict{NTuple{3,Int},Vector{Pair{Int,Float64}}}()
+    for (t, level) in enumerate(mesh.interfaces)
+        corners = _planar_cell_corners(mesh, grid, t)
+        x, y = floor.(Int, (sum(first, corners) / 3, sum(last, corners) / 3))
+        all(((u, v),) -> abs(u - x - 0.5) < 0.5 + 1e-9 && abs(v - y - 0.5) < 0.5 + 1e-9, corners) || continue
+        push!(get!(inside, (level, x, y), Pair{Int,Float64}[]), t =>
+            abs(_planar_orient2d(corners[1]..., corners[2]..., corners[3]...)) / 2)
+    end
+    return inside
+end
+
+_planar_cell_corners(mesh, grid, t) =
+    ntuple(k -> (v = mesh.triangles[k, t]; (mesh.vertices[1, v] / grid.dx, mesh.vertices[2, v] / grid.dy)), 3)
+_planar_cell_filled(parts) = abs(sum(last, parts) - 1) < 1e-9
+
+# Do a triangle and the cell from (x, y) to (x+1, y+1) have more than a border in common?
+function _planar_triangle_meets_cell(corners, x, y)
+    cell = ((x, y), (x + 1, y), (x + 1, y + 1), (x, y + 1))
+    edges = ntuple(k -> corners[mod1(k + 1, 3)] .- corners[k], 3)
+    return all(((1.0, 0.0), (0.0, 1.0), map(((u, v),) -> (v, -u) ./ hypot(u, v), edges)...)) do (p, q)
+        a, b = extrema(((u, v),) -> p * u + q * v, corners), extrema(((u, v),) -> p * u + q * v, cell)
+        min(a[2], b[2]) - max(a[1], b[1]) > 1e-9
+    end
+end
+
+function _planar_warn_open_contacts(mesh, bulk)
+    (; grid, basis) = bulk
+    inside, ends = _planar_triangles_in_cells(mesh, grid), Set{NTuple{3,Int}}()
+    for b in 1:planar_basis_count(basis)
+        _is_via_kind(basis.kind[b]) || continue
+        element = _basis_elem(basis, b, bulk.sheets, bulk.vias, bulk.vols, bulk.bricks)
+        for (level, _...) in _planar_charge_stencil(basis.kind[b], element, grid)
+            cell = (level, basis.ei[b] - 1, basis.ej[b] - 1)
+            haskey(inside, cell) && _planar_cell_filled(inside[cell]) || push!(ends, cell)
+        end
+    end
+    isempty(ends) && return nothing
+    open = Set{NTuple{3,Int}}()
+    for (t, level) in enumerate(mesh.interfaces)
+        corners = _planar_cell_corners(mesh, grid, t)
+        (x1, x2), (y1, y2) = extrema(first, corners), extrema(last, corners)
+        for y in floor(Int, y1):ceil(Int, y2)-1, x in floor(Int, x1):ceil(Int, x2)-1
+            (level, x, y) in ends && _planar_triangle_meets_cell(corners, x, y) && push!(open, (level, x, y))
+        end
+    end
+    isempty(open) && return nothing
+    level, x, y = minimum(open)
+    @warn "Vias end on triangles that cross or partly fill their cell. Such a contact passes current only like a " *
+        "capacitor. All edges of the cell must be edges of the mesh. This concerns $(length(open)) of the contacts, " *
+        "for example cell ($(x + 1), $(y + 1)) at interface $level."
+    return nothing
+end
+
 function PlanarHybridProblem(conformal::PlanarConformalProblem,bulk::PlanarProblem)
     isempty(bulk.sheets) || throw(ArgumentError("hybrid sheet geometry must use the genuine triangle mesh; bulk contains via/volume levels only"))
     c,b=conformal.stack,bulk.stack
     c.layers==b.layers && c.bottom==b.bottom && c.top==b.top && c.a==b.a && c.b==b.b &&
         conformal.sidewalls==bulk.grid.walls || throw(ArgumentError("hybrid source stacks and sidewalls must agree"))
     all(k->_is_via_kind(k)||_is_vol_kind(k),bulk.basis.kind) || throw(ArgumentError("hybrid bulk basis must contain only via or volume currents"))
+    _planar_warn_open_contacts(conformal.mesh,bulk)
     PlanarHybridProblem(conformal,bulk,c,Union{PlanarConformalPort,PlanarPort}[conformal.ports...;bulk.ports...])
 end
 
@@ -169,7 +227,10 @@ PlanarHybridResult(prob::PlanarHybridProblem,freq,omega,Z,F,scale,X,Y,S,residual
 
 """Solve coupled genuine sheet triangles and bulk via/volume currents.
 All port traces are power conjugate, including via area and volume width.
-Retained coefficients preserve both physical source geometries."""
+Retained coefficients preserve both physical source geometries.
+If rounding errors of the matrix change the currents by more than about 1e-6, as
+in small cells at low frequencies, the currents are computed anew from separate
+reactions of charges and currents, to which `relative_residuals` then refers."""
 function solve_planar_hybrid(prob::PlanarHybridProblem,freq::Number;
         method::Symbol=:dense,retain_matrix::Bool=true,max_bytes::Integer=_default_max_dense_payload_bytes(),kw...)
     method===:ufft && return solve_planar_hybrid_ufft(prob,freq;max_bytes,kw...)
@@ -180,7 +241,7 @@ function solve_planar_hybrid(prob::PlanarHybridProblem,freq::Number;
     n=length(prob.conformal.basis.width)+planar_basis_count(prob.bulk.basis);np=length(prob.ports)
     n>0 && np>0 || throw(ArgumentError("hybrid solve needs currents and ports"))
     work=_checked_payload_sum("hybrid solve",_checked_array_payload_bytes(ComplexF64,n,np),
-        _checked_array_payload_bytes(ComplexF64,2,n),_checked_array_payload_bytes(Float64,3,n),
+        _checked_array_payload_bytes(ComplexF64,3,n),_checked_array_payload_bytes(Float64,4,n),
         _checked_array_payload_bytes(Int,n),_checked_array_payload_bytes(ComplexF64,5,np,np),
         _checked_array_payload_bytes(Float64,np),_checked_array_payload_bytes(ComplexF64,2,np))
     _enforce_payload_limit(_checked_dense_lu_work_bytes(ComplexF64,n,retain_matrix ? 2 : 1,work;label="hybrid solve"),max_bytes,"hybrid solve","max_bytes")
@@ -197,15 +258,21 @@ function solve_planar_hybrid(prob::PlanarHybridProblem,freq::Number;
     for b in 1:n
         p=ports[b];p==0 || (X[b,p]=-signs[b])
     end
-    ldiv!(F,X);X .*= scale;Y=zeros(ComplexF64,np,np)
+    ldiv!(F,X);separate=_planar_rounding_error(F,X)>_PLANAR_DENSE_CURRENT_RTOL
+    X .*= scale;residuals=retain_matrix ? zeros(Float64,np) : Float64[]
+    if separate
+        rhs=ComplexF64[ports[b]==p ? -signs[b]*weights[b] : 0 for b in 1:n,p in 1:np]
+        X,residuals=_planar_separate_currents(prob,omega,rhs,weights;max_bytes,kw...,
+            reserved=_checked_dense_lu_work_bytes(ComplexF64,n,retain_matrix ? 2 : 1,work;label="hybrid solve"))
+    end
+    Y=zeros(ComplexF64,np,np)
     for b in 1:n
         p=ports[b];p==0 && continue
         for q in 1:np
             Y[p,q]+=signs[b]*weights[b]*X[b,q]
         end
     end
-    residuals=retain_matrix ? zeros(Float64,np) : Float64[]
-    if retain_matrix
+    if retain_matrix && !separate
         rhs=zeros(ComplexF64,n);residual=similar(rhs)
         for p in 1:np
             for b in 1:n

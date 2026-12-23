@@ -44,7 +44,7 @@ end
         options = (; surface_zs=0.1 + 0.2im, via_sigma=4e5, volume_sigma=4e5)
         A = planar_ufft_operator(problem, f; options...)
         elements = G._planar_family_elements(problem, A.families)
-        D, charges = G._planar_charges(problem, A, elements)
+        D, charges = G._planar_charges(problem, A.families, A.modes, elements, A.n)
         P, R, U = G._planar_near_tables(problem, A, 2pi * complex(f), elements, charges; reach)
         function full(families, tables, n)
             M = zeros(ComplexF64, n, n)
