@@ -364,7 +364,8 @@ end
 """Evaluate one isotropic dielectric or scalar conductor definition with
 matl-1.3 defaults. Dielectric er/mur, loss tangents and conductivity are SI;
 `condspec=cond/rsvy` conductors return SI conductivity and `shres` returns
-ohms per square. Other conductor classes remain retained but reject here.
+ohms per square. `kind` tells which of both is meant, `:dielectric` (default) or
+`:conductor`. Other conductor classes remain retained but reject here.
 This provider does not apply a technology layer's etch/rho/RPV bias table."""
 function sonnet_technology_material(t::SonnetTechnology,name::AbstractString;
         kind::Symbol=:dielectric,variables=Dict{String,Float64}())

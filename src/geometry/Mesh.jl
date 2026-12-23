@@ -50,8 +50,9 @@ cells. No finite thickness or conductivity is modeled.
 
 Each coordinate interval is subdivided with nominal cell sides at most
 max_edge/sqrt(2). Floating-point edge lengths may differ by rounding.
-Resource counts include the full grid before unused slot vertices are removed;
-max_work_bytes also covers coordinate compaction and its index buffers.
+The limits `max_vertices`, `max_triangles` and `max_raw_bytes` count the full
+grid before unused slot vertices are removed; `max_work_bytes` also covers
+coordinate compaction and its index buffers.
 """
 function make_bent_slotted_panel(;
         panel_length::Real=0.40, panel_width::Real=0.30, flange_width::Real=0.15,
@@ -461,7 +462,8 @@ origin. Returns a `TriMesh` with `(Nx+1)*(Ny+1)` vertices and `2*Nx*Ny`
 triangles.
 
 Output is rejected before mesh-matrix allocation when its vertex count,
-triangle count, or raw `xyz`/`tri` payload exceeds the configured limits.
+triangle count, or raw `xyz`/`tri` payload exceeds the limits `max_vertices`,
+`max_triangles` and `max_raw_bytes`.
 """
 function make_rect_plate(Lx::Real, Ly::Real, Nx::Int, Ny::Int;
                          max_vertices::Integer=_DEFAULT_MESH_MAX_VERTICES,
@@ -583,7 +585,8 @@ Generate a triangulated circular plate (disk) in the xy-plane, centered at
 the origin. Uses radial rings with azimuthal subdivision.
 
 Returns a `TriMesh` with approximately `Nr*Nphi + 1` vertices.
-Output resource limits are checked before mesh-matrix allocation.
+Output resource limits (`max_vertices`, `max_triangles`, `max_raw_bytes`) are
+checked before mesh-matrix allocation.
 """
 function make_circular_plate(radius::Real, Nr::Int, Nphi::Int;
                              max_vertices::Integer=_DEFAULT_MESH_MAX_VERTICES,
@@ -731,7 +734,8 @@ approaches `cosh(grading_factor)^2` with many cells. With 12 cells it is
 
 The triangles at the middle of an edge are longer than wide by the same ratio.
 
-Output resource limits are checked before coordinate-vector or mesh-matrix
+Output resource limits (`max_vertices`, `max_triangles`, `max_raw_bytes`) are
+checked before coordinate-vector or mesh-matrix
 allocation.
 """
 function make_rect_plate_graded(Lx::Real, Ly::Real, Nx::Int, Ny::Int;
@@ -818,7 +822,8 @@ and focal length `f`, aligned with +z:
 
 The mesh uses `Nr` radial rings and `Nphi` azimuth samples per ring.
 Returns a `TriMesh` suitable for open-surface EFIE runs (`allow_boundary=true`).
-Output resource limits are checked before mesh-matrix allocation.
+Output resource limits (`max_vertices`, `max_triangles`, `max_raw_bytes`) are
+checked before mesh-matrix allocation.
 """
 function make_parabolic_reflector(D::Real, f::Real, Nr::Int, Nphi::Int;
                                   center::Vec3=Vec3(0.0, 0.0, 0.0),

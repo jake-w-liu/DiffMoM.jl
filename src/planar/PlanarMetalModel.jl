@@ -94,7 +94,8 @@ Use the matrix as `sheet_coupling_zs`, with `surface_zs=0`, or use its
 diagonal entries as the two `surface_zs` values. Leave the intervening
 host dielectric free of conductivity and volume-current metal loss.
 The approximation omits lateral side currents; resolve those with volume
-layers when they materially affect the result."""
+layers when they materially affect the result. With `loss_only=true`, a
+`roughness` increases the resistance only, not the inductance."""
 function planar_two_sheet_zs(f::Number,sigma::Number,thickness::Number;
         mur::Number=1.0,roughness=nothing,loss_only::Bool=false)
     layer=PlanarConductorLayer(sigma,thickness;mur)
@@ -114,8 +115,10 @@ cascades finite conductor layers from the surface inward.  Supply
 `substrate_sigma` for a bulk conductor beneath a plating stack (for
 example, Au/Ni over copper).  Otherwise `load=:open` imposes zero H at
 the back face of a finite film, `load=:pec` imposes zero E, or a numeric
-load specifies its E/H impedance in ohms.  `roughness` applies the
-chosen correction to the resulting exposed-surface impedance.
+load specifies its E/H impedance in ohms.  `substrate_mur` is the relative
+permeability of the bulk conductor.  `roughness` applies the
+chosen correction to the resulting exposed-surface impedance, or only to its
+resistance with `loss_only=true`.
 This is a one-face input impedance; the published two-sheet approximation
 uses it independently on each half of the conductor thickness."""
 function planar_layered_surface_zs(f::Number,layers::AbstractVector{<:PlanarConductorLayer};

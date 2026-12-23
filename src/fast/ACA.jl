@@ -431,7 +431,7 @@ using partially-pivoted Adaptive Cross Approximation.
 
 Returns `(U, V)` where the approximation is `U * V'`, with
 `U` of size `(m, k)` and `V` of size `(n, k)`. A warning tells if `max_rank`
-is reached before the tolerance `tol`.
+is reached before the tolerance `tol`. `max_output_bytes` limits the size of both.
 """
 function aca_lowrank(cache::_PECKernelCache,
                      row_indices::AbstractVector{Int},
@@ -825,6 +825,8 @@ Block construction is parallelized with @threads.
   triangle pairs sharing a vertex or an edge
 - `singular_quad_points=8`: MFIE Gauss points per direction of the graded
   rule on triangle pairs sharing a vertex or an edge
+- `mesh_precheck=true`, `allow_boundary=true`, `require_closed=false`,
+  `area_tol_rel=1e-12`: checks of the mesh, as in [`assemble_Z_efie`](@ref)
 - `max_block_tasks=2_000_000`: block-enumeration limit
 - `max_storage_bytes=Sys.free_memory()`: raw persistent block-payload limit,
   including any dense replacement of a failed low-rank block

@@ -122,7 +122,7 @@ end
 rotation and magnification are propagated through hierarchy. Absolute transform
 flags reject explicitly. The points of several XY records in one element are
 joined. Paths of width zero have no area and are kept as annotations of the
-kind `:path`. Curved caps use an SI sagitta tolerance;
+kind `:path`. Curved caps deviate from a circle by at most `curve_tolerance` [m];
 the default is half the declared database lattice spacing. `max_bytes`
 defaults to OS-reported available memory and limits the input file and each
 generated curve's raw coordinate payload. It does not reserve memory or bound

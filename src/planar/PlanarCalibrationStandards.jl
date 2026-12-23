@@ -29,6 +29,8 @@ is `[left;right]`, suitable for
 assumptions hold. Long-range fixture coupling can violate those assumptions.
 This constructs physical standards; it does not implement or claim the
 proprietary Sonnet GLG wave algorithm or native floating calibration.
+`uniform_cells` is the range of cells of the uniform region along the line, by
+default all between the two launches.
 `max_bytes` preflights all retained generated geometry and bases."""
 function planar_floating_line_standards(prob::PlanarProblem,bridges::AbstractVector;
         left::AbstractVector{<:Integer},right::AbstractVector{<:Integer},
@@ -182,7 +184,8 @@ reference strips are retained; their sidewall contacts remain explicit.
 The returned `length` is the physical first-line length and `ordering`
 orders solved responses as `[left;right]` for
 [`planar_group_double_delay_calibrate`](@ref). Reflect opens every sheet
-between equal end stubs; it remains a coupled EM network and is not an
+between equal end stubs of `reflect_cells` cells, by default a quarter of the
+line; it remains a coupled EM network and is not an
 assumed ideal diagonal reflect standard. This generator does not infer
 floating local-ground source bridges or their proprietary calibration."""
 function planar_group_line_standards(prob::PlanarProblem;

@@ -189,8 +189,8 @@ function _terminal_geometry_basis_count(grid,sheets,vias,vols,
 end
 
 """Build a planar problem driven only by physical cover-ground terminals.
-This overload accepts stack/grid/sheets directly, plus existing `vias` and
-`vols`, and constructs the same return paths and contraction as the
+This overload accepts stack/grid/sheets directly, plus existing `vias`,
+`vols` and `bricks`, and constructs the same return paths and contraction as the
 problem-based overload."""
 function planar_terminal_returns(stack::PlanarStackup,grid::CellGrid,
         sheets::Vector{SheetLevel},terminals::AbstractVector{PlanarPort};

@@ -328,7 +328,8 @@ two facets is not taken for a complete surface.
 
 Returns a `TriMesh`.
 
-Vertex, triangle, raw output-payload, input-file, and ASCII line limits are
+The limits `max_vertices`, `max_triangles`, `max_raw_bytes` (output),
+`max_input_bytes` (file) and `max_line_bytes` (ASCII line) are
 configurable. Binary facet counts are validated before connectivity
 allocation; unique-vertex limits are enforced while records are streamed.
 """
@@ -931,9 +932,9 @@ Node IDs are remapped to 1-based contiguous indices. Section counts,
 end markers, tag bounds, duplicate node tags, and missing references are
 validated.
 
-Declared node counts are validated before allocation. Vertex, extracted
-triangle, raw output-payload, input-file, and text-line limits are
-configurable.
+Declared node counts are validated before allocation. The limits
+`max_vertices`, `max_triangles`, `max_raw_bytes` (output), `max_input_bytes`
+(file) and `max_line_bytes` (text line) are configurable.
 
 Returns a `TriMesh`.
 """

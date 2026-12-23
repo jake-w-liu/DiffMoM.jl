@@ -191,7 +191,8 @@ controls retention of the original unscaled matrix. Both dense modes
 check the original physical equations against `rtol`. Wider owned currents
 and an original-matrix factorization recover cancellation-sensitive cases;
 failure to meet the requested target raises an error. Compact dense assembly
-reuses its real and imaginary reaction accumulators for physical checks. Optional `problem`
+reuses its real and imaginary reaction accumulators for physical checks. `z0`
+gives the references of the combined ports. Optional `problem`
 preserves original physical port metadata. `max_bytes` preflights owned
 numeric payloads across assembly, factor/operator, Krylov work and results."""
 function solve_planar_contracted(prob::PlanarProblem,freq::Number,C::AbstractMatrix{<:Real};

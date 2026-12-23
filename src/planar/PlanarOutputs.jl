@@ -166,7 +166,8 @@ uses the reference databank's interpolation. References must match, or
 `renormalize=true` changes the reference wave basis. Returns the maximum
 absolute complex error and its frequency/port pair, RMS error and verdict.
 A peak exceeding Float64 range is reported as Inf. Its location and the
-RMS are determined with scaled errors."""
+RMS are determined with scaled errors. The comparison passes if the maximum
+error is at most `atol`."""
 function planar_compare_sweeps(candidate::PlanarNetworkData,reference::PlanarNetworkData;
         atol::Real=1e-3,interpolate::Bool=false,renormalize::Bool=false)
     isfinite(atol) && atol>=0 || throw(ArgumentError("comparison tolerance must be finite and nonnegative"))
@@ -363,7 +364,9 @@ end
 """Absolute homogeneous air-stripline benchmark from deembedded uniform-line
 Y. Computes `eT=|Zc-Ztarget|/Ztarget+|v-c|/c`; `target_error` is a fraction
 (0.001 means 0.1%). The physical geometry must match the supplied analytic
-impedance, and the electrical-length branch must be identified."""
+impedance `target_impedance` [Ω], and the electrical-length branch must be
+identified: `phase_hint` is the approximate phase [rad] of a line beyond half a
+wavelength."""
 function planar_stripline_benchmark(Y::AbstractMatrix,len::Real,f::Real;
         target_impedance::Real=50.,target_error::Real=.001,phase_hint=nothing)
     isfinite(len) && len>0 && isfinite(f) && f>0 || throw(ArgumentError("benchmark length/frequency must be positive"))
@@ -391,7 +394,7 @@ end
 """Write a deterministic text report for a response databank. Reports
 sampled reciprocity and passive-wave bounds explicitly. Optional accuracy
 and convergence results are printed with their scope; no certification is
-inferred from a finite response grid."""
+inferred from a finite response grid. `name` is the title of the report."""
 function planar_write_report(path::AbstractString,data::PlanarNetworkData;
         name::AbstractString="planar network",convergence=nothing,accuracy=nothing)
     _network_data_validate(data)

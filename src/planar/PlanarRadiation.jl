@@ -346,7 +346,8 @@ via, volume and conformal triangle currents. `coefficients` are solved
 peak-phasor basis amplitudes. Angles are radians; azimuth is measured from
 +x toward +y. Observation angles retain their physical sine and cosine.
 This postprocessing does not remove finite-box errors in the input currents;
-box/cover convergence must be checked for radiating designs."""
+box/cover convergence must be checked for radiating designs.
+`accepted_power` [W], which the gain refers to, is stored in the pattern."""
 function planar_farfield(prob::Union{PlanarProblem,PlanarConformalProblem,PlanarHybridProblem},coefficients::AbstractVector,freq::Real;
         theta=range(0.,pi;length=181),phi=[0.],radiation_stack=prob.stack,
         accepted_power=nothing,max_bytes::Integer=_default_max_dense_payload_bytes())
@@ -485,7 +486,8 @@ end
 
 """Integrate the radiated power over the sphere using Gauss-Legendre
 quadrature in cos(theta) and a periodic azimuth rule, with no duplicated
-poles or 0/2pi samples. Returns power and the independently doubled-grid
+poles or 0/2pi samples. `ntheta` and `nphi` are the numbers of angles.
+Returns power and the independently doubled-grid
 change when `refine=true`; the change is a quadrature estimate, not a
 certificate of current-solve accuracy."""
 function planar_radiated_power(prob::Union{PlanarProblem,PlanarConformalProblem,PlanarHybridProblem},coefficients::AbstractVector,freq::Real;
@@ -593,7 +595,8 @@ function planar_radiation_metrics(p::PlanarRadiationPattern;radiated_power=nothi
 end
 
 """Interactive angular radiation cuts. `quantity` is :intensity,
-:gain, :directivity, :etheta or :ephi. Power quantities use 10log10 and
+:gain, :directivity, :etheta or :ephi. The directivity needs `radiated_power`
+from [`planar_radiated_power`](@ref). Power quantities use 10log10 and
 field quantities use 20log10 when `db=true`. One trace per azimuth retains
 the actual sampled polar angles, without smoothing or clipping nulls. The dB
 axis shows `db_range` decibels, since a field that vanishes, as along a ground

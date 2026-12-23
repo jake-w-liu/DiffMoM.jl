@@ -66,7 +66,8 @@ function plot_planar_sparams(data::PlanarNetworkData;
     return sf.plot
 end
 
-"""Interactive impedance Smith chart of selected terminated reflections.
+"""Interactive impedance Smith chart of the terminated reflections of `ports`,
+by default all.
 The unit circle, constant normalized resistance and reactance loci are
 drawn from `(z-1)/(z+1)`. Frequency [Hz] is retained in hover data. Each
 reflection uses a fixed real display reference, defaulting to
@@ -157,9 +158,10 @@ function plot_planar_layout(layout::PlanarLayout;unit::Symbol=:um,
 end
 
 """Interactive cell-center current heatmap. `component` is :jx/:jy/:jz
-or vector :magnitude. Conductor-free cells are masked, and actual complex
-samples can be displayed as :magnitude/:real/:imag. Units are A/m for sheet
-maps and A/m² for volume/via maps; no interpolation is applied."""
+or vector :magnitude. Conductor-free cells are masked, and `quantity` displays
+the complex samples as :magnitude/:real/:imag. Units are A/m for sheet
+maps and A/m² for volume/via maps; no interpolation is applied. `unit` is the
+unit of the axes, :m/:mm/:um."""
 function plot_planar_currents(map::PlanarCurrentMap;component::Symbol=:magnitude,
         quantity::Symbol=:magnitude,unit::Symbol=:um,title::AbstractString="Current density",
         width::Integer=850,height::Integer=600)

@@ -727,6 +727,8 @@ Construct two orthonormal transverse far-field rows per prescribed look,
 ordered theta, phi. Reuse the canonical radiation-vector assembly and phase
 convention. Summing the squared magnitudes of each row pair gives the same
 field norm as the three Cartesian components. Grid weights do not enter RCS.
+`eta0` and the limits `max_terms` and `max_exact_work` are those of
+[`radiation_vectors`](@ref).
 """
 function rcs_output_map(mesh::TriMesh, rwg::RWGData, grid::SphGrid, k;
         quad_order::Int=3, eta0=376.730313668,

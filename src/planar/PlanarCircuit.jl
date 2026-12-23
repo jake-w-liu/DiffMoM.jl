@@ -88,7 +88,8 @@ end
 nodes, preserving its native power-wave reference impedances. Common-mode
 information is retained exactly when supplied by the solved source set.
 The terminal pairs specify wiring; node-zero coordinate choices do not
-infer additional physical source modes."""
+infer additional physical source modes. `z0` replaces the references of the
+result, and is needed if it has none."""
 function circuit_add_em!(circuit::PlanarCircuit,terminals,result;z0=nothing)
     hasproperty(result,:s) || throw(ArgumentError("EM result must provide its scattering matrix"))
     refs=z0===nothing ? (hasproperty(result,:z0) ? result.z0 :
@@ -111,8 +112,9 @@ function _circuit_stored_real(value::Real,label::AbstractString)
     return stored
 end
 
-"""Add a series or parallel R/L/C branch between nodes `p` and `m`.
-Omit unused values (`nothing`). Units are Ω, H and F. Explicit zero R/L
+"""Add a series or parallel R/L/C branch between nodes `p` and `m`, as
+`topology=:series` (default) or `:parallel`. `r`, `l` and `c` are the values in
+Ω, H and F. Omit unused ones. Explicit zero R/L
 models an ideal short, zero C an open; the DC limits are supported. Values
 must remain finite and preserve nonzero values in stored Float64 units."""
 function circuit_add_rlc!(circuit::PlanarCircuit, p::Integer, m::Integer;

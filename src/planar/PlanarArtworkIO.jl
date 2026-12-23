@@ -445,7 +445,8 @@ end
 """Lower fabrication artwork masks onto explicit sheet interfaces and
 via-layer spans. Mapping values are named tuples `(;kind=:sheet,interface)`
 or `(;kind=:via,from_interface,to_interface)`. Wall connection flags follow
-the physically occupied boundaries. No automatic centering/scaling occurs.
+the physically occupied boundaries. No automatic centering/scaling occurs;
+`offset=(dx,dy)` [m] moves the artwork into the box.
 The explicit `ports` use the sorted sheet-interface or via-layer order."""
 function artwork_planar_problem(doc::PlanarArtwork,stack::PlanarStackup,grid::CellGrid,mapping::AbstractDict,
         ports::Vector{PlanarPort};offset=(0.,0.),max_bytes::Integer=_default_max_dense_payload_bytes())

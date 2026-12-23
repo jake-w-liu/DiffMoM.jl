@@ -447,6 +447,7 @@ end
 frequency grid. Returns `(passive,margin,frequencies)`; this is a sampled
 check, and stable poles establish causality of the fitted rational model.
 
+The smallest eigenvalue, the `margin`, may be negative by `tol` [S].
 At zero tolerance, passivity also checks exact stored Hermitian energy;
 the reported floating margin can round a subnormal direction to zero."""
 function planar_rational_passivity(model::PlanarRationalModel,frequencies;
@@ -955,7 +956,8 @@ residue, or a conjugate pair ``p=-a+jb`` with ``R=A+jB`` and semidefinite
 balanced real Hamiltonian locates every potential imaginary-axis zero of
 the Hermitian admittance, and an exact positive-real storage inequality must also verify the
 original stored model before the proper response is certified. `certified=false` is not proof
-of nonpassivity; it can indicate a zero/tolerance boundary. The certificate
+of nonpassivity; it can indicate a zero/tolerance boundary, for which `tol` is
+the relative tolerance. The certificate
 reports its method and potential crossover frequencies, not a grid claim.
 
 The Hamiltonian criterion follows the positive-real state-space test;
@@ -1308,7 +1310,11 @@ them. The model records the conductance and capacitance changes and the
 resulting fit error. A warning tells when it is far above the error of the
 fit alone; another `order` can then help. Native MNA S blocks are preferable
 for ideal shorts/thrus whose Y conversion is singular. `max_bytes` bounds
-fit workspace before converting input data or allocating fit matrices."""
+fit workspace before converting input data or allocating fit matrices.
+
+`order` is the number of poles and `iterations` that of the steps which move
+them. The model records its passivity at `n_passivity` frequencies; there, the
+smallest eigenvalue of the conductance may be negative by `passivity_tol` [S]."""
 function planar_fit_rational(series::AbstractVector{<:AbstractMatrix},
         frequencies::AbstractVector{<:Real};format::Symbol=:y,z0=50.0,
         order::Integer=4,iterations::Integer=8,enforce_passivity::Bool=true,
@@ -1434,7 +1440,9 @@ Auxiliary state voltages use node `0` to avoid subtracting tiny state
 voltages from a large reference voltage; all external current and voltage
 couplings use the declared reference terminal.
 Export preserves the
-model's sampled passivity status and reported fit error in comments."""
+model's sampled passivity status and reported fit error in comments.
+`subckt_name` names the subcircuit and `port_names` its ports, by default
+`p1`, `p2` and so on."""
 function planar_write_spice(model::PlanarRationalModel,path::AbstractString;
         subckt_name::AbstractString="diffmom_nport",port_names=nothing)
     n = size(model.d,1)

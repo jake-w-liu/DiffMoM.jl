@@ -538,7 +538,8 @@ end
 
 """Convert Kurokawa scattering parameters to physical port admittance.
 `z0` supplies finite per-port references with positive real parts, which
-may be complex. Exact shorts/thrus can have singular terminal-voltage
+may be complex. References that depend on the frequency need `freq` [Hz].
+Exact shorts/thrus can have singular terminal-voltage
 maps and reject; use native S constitutive equations for those networks."""
 function planar_s_to_y(S::AbstractMatrix,z0;
         freq=nothing,max_bytes::Integer=_default_max_dense_payload_bytes())

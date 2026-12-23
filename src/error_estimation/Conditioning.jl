@@ -170,8 +170,10 @@ end
 
 Condition w ~ CN(0, tau^2 * inv(mass)) on V*w=t. Sparse Cholesky whitens
 the coefficient prior; a thin SVD identifies independent information.
-Numerically dependent but consistent rows do not add information.
-Inconsistent observations and non-positive-definite mass matrices fail.
+Rows whose singular values are smaller than about `rank_rtol` times the largest
+one do not add information. The observations must agree with them within the
+relative tolerance `consistency_rtol`; inconsistent ones and
+non-positive-definite mass matrices fail.
 No diagonal covariance substitution is used. The memory that is compared with
 `max_work_bytes` contains the sparse Cholesky factor of this mass matrix, whose
 size is known from a symbolic analysis before the factor is allocated.
@@ -353,6 +355,7 @@ actions, assemble the weighted fine-space mass, restrict it with Q, and
 condition unresolved coefficients. Probes are a matrix R or a vector of
 unresolved row indices. No reference errors guide row selection.
 Omitted triangle weights mean unit precision on every fine triangle.
+`rank_rtol` and `consistency_rtol` are those of [`condition_error_observations`](@ref).
 When budget and available-memory estimates allow it, the discarded fine mass
 remains charged against the conditioning workspace until automatic collection;
 tighter or memory-constrained calls collect it before sparse factorization.

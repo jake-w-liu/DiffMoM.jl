@@ -1196,7 +1196,9 @@ Assemble the dense PEC system matrix for `formulation = :efie`, `:mfie`, or
 [`assemble_Z_cfie`](@ref)). Pair it with
 `assemble_excitation(mesh, rwg, excitation; formulation, cfie_alpha, eta0)`.
 The EFIE applies to open and closed surfaces; the MFIE and CFIE require a
-closed surface.
+closed surface. The other keywords, `singular_quad_points`, `area_tol_rel` and
+the limits `max_output_bytes`, `max_cache_bytes` and `max_adjacency_pairs`, are
+those of [`assemble_Z_mfie`](@ref).
 """
 function assemble_Z_pec(mesh::TriMesh, rwg::RWGData, k;
                         formulation::Symbol=:efie,

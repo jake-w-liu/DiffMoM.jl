@@ -10,6 +10,34 @@ Databank and response APIs are listed in [Planar Networks and Outputs](planar-ne
 Rational fitting, passivity certification, and SPICE synthesis are listed in
 [Planar Rational Models](planar-rational.md).
 
+## Keywords of many functions
+
+These keywords mean the same in every planar function that has them.
+
+| Keyword | Meaning |
+|---------|---------|
+| `mx`, `my` | Numbers of box modes in x and y. The default follows the cells or the triangles. |
+| `block` | Number of modes that are summed at once. It changes the time, not the result. |
+| `surface_zs` | Surface impedance of the sheets in ohms per square: one number, or a vector with an entry for each sheet. |
+| `sheet_coupling_zs` | Matrix of impedances between the sheets, see [`planar_two_sheet_zs`](@ref). |
+| `via_sigma`, `volume_sigma` | Conductivity of the vias and of the metal volumes in S/m. The default `Inf` stands for metal without loss. |
+| `method` | Way of the solution, see [`solve_planar`](@ref). |
+| `retain_matrix` | `false` returns the result without its matrix, which takes less memory. |
+| `rtol` | Largest relative error of the port voltages that a solution may have. |
+| `maxiter` | Largest number of GMRES iterations of a port. The default 0 stands for a multiple of the number of unknowns. |
+| `memory`, `restart` | Number of vectors that GMRES keeps, and whether it starts again after them. `restart=false` keeps all of them. |
+| `precondition` | `false` solves without the preconditioner. |
+| `port`, `voltages`, `incident_waves` | Excitation of a solved network: the number of the driven port, the voltages of all ports, or the power waves that enter all ports. |
+| `variables` | Values that replace those of variables in a project, such as `Dict("W" => 0.2)`. |
+| `ascent` | `true` reads a project file in the older ASCENT convention, see [Planar Projects](../advanced/planar-projects.md). |
+| `component_response` | Function that returns the response of components which the project does not describe, see [Planar Projects](../advanced/planar-projects.md). |
+| `terminal_ground`, `ground_direction` | Cover that serves as the ground of ports inside the box: `:below`, `:above`, or `:auto` for the nearest one that conducts. |
+| `title`, `width`, `height` | Title of a plot, and its size in pixels. |
+| `max_bytes` | Limit of the memory for the arrays. A larger request is an error before the work begins. The default is the memory that is free at this moment. |
+| other names with `max_` | Limits of the size of a file or a problem in the unit of the name. They protect against damaged files and mistakes in the input, and can be raised. |
+
+## Geometry, assembly and solution
+
 ```@docs
 PlanarLayer
 PlanarTerminator

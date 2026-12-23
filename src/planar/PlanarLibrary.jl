@@ -429,11 +429,13 @@ end
 """
     planar_broadside_coupled_lines(; length, width, upper_level, lower_level,
                                     offset=0.0, width2=width, metal,
-                                    metal2=metal, name="broadside", ...)
+                                    metal2=metal, name="broadside",
+                                    net1="", net2="")
 
 Broadside pair: line A on `upper_level`, line B on `lower_level` (larger
 interface index = higher in the stackup), laterally offset by `offset` (centre to
-centre, +y for B). Pins as [`planar_coupled_lines`](@ref).
+centre, +y for B). Pins as [`planar_coupled_lines`](@ref). `net1` and `net2` name
+the nets of A and B.
 """
 function planar_broadside_coupled_lines(; length::Real, width::Real,
                                         upper_level::Integer, lower_level::Integer,
@@ -1005,12 +1007,14 @@ end
 
 """
     planar_interdigital_capacitor(; fingers, finger_length, width, gap,
-                                  bus_width=width, level, metal, name="idc")
+                                  bus_width=width, level, metal, name="idc",
+                                  net1="", net2="")
 
 Two interleaved planar comb electrodes centred in y, with `fingers` fingers
 on each electrode, edge spacing `gap`, and an opposite-bus clearance of
 `gap`. The terminal pins lie on the outer bus edges. Polygons belonging to
-one comb meet its bus and retain their declared net name. The capacitance
+one comb meet its bus and have the net name `net1` (left) or `net2` (right).
+The capacitance
 is obtained by EM analysis; no lumped capacitance is inserted in geometry.
 """
 function planar_interdigital_capacitor(; fingers::Integer, finger_length::Real,

@@ -34,6 +34,22 @@ of its magnitude. Zero/nonfinite inputs reject. `log` is unsupported native
 syntax and rejects; the engine's warned zero fallback is preserved as failure
 evidence rather than treated as a physical material definition.
 
+## Keywords of the native functions
+
+These keywords mean the same in every function for native projects. Others are
+listed under [Planar Spectral-Domain MoM](planar.md).
+
+| Keyword | Meaning |
+|---------|---------|
+| `grid` | Cell numbers `(nx, ny)` in place of the grid of the project. |
+| `freq` | Frequency in Hz at which materials and expressions are evaluated. |
+| `variables` | Values that replace those of variables in the project, in its units. |
+| `technology_variables` | The same for the variables of a linked technology file, in its units. |
+| `scalar_files` | Tables that [`sonnet_scalar_files`](@ref) has read already. |
+| `scalar_root` | Folder that must hold the CSV files of `table1` and `table2`, by default that of the project. |
+| `scalar_outside` | `:reject` refuses a value outside a table, `:hold` takes the nearest end as the native program does. |
+| `scalar_max_files`, `scalar_max_bytes`, `scalar_max_nodes`, `scalar_max_line_bytes`, `scalar_max_storage` | Limits of the number and the size of these files, of the numbers and the lines in them, and of the memory. |
+
 ## Symmetry
 
 With symmetry switched on (the `SYM` record), the native program ignores

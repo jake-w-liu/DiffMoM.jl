@@ -207,7 +207,8 @@ accumulator matrices, the returned complex matrix, modal weight blocks, and
 per-mode cascade state) is bounded by `max_bytes`.  `surface_zs` (scalar or
 per-sheet vector) adds the analytic surface-impedance Gram term for
 conductor loss.  `vias` lists the `ViaLevel` column levels the basis was
-built with (via basis functions index into it through `basis.level`).
+built with (via basis functions index into it through `basis.level`), and `vols`
+and `bricks` its volume levels of metal and of dielectric.
 """
 function assemble_planar_z(stack::PlanarStackup, grid::CellGrid,
         sheets::Vector{SheetLevel}, basis::PlanarBasisSet, omega::Number;

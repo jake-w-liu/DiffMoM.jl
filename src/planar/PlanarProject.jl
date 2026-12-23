@@ -299,7 +299,8 @@ function _project_schema(data)
 end
 
 """Construct an owned project from a TOML-compatible dictionary.
-Unknown schema fields, unsafe expressions and variable cycles reject."""
+Unknown schema fields, unsafe expressions and variable cycles reject.
+`source` is the path of the project; relative file names refer to its folder."""
 function planar_project_from_dict(data::AbstractDict;source::AbstractString="")
     owned=_project_owned(data);_project_schema(owned)
     project=PlanarProject(owned,String(source),Val(:owned));_project_variables(project,Dict())

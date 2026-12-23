@@ -79,8 +79,9 @@ end
 `2length`. Identical mirror-symmetric reciprocal launch groups may include
 mutual series/shunt coupling. The near-identity matrix square root fixes
 their branch. Reciprocal symplectic, end-reversal and uniform-line checks
-reject ambiguous/inconsistent standards. Use the recovered `launch` with
-[`deembed_cocal_group`](@ref) for each N-port end group."""
+with the relative tolerance `tol` reject ambiguous/inconsistent standards.
+Use the recovered `launch` with [`deembed_cocal_group`](@ref) for each N-port
+end group."""
 function planar_group_double_delay_calibrate(Y1::AbstractMatrix,Y2::AbstractMatrix;
         length::Real,tol::Real=1e-6,
         max_bytes::Integer=_default_max_dense_payload_bytes())
@@ -136,8 +137,9 @@ standards of length `length` and `2length`. For `T1=E*L*E` and
 the launch continuously connected to identity; strongly resonant launches
 need independent reflect standards via [`planar_line_calibrate`](@ref).
 Reconstruction, symmetry, reciprocity and uniform-line checks reject
-inconsistent standards. The ABCD box may be passed to reference-plane or
-subdivision APIs, and removes the full launch rather than just a shunt."""
+standards that differ by more than the relative tolerance `tol`. The ABCD box
+may be passed to reference-plane or subdivision APIs, and removes the full
+launch rather than just a shunt."""
 function planar_double_delay_calibrate(Y1::AbstractMatrix,Y2::AbstractMatrix;
         length::Real,tol::Real=1e-6)
     isfinite(length) && length>0 || throw(ArgumentError("standard length must be finite and positive"))
