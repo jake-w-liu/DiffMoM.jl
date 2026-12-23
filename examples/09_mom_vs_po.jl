@@ -7,9 +7,7 @@
 #
 # Run: julia --project=. examples/09_mom_vs_po.jl
 
-push!(LOAD_PATH, joinpath(@__DIR__, "..", "src"))
-include(joinpath(@__DIR__, "..", "src", "DiffMoM.jl"))
-using .DiffMoM
+using DiffMoM
 using LinearAlgebra
 using PlotlySupply
 
@@ -83,7 +81,8 @@ let
     p = sf.plot
     relayout!(p, xaxis=attr(title="θ (deg)", range=[0, 90]),
               yaxis=attr(title="Bistatic RCS (dBsm)", range=[-40, 10]),
-              legend=attr(x=0.65, y=0.95), margin=attr(l=60, r=30, t=60, b=50))
+              legend=attr(x=0.65, y=0.95, xanchor="left", yanchor="top"),
+              margin=attr(l=60, r=30, t=60, b=50))
     savefig(p, joinpath(figdir, "09_flat_plate_rcs.png"); width=800, height=500)
 end
 

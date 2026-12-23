@@ -2,16 +2,20 @@
 # Export a checkerboard PEC/void mask on a 1.2λ cell for Meep cross-validation.
 # This is the same checkerboard baseline used in the paper's multi-mode RCS-reduction
 # demonstration (Section III-E).
-
-push!(LOAD_PATH, joinpath(@__DIR__, "..", "..", "src"))
+#
+# The squares touch at their corners, which is the border between separate and
+# connected metal. The reflection has no limit there for finer meshes: |R00| is
+# 0.05, 0.13, 0.16, 0.17 and 0.18 with 1, 2, 4, 8 and 16 cells along a square. No
+# current passes through a single point, so the mesh stands for separate squares,
+# while Meep can connect them. Compare codes with the slot of
+# run_periodic_case_julia_reference.jl.
 
 using LinearAlgebra
 using StaticArrays
 using Statistics
 using JSON
 
-include(joinpath(@__DIR__, "..", "..", "src", "DiffMoM.jl"))
-using .DiffMoM
+using DiffMoM
 
 const PROJECT_ROOT = normpath(joinpath(@__DIR__, "..", ".."))
 const DATADIR = joinpath(PROJECT_ROOT, "data")
@@ -46,16 +50,17 @@ println("Checkerboard mask: $(Nx)×$(Ny), fill=$(metal_fill)")
 println("Metal cells: $(sum(mask)) / $(Nx*Ny)")
 
 # Build mesh with only metal triangles
+cells = 4    # along each square
 tri_ids = Int[]
-for jy in 1:Ny, jx in 1:Nx
-    if mask[jy, jx]
-        base = 2 * ((jy - 1) * Nx + (jx - 1)) + 1
+for jy in 1:cells*Ny, jx in 1:cells*Nx
+    if mask[cld(jy, cells), cld(jx, cells)]
+        base = 2 * ((jy - 1) * cells * Nx + (jx - 1)) + 1
         push!(tri_ids, base)
         push!(tri_ids, base + 1)
     end
 end
 
-mesh_full = make_rect_plate(dx_cell, dy_cell, Nx, Ny)
+mesh_full = make_rect_plate(dx_cell, dy_cell, cells * Nx, cells * Ny)
 mesh = TriMesh(mesh_full.xyz, mesh_full.tri[:, tri_ids])
 lattice = PeriodicLattice(dx_cell, dy_cell, 0.0, 0.0, k)
 rwg = build_rwg_periodic(mesh, lattice; precheck=true, allow_boundary=true, require_closed=false)

@@ -3,9 +3,7 @@
 # Computes PO RCS for demo_aircraft.obj at 0.3 GHz using DiffMoM.jl
 # for comparison with POFacets 4.5
 
-push!(LOAD_PATH, joinpath(@__DIR__, "..", "..", "src"))
-include(joinpath(@__DIR__, "..", "..", "src", "DiffMoM.jl"))
-using .DiffMoM
+using DiffMoM
 using CSV, DataFrames
 
 println("="^60)

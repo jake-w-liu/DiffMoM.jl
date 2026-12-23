@@ -14,10 +14,7 @@
 #   DDA_MIE_EFFECTIVE_A=1  compare to equal-volume sphere, default 1
 #   DIFFMOM_VALIDATION_OUTPUT_DIR=/path/to/output  override data/ output
 
-push!(LOAD_PATH, joinpath(@__DIR__, "..", "..", "src"))
-include(joinpath(@__DIR__, "..", "..", "src", "DiffMoM.jl"))
-
-using .DiffMoM
+using DiffMoM
 using LinearAlgebra
 using Statistics
 using CSV

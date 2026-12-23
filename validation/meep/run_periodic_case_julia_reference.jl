@@ -1,7 +1,5 @@
 #!/usr/bin/env julia
 
-push!(LOAD_PATH, joinpath(@__DIR__, "..", "..", "src"))
-
 using LinearAlgebra
 using StaticArrays
 using Statistics
@@ -9,8 +7,7 @@ using CSV
 using DataFrames
 using JSON
 
-include(joinpath(@__DIR__, "..", "..", "src", "DiffMoM.jl"))
-using .DiffMoM
+using DiffMoM
 
 const PROJECT_ROOT = normpath(joinpath(@__DIR__, "..", ".."))
 const DATADIR = joinpath(PROJECT_ROOT, "data")

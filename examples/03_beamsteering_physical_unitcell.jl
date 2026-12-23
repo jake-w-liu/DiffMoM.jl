@@ -18,9 +18,7 @@
 #
 # Run: julia --project=. examples/03_beamsteering_physical_unitcell.jl
 
-push!(LOAD_PATH, joinpath(@__DIR__, "..", "src"))
-include(joinpath(@__DIR__, "..", "src", "DiffMoM.jl"))
-using .DiffMoM
+using DiffMoM
 using LinearAlgebra
 
 println("="^60)

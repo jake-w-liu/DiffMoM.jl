@@ -8,9 +8,7 @@
 #
 # Run: julia --project=. validation/po/validate_po_vs_pofacets.jl
 
-push!(LOAD_PATH, joinpath(@__DIR__, "..", "..", "src"))
-include(joinpath(@__DIR__, "..", "..", "src", "DiffMoM.jl"))
-using .DiffMoM
+using DiffMoM
 using LinearAlgebra
 
 # ═══════════════════════════════════════════════════════════

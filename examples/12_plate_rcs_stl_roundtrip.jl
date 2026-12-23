@@ -21,9 +21,7 @@
 #
 # Run: julia --project=. examples/12_plate_rcs_stl_roundtrip.jl
 
-push!(LOAD_PATH, joinpath(@__DIR__, "..", "src"))
-include(joinpath(@__DIR__, "..", "src", "DiffMoM.jl"))
-using .DiffMoM
+using DiffMoM
 using LinearAlgebra
 using Statistics
 using CSV
@@ -268,7 +266,7 @@ addtraces!(sf, scatter(x=theta_deg, y=sigma_mom_dB, mode="lines",
 p = sf.plot
 relayout!(p, xaxis=attr(title="θ (deg)", range=[0, 180], dtick=30),
           yaxis=attr(title="Bistatic RCS (dBsm)", range=[-50, 10]),
-          legend=attr(x=0.60, y=0.95),
+          legend=attr(x=0.60, y=0.95, xanchor="left", yanchor="top"),
           margin=attr(l=60, r=30, t=60, b=50))
 fig_path = abspath(joinpath(figdir, "12_plate_rcs_mom_vs_po.png"))
 savefig(p, fig_path)

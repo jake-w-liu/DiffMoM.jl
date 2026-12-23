@@ -9,9 +9,7 @@
 #
 # Run: julia -t 4 --project=. examples/11_mlfma_finer.jl
 
-push!(LOAD_PATH, joinpath(@__DIR__, "..", "src"))
-include(joinpath(@__DIR__, "..", "src", "DiffMoM.jl"))
-using .DiffMoM
+using DiffMoM
 using LinearAlgebra
 using SparseArrays
 using PlotlySupply

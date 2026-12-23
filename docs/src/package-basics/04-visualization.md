@@ -245,6 +245,9 @@ Pkg.status()
 
 **Diagnostics:**
 
+- Linux computers without a display, such as servers, need a virtual one for the
+  export: `xvfb-run -a -s "-screen 0 1920x1080x24" julia script.jl`. HTML files
+  need no display.
 - Confirm that the destination's nearest existing parent is writable. The
   function creates missing parent directories.
 - Retry with an output prefix inside `mktempdir()` to separate a

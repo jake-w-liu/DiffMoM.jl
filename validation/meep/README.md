@@ -15,6 +15,10 @@ The workflow uses a binary PEC pixel pattern:
   - `data/julia_<prefix>_geometry.json`
   - `data/julia_<prefix>_reference.json`
   - `data/julia_<prefix>_modes.csv`
+- `run_checkerboard_julia_reference.jl`:
+  Exports a checkerboard in the same format. Its squares touch at their corners,
+  where the reflection depends on whether a code connects them, so it is no
+  reference for a comparison of numbers.
 - `run_periodic_cross_validation.py`:
   Loads the exported geometry and runs a Meep flux simulation, exporting:
   - `data/meep_<prefix>_results.json`

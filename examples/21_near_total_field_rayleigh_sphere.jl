@@ -15,9 +15,7 @@
 # Run:
 #   julia --project=. examples/21_near_total_field_rayleigh_sphere.jl
 
-push!(LOAD_PATH, joinpath(@__DIR__, "..", "src"))
-include(joinpath(@__DIR__, "..", "src", "DiffMoM.jl"))
-using .DiffMoM
+using DiffMoM
 using LinearAlgebra
 using Printf
 using CSV
@@ -259,7 +257,7 @@ relayout!(
     xaxis2=attr(title="Observation distance r/a"),
     yaxis=attr(title="Field magnitude (V/m)"),
     yaxis2=attr(title="Field magnitude (V/m)"),
-    legend=attr(x=0.02, y=0.98),
+    legend=attr(x=0.02, y=0.98, xanchor="left", yanchor="top"),
     margin=attr(l=70, r=40, t=70, b=60),
 )
 fig_mag_path = joinpath(figdir, "21_rayleigh_near_total_field_magnitude.png")
@@ -317,7 +315,7 @@ relayout!(
     xaxis2=attr(title="Observation distance r/a"),
     yaxis=attr(title="Relative error", type="log"),
     yaxis2=attr(title="Relative error", type="log"),
-    legend=attr(x=0.02, y=0.98),
+    legend=attr(x=0.02, y=0.98, xanchor="left", yanchor="top"),
     margin=attr(l=70, r=40, t=70, b=60),
 )
 fig_err_path = joinpath(figdir, "21_rayleigh_near_total_field_errors.png")

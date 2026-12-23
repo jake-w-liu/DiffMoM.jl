@@ -259,7 +259,7 @@ addtraces!(sf0, scatter(x=theta_deg, y=dB_mom_phi0, mode="lines",
 p0 = sf0.plot
 relayout!(p0, xaxis=attr(title="theta (deg)", range=[0, 180], dtick=30),
           yaxis=attr(title="Bistatic RCS (dBsm)"),
-          legend=attr(x=0.60, y=0.95),
+          legend=attr(x=0.60, y=0.95, xanchor="left", yanchor="top"),
           margin=attr(l=60, r=30, t=60, b=50))
 fig0_path = joinpath(figdir, "mie_rcs_phi0.png")
 savefig(p0, fig0_path; width=900, height=550)
@@ -276,7 +276,7 @@ addtraces!(sf90, scatter(x=theta_deg, y=dB_mom_phi90, mode="lines",
 p90 = sf90.plot
 relayout!(p90, xaxis=attr(title="theta (deg)", range=[0, 180], dtick=30),
           yaxis=attr(title="Bistatic RCS (dBsm)"),
-          legend=attr(x=0.60, y=0.95),
+          legend=attr(x=0.60, y=0.95, xanchor="left", yanchor="top"),
           margin=attr(l=60, r=30, t=60, b=50))
 fig90_path = joinpath(figdir, "mie_rcs_phi90.png")
 savefig(p90, fig90_path; width=900, height=550)
@@ -297,7 +297,7 @@ addtraces!(sf_both, scatter(x=theta_deg, y=dB_mom_phi90, mode="lines",
 p_both = sf_both.plot
 relayout!(p_both, xaxis=attr(title="theta (deg)", range=[0, 180], dtick=30),
           yaxis=attr(title="Bistatic RCS (dBsm)"),
-          legend=attr(x=0.55, y=0.95),
+          legend=attr(x=0.55, y=0.95, xanchor="left", yanchor="top"),
           margin=attr(l=60, r=30, t=60, b=50))
 fig_both_path = joinpath(figdir, "mie_rcs_both_cuts.png")
 savefig(p_both, fig_both_path; width=900, height=550)
@@ -317,7 +317,7 @@ addtraces!(sf_err, scatter(x=[0, 180], y=[0, 0], mode="lines",
 p_err = sf_err.plot
 relayout!(p_err, xaxis=attr(title="theta (deg)", range=[0, 180], dtick=30),
           yaxis=attr(title="MoM - Mie (dB)"),
-          legend=attr(x=0.60, y=0.95),
+          legend=attr(x=0.60, y=0.95, xanchor="left", yanchor="top"),
           margin=attr(l=60, r=30, t=60, b=50))
 fig_err_path = joinpath(figdir, "mie_rcs_error.png")
 savefig(p_err, fig_err_path; width=900, height=550)

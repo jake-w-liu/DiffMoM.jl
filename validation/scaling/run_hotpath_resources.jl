@@ -105,7 +105,7 @@ function main()
         incident = planewave_dda_3d(voxels, Vec3(0, 0, k), 1.0 + 0.2im, Vec3(1, 0.3, 0))
         solved = solve_dda_3d(voxels, k, 2.5 - 0.05im, incident)
         dda = dda_operator_3d(voxels, k, 2.5 - 0.05im)
-        dda_x = reduce(vcat, solved.E_total)
+        dda_x = reduce(vcat, solved.E_exc)
         dda_y = similar(dda_x)
         record("DDA near-solved mul!, $(side^3) voxels", () -> mul!(dda_y, dda, dda_x);
                iterations=1, samples=3)

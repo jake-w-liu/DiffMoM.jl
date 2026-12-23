@@ -24,10 +24,11 @@ jobs:
       - uses: actions/checkout@v7
       - id: files
         run: |
-          examples=$(grep -L demo_aircraft examples/*.jl)
+          # The group periodic_design contains four of the examples.
+          examples=$(grep -L demo_aircraft examples/*.jl | grep -v '/1[4569]_')
           validation=$(ls validation/{bempp,meep}/run_*.jl validation/mie/validate_*.jl validation/grounded/*.jl)
           list=$(printf '%s\n' $examples $validation validation/scaling/run_hotpath_resources.jl \
-            grounded_rcs paper_tables planar_audit | jq -R . | jq -cs .)
+            periodic_design grounded_rcs paper_tables planar_audit | jq -R . | jq -cs .)
           echo "files=$list" >> "$GITHUB_OUTPUT"
 
   run:
@@ -61,11 +62,13 @@ jobs:
         shell: bash
         run: |
           case "$FILE" in
-            # In the first two groups, later programs read files of earlier ones.
+            # In the first three groups, later programs read files of earlier ones.
+            periodic_design)
+              files="examples/14_periodic_to_validation.jl examples/15_periodic_to_demo.jl examples/16_periodic_to_mesh_convergence.jl examples/19_periodic_to_robustness_map.jl" ;;
             grounded_rcs)
               files="examples/grounded_rcs/assemble_save.jl examples/grounded_rcs/gradient_check_R00.jl examples/grounded_rcs/optimize_24.jl" ;;
             paper_tables)
-              files="validation/paper/run_convergence_study.jl validation/paper/run_beam_steering_case.jl validation/robustness/run_robustness_sweep.jl validation/scaling/run_cost_scaling.jl validation/paper/generate_consistency_report.jl" ;;
+              files="validation/paper/run_convergence_study.jl validation/paper/run_beam_steering_case.jl validation/robustness/run_robustness_sweep.jl validation/scaling/run_cost_scaling.jl" ;;
             planar_audit)
               files=$(grep -L 'ARGS\[1\]\|tar.exe' validation/planar_audit/*.jl) ;;
             *)
@@ -74,7 +77,9 @@ jobs:
           status=0
           for file in $files; do
             kind=notice
-            julia --project=. --startup-file=no "$file" 2>&1 | tee output.txt || { kind=error; status=1; }
+            # The export of figures needs a display, which this machine lacks.
+            xvfb-run -a -s "-screen 0 1920x1080x24" \
+              julia --project=. --startup-file=no "$file" 2>&1 | tee output.txt || { kind=error; status=1; }
             text=$(tail -c 3500 output.txt | tr -d '\r' | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}')
             echo "::$kind title=$file::$text"
           done

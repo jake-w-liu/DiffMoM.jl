@@ -6,6 +6,9 @@ const freq = 10e9
 const lam = C0 / freq
 const k = 2π / lam
 const eta0 = 376.730313668
+# The power balance holds as accurately as the quadrature: to 1e-6 with three
+# points in a triangle, and to rounding errors with seven.
+const quad_order = 7
 
 # Build a periodic cell, optionally with a centered rectangular void slot.
 function build_cell(dx_lam, Nx; slot_wx=0.0, slot_wy=0.0)
@@ -29,7 +32,7 @@ end
 
 function solve_grounded(dx_lam, Nx, h; slot_wx=0.0, slot_wy=0.0, reactive=true, Zfac=0.0)
     mesh, rwg, lat, dxc, dyc = build_cell(dx_lam, Nx; slot_wx=slot_wx, slot_wy=slot_wy)
-    Zg = assemble_Z_efie_grounded(mesh, rwg, k, lat; height=h)
+    Zg = assemble_Z_efie_grounded(mesh, rwg, k, lat; height=h, quad_order)
     Zpen = zeros(ComplexF64, rwg.nedges, rwg.nedges)
     if Zfac > 0
         # uniform penalty (acts on the metal sheet) for an absorption/energy check
@@ -40,13 +43,13 @@ function solve_grounded(dx_lam, Nx, h; slot_wx=0.0, slot_wy=0.0, reactive=true, 
     end
     Ztot = Zg + Zpen
     pw = make_plane_wave(Vec3(0.0, 0.0, -k), 1.0, Vec3(1.0, 0.0, 0.0))
-    v = assemble_excitation_grounded(mesh, rwg, pw, k, lat; height=h)
+    v = assemble_excitation_grounded(mesh, rwg, pw, k, lat; height=h, quad_order)
     I = Ztot \ Vector{ComplexF64}(v)
     modes, Rg = reflection_coefficients_grounded(mesh, rwg, I, k, lat;
-                                                 height=h, quad_order=3, N_orders=3,
+                                                 height=h, quad_order, N_orders=3,
                                                  E0=1.0, pol=SVector(1.0, 0.0, 0.0))
     modesv, Rv = reflection_coefficient_vectors_grounded(mesh, rwg, I, k, lat;
-                                                         height=h, quad_order=3, N_orders=3,
+                                                         height=h, quad_order, N_orders=3,
                                                          E0=1.0, pol=SVector(1.0, 0.0, 0.0))
     refl = sum(reflected_power_fractions(modesv, Rv, k))
     R00 = 0.0 + 0im
@@ -91,7 +94,7 @@ for case in pec_results
         error("non-finite full-PEC result at h=$(case.height / lam)λ")
     abs(r.R00 + 1) <= 5e-3 ||
         error("full-PEC R00 differs from -1 at h=$(case.height / lam)λ: $(r.R00)")
-    abs(r.refl - 1) <= 1e-6 ||
+    abs(r.refl - 1) <= 1e-9 ||
         error("full-PEC reflected-power budget failed at h=$(case.height / lam)λ: $(r.refl)")
 end
 
@@ -99,7 +102,7 @@ for case in reactive_results
     r = case.result
     all(isfinite, (r.R00, r.refl, r.abs)) ||
         error("non-finite reactive-sheet result at h=$(case.height / lam)λ")
-    abs(r.refl - 1) <= 1e-6 ||
+    abs(r.refl - 1) <= 1e-9 ||
         error("reactive-sheet reflected-power budget failed at h=$(case.height / lam)λ: $(r.refl)")
     abs(r.abs) <= 1e-10 ||
         error("reactive-sheet absorption is nonzero at h=$(case.height / lam)λ: $(r.abs)")

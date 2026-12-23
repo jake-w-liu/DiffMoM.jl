@@ -36,9 +36,10 @@ julia --project=. validation/paper/generate_consistency_report.jl
 `DDA_MIE_EFFECTIVE_A` accepts `1/true/yes/on` or `0/false/no/off`
 (case-insensitive). Any other value is a configuration error.
 
-The **Examples** workflow on GitHub runs the Julia programs of this list, except
-the one with the aircraft, and those in `bempp/`, `meep/`, `grounded/` and
-`planar_audit/` that need no other software.
+The **Examples** workflow on GitHub runs the Julia programs of this list and
+those in `bempp/`, `meep/`, `grounded/` and `planar_audit/` that need no other
+software. It leaves out the program with the aircraft and the consistency
+snapshot, which needs the results of BEMPP.
 
 Outputs are written to `data/`. Set `DIFFMOM_VALIDATION_OUTPUT_DIR` to route
 the Mie CSV and figure artifacts to another directory without changing the

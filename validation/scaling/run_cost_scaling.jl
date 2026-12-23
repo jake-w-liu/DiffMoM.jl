@@ -1,14 +1,11 @@
 #!/usr/bin/env julia
 
-push!(LOAD_PATH, joinpath(@__DIR__, "..", "..", "src"))
-
 using LinearAlgebra
 using StaticArrays
 using CSV
 using DataFrames
 
-include(joinpath(@__DIR__, "..", "..", "src", "DiffMoM.jl"))
-using .DiffMoM
+using DiffMoM
 
 const DATADIR = joinpath(@__DIR__, "..", "..", "data")
 mkpath(DATADIR)
