@@ -392,23 +392,15 @@ function _po_farfield_direction_mesh_big(
     return totals
 end
 
-@inline function _po_phase_geometry_requires_exact(
-        k::Float64,
-        delta_k::Vec3,
-        first::Vec3,
-        second::Vec3,
-        third::Vec3,
-        area::Float64)
-    _ieee_dense_extreme_factor(area, Float64) && return true
-    @inbounds for vertex in (first, second, third)
-        for component in vertex
-            _ieee_dense_extreme_factor(component, Float64) && return true
-        end
-    end
-    return _source_phase_requires_fallback(k, first - third, delta_k) ||
-           _source_phase_requires_fallback(k, second - third, delta_k) ||
-           _source_phase_requires_fallback(k, third, delta_k)
-end
+# Corners or areas far outside the ordinary range need exact arithmetic in every direction.
+_po_triangle_requires_exact(corners::NTuple{3,Vec3}, area::Float64) =
+    _ieee_dense_extreme_factor(area, Float64) ||
+    any(vertex -> any(x -> _ieee_dense_extreme_factor(x, Float64), vertex), corners)
+
+@inline _po_phase_requires_exact(k::Float64, delta_k::Vec3, p1::Vec3, p2::Vec3, p3::Vec3) =
+    _source_phase_requires_fallback(k, p1 - p3, delta_k) ||
+    _source_phase_requires_fallback(k, p2 - p3, delta_k) ||
+    _source_phase_requires_fallback(k, p3, delta_k)
 
 @noinline function _phase_integral_analytical_big(
         k::Float64, delta_k::Vec3,
@@ -446,14 +438,15 @@ function _phase_integral_analytical(k::Float64, delta_k::Vec3,
     # ordering, so choose that origin and the two remaining vertices from the
     # geometry itself.
     p1, p2, p3 = _po_canonical_phase_vertices(p1, p2, p3)
-    edge1 = p1 - p3
-    edge2 = p2 - p3
-    if _source_phase_requires_fallback(k, edge1, delta_k) ||
-       _source_phase_requires_fallback(k, edge2, delta_k) ||
-       _source_phase_requires_fallback(k, p3, delta_k)
+    _po_phase_requires_exact(k, delta_k, p1, p2, p3) &&
         return _phase_integral_analytical_big(
             k, delta_k, p1, p2, p3, Area, Lt, Nt)
-    end
+    return _canonical_phase_integral(k, delta_k, p1, p2, p3, Area, Lt, Nt)
+end
+
+# The integral for corners in canonical order and phases in the ordinary range
+function _canonical_phase_integral(k::Float64, delta_k::Vec3, p1::Vec3, p2::Vec3, p3::Vec3,
+                                   Area::Float64, Lt::Float64=1e-5, Nt::Int=5)
     # Phase at vertices relative to v3
     Dp = k * dot(Vec3(p1 - p3), delta_k)
     Dq = k * dot(Vec3(p2 - p3), delta_k)
@@ -506,6 +499,38 @@ function _phase_integral_analytical(k::Float64, delta_k::Vec3,
     end
 
     return Ic
+end
+
+# Far field of the lit triangles in one direction. The second value is false if the sum
+# needs exact arithmetic.
+function _po_direction_sum(k::Float64, E0::Float64, prefactor::ComplexF64, k_hat::Vec3,
+                           r_hat::Vec3, V_t::Vector{Vec3}, tri_v1::Vector{Vec3},
+                           tri_v2::Vector{Vec3}, tri_v3::Vector{Vec3},
+                           tri_area::Vector{Float64}, illuminated::BitVector, q::Int)
+    # Phase: exp(jk(r̂ - k̂_prop)·r')
+    delta_k = r_hat - k_hat
+    E_q = zero(CVec3)
+    real_magnitudes, imag_magnitudes = zero(Vec3), zero(Vec3)
+    for t in eachindex(tri_area)
+        illuminated[t] || continue
+        v1, v2, v3 = tri_v1[t], tri_v2[t], tri_v3[t]
+        _po_phase_requires_exact(k, delta_k, v1, v2, v3) && return E_q, false
+        # Form the transverse projection as a double cross product.  The
+        # algebraically equivalent dot/subtract form loses a parallel
+        # null whenever the stored unit direction has a rounded norm.
+        projection = _dipole_cross(r_hat, _dipole_cross(r_hat, V_t[t])) / sum(abs2, r_hat)
+        integral = _canonical_phase_integral(k, delta_k, v1, v2, v3, tri_area[t])
+        isfinite(integral) || return E_q, false
+        contribution = _po_farfield_contribution(
+            prefactor, k, E0, projection, integral, false, t, q)
+        E_q += contribution
+        real_magnitudes += abs.(real(contribution))
+        imag_magnitudes += abs.(imag(contribution))
+        all(isfinite, E_q) && all(isfinite, real_magnitudes) &&
+            all(isfinite, imag_magnitudes) || return E_q, false
+    end
+    return E_q, !_farfield_vector_reduction_requires_exact(
+        E_q, real_magnitudes, imag_magnitudes, length(tri_area))
 end
 
 """
@@ -563,14 +588,13 @@ function solve_po(mesh::TriMesh, freq_hz::Real, excitation::PlaneWaveExcitation;
     tri_v2 = Vector{Vec3}(undef, Nt)
     tri_v3 = Vector{Vec3}(undef, Nt)
     tri_area = Vector{Float64}(undef, Nt)
+    always_exact = _ieee_dense_extreme_factor(k, Float64) ||
+                   _ieee_dense_extreme_factor(E0, Float64)
 
     for t in 1:Nt
-        v1 = _mesh_vertex(mesh, mesh.tri[1, t])
-        v2 = _mesh_vertex(mesh, mesh.tri[2, t])
-        v3 = _mesh_vertex(mesh, mesh.tri[3, t])
-        tri_v1[t] = v1
-        tri_v2[t] = v2
-        tri_v3[t] = v3
+        corners = _po_canonical_phase_vertices(
+            ntuple(corner -> _mesh_vertex(mesh, mesh.tri[corner, t]), 3)...)
+        tri_v1[t], tri_v2[t], tri_v3[t] = corners
         tri_area[t] = triangle_area(mesh, t)
 
         n_hat = triangle_normal(mesh, t)
@@ -578,6 +602,7 @@ function solve_po(mesh::TriMesh, freq_hz::Real, excitation::PlaneWaveExcitation;
         # Lit from the side of the normal, or edge-on.
         if _faces_source(k_hat, n_hat)
             illuminated[t] = true
+            always_exact |= _po_triangle_requires_exact(corners, tri_area[t])
             V_t[t] = cross(n_hat, h_pol)  # n̂ × (k̂ × pol)
 
             rc = triangle_center(mesh, t)
@@ -601,99 +626,32 @@ function solve_po(mesh::TriMesh, freq_hz::Real, excitation::PlaneWaveExcitation;
     # The +jk sign matches the package far-field convention E∞ = +jkη₀/(4π) r̂×(r̂×N)
     # (FarField.radiation_vectors, validated against the near-field propagator), so
     # po.E_ff can be combined coherently with MoM/PTD fields; RCS = |E|² is unchanged.
-    scale_requires_fallback =
-        _ieee_dense_extreme_factor(k, Float64) ||
-        _ieee_dense_extreme_factor(E0, Float64)
-    prefactor = scale_requires_fallback ? 0.0im : 1im * k * E0 / (2π)
+    exact = always_exact    # a name of its own for the inner function below
+    prefactor = exact ? 0.0im : 1im * k * E0 / (2π)
 
     # Precompute rhat Vec3 (avoids column-slice allocation in hot loop)
-    rhat_vec = Vector{Vec3}(undef, NΩ)
-    @inbounds for q in 1:NΩ
-        rhat_vec[q] = Vec3(grid.rhat[1, q], grid.rhat[2, q], grid.rhat[3, q])
-    end
+    rhat_vec = [Vec3(grid.rhat[1, q], grid.rhat[2, q], grid.rhat[3, q]) for q in 1:NΩ]
+    foreach(_validated_farfield_direction, rhat_vec)
 
     E_ff = zeros(ComplexF64, 3, NΩ)
-
-    for q in 1:NΩ
-        supplied_r_hat = rhat_vec[q]
-        r_hat = _validated_farfield_direction(supplied_r_hat)
-        # Phase: exp(jk(r̂ - k̂_prop)·r')
-        delta_k = r_hat - k_hat
-
-        direction_requires_exact = scale_requires_fallback
-        if !direction_requires_exact
-            @inbounds for t in 1:Nt
-                !illuminated[t] && continue
-                if _po_phase_geometry_requires_exact(
-                        k, delta_k, tri_v1[t], tri_v2[t], tri_v3[t],
-                        tri_area[t])
-                    direction_requires_exact = true
-                    break
-                end
-            end
+    direction!(q) = begin
+        E_q, safe = exact ? (zero(CVec3), false) : _po_direction_sum(
+            k, E0, prefactor, k_hat, _validated_farfield_direction(rhat_vec[q]), V_t,
+            tri_v1, tri_v2, tri_v3, tri_area, illuminated, q)
+        safe || (E_q = _po_farfield_direction_geometry_exact(
+            k, E0, rhat_vec[q], k_vec, V_t,
+            tri_v1, tri_v2, tri_v3, tri_area, illuminated, q))
+        E_ff[1, q], E_ff[2, q], E_ff[3, q] = E_q
+        return nothing
+    end
+    # Every direction is a sum of its own. Threads allocate, so small problems do
+    # without them.
+    if Threads.nthreads() > 1 && BigInt(NΩ) * Nt > 100_000
+        Threads.@threads for q in 1:NΩ
+            direction!(q)
         end
-        if direction_requires_exact
-            E_q = _po_farfield_direction_geometry_exact(
-                k, E0, supplied_r_hat, k_vec, V_t,
-                tri_v1, tri_v2, tri_v3, tri_area, illuminated, q)
-            E_ff[1, q] = E_q[1]
-            E_ff[2, q] = E_q[2]
-            E_ff[3, q] = E_q[3]
-            continue
-        end
-
-        E_q = CVec3(0.0 + 0im, 0.0 + 0im, 0.0 + 0im)
-        real_magnitudes = zeros(MVector{3,Float64})
-        imag_magnitudes = zeros(MVector{3,Float64})
-        accumulation_requires_exact = false
-
-        for t in 1:Nt
-            !illuminated[t] && continue
-
-            # Form the transverse projection as a double cross product.  The
-            # algebraically equivalent dot/subtract form loses a parallel
-            # null whenever the stored unit direction has a rounded norm.
-            Vt = V_t[t]
-            proj = _dipole_cross(r_hat, _dipole_cross(r_hat, Vt)) /
-                   sum(abs2, r_hat)
-            # Analytical phase integral over triangle
-            I_t = _phase_integral_analytical(k, delta_k,
-                      tri_v1[t], tri_v2[t], tri_v3[t], tri_area[t])
-            if !isfinite(I_t)
-                accumulation_requires_exact = true
-                break
-            end
-            contribution = _po_farfield_contribution(
-                prefactor, k, E0, proj, I_t, false, t, q)
-            E_q += contribution
-            @inbounds for component in 1:3
-                real_magnitudes[component] +=
-                    abs(real(contribution[component]))
-                imag_magnitudes[component] +=
-                    abs(imag(contribution[component]))
-            end
-            if !all(isfinite, E_q) ||
-               !all(isfinite, real_magnitudes) ||
-               !all(isfinite, imag_magnitudes)
-                accumulation_requires_exact = true
-                break
-            end
-        end
-
-        if !accumulation_requires_exact
-            accumulation_requires_exact =
-                _farfield_vector_reduction_requires_exact(
-                    E_q, real_magnitudes, imag_magnitudes, Nt)
-        end
-        if accumulation_requires_exact
-            E_q = _po_farfield_direction_geometry_exact(
-                k, E0, supplied_r_hat, k_vec, V_t,
-                tri_v1, tri_v2, tri_v3, tri_area, illuminated, q)
-        end
-
-        E_ff[1, q] = E_q[1]
-        E_ff[2, q] = E_q[2]
-        E_ff[3, q] = E_q[3]
+    else
+        foreach(direction!, 1:NΩ)
     end
     all(isfinite, E_ff) ||
         throw(OverflowError("PO far field contains non-finite values"))
