@@ -260,7 +260,7 @@ function solve_planar_contracted(prob::PlanarProblem,freq::Number,C::AbstractMat
                 scaled[p,q]*=scale[p]*scale[q]
             end
         end
-        F=lu!(scaled)
+        F=lu!(scaled;check=false)     # the check below computes the currents anew after a zero pivot
         for q in 1:n
             _planar_contracted_rhs!(rhs,prob,stored,q)
             norm(rhs)>0 || throw(ArgumentError("physical port $q has no source excitation"))

@@ -682,11 +682,11 @@ function solve_planar_conformal(prob::PlanarConformalProblem,freq::Number;
     for q in 1:nb,p in 1:nb
         scaled[p,q]*=scale[p]*scale[q]
     end
-    F=lu!(scaled);X=zeros(ComplexF64,nb,np)
+    X=zeros(ComplexF64,nb,np)
     for b in 1:nb
         p=prob.basis.port[b];p==0 || (X[b,p]=-prob.basis.port_sign[b]*prob.basis.width[b]*scale[b])
     end
-    ldiv!(F,X);separate=_planar_rounding_error(F,X)>_PLANAR_DENSE_CURRENT_RTOL
+    F,separate=_planar_dense_currents!(scaled,X)
     X .*= scale;residuals=Float64[]
     if separate
         rhs=ComplexF64[prob.basis.port[b]==p ? -prob.basis.port_sign[b]*prob.basis.width[b] : 0 for b in 1:nb,p in 1:np]

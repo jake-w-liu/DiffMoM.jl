@@ -273,12 +273,12 @@ _planar_dense_check_bytes(nb,np)=_checked_payload_sum("dense physical workspace"
     _checked_array_payload_bytes(Float64,nb,2))
 # LU factors of Z. Currents in vias and thick metal have other units than those in
 # sheets, so that the pivots are chosen in the balanced matrix. The scales are
-# powers of two, which add no rounding.
+# powers of two, which add no rounding. A pivot may be zero, see below.
 function _planar_balanced_lu!(Z,weights)
     scale=exp2.(round.(log2.(weights./first(weights))))
-    all(isone,scale) && return lu!(Z)
+    all(isone,scale) && return lu!(Z;check=false)
     Z./=scale.*transpose(scale)
-    F=lu!(Z);rows=scale[F.p]
+    F=lu!(Z;check=false);rows=scale[F.p]
     for j in axes(Z,2),i in axes(Z,1)
         F.factors[i,j]*=i<=j ? rows[i]*scale[j] : rows[i]/rows[j]
     end
@@ -315,6 +315,16 @@ function _planar_rounding_error(F,X;weights=true,scale=true)
     end
     return largest
 end
+# The factors of a matrix, its currents for the sources in X, which they replace, and
+# whether rounding errors of the matrix change them too much. At very low frequencies,
+# the small reactions of the loops vanish beside those of the charges. The last pivots
+# are then rounding noise and, depending on the processor, sometimes exactly zero.
+function _planar_dense_currents!(matrix,X)
+    F=lu!(matrix;check=false)
+    issuccess(F) || return F,true
+    ldiv!(F,X)
+    return F,_planar_rounding_error(F,X)>_PLANAR_DENSE_CURRENT_RTOL
+end
 # For the solvers that cannot compute the currents from the two parts of the matrix
 function _planar_warn_rounding(change,freq,remedy)
     change<=1e-3 && return nothing
@@ -346,7 +356,8 @@ function _planar_dense_checked_currents(X,Z,F,prob,omega,reserved,max_bytes;
     relative(r,q)=(norm(r[b]/weights[b] for b in 1:nb)/norm(rhs[b,q]/weights[b] for b in 1:nb),
         norm(r)/norm(view(rhs,:,q)))
     work=Vector{ComplexF64}(undef,nb);total=Matrix{Float64}(undef,nb,4)
-    residuals=[relative(_planar_double_residual!(work,Z,view(X,:,q),view(rhs,:,q),total),q) for q in 1:np]
+    usable=issuccess(F)     # without a pivot that is exactly zero
+    residuals=[usable ? relative(_planar_double_residual!(work,Z,view(X,:,q),view(rhs,:,q),total),q) : (Inf,Inf) for q in 1:np]
     if !(all(<=(rtol),first.(residuals)) && _planar_rounding_error(F,X;weights,scale)<=_PLANAR_DENSE_CURRENT_RTOL)
         split=_planar_split_reactions(prob,omega;max_bytes,options...,
             reserved=_checked_payload_sum("planar split solve",reserved,_planar_split_solve_bytes(nb,np)))

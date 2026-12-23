@@ -271,8 +271,9 @@ end
     # without given factors also the retained preconditioner and its factors.
     for (matrices, options) in ((4, (;)), (2, (; preconditioner_factor=lu(matrix))))
         conditioning(; options...)
+        # Here, too, macOS may round each large array up.
         @test conditioning(; options...) <=
-              matrices * 16 * N^2 + check_bytes(N, N, ComplexF64) + 200 * N
+              matrices * (16 * N^2 + 2^14) + check_bytes(N, N, ComplexF64) + 200 * N
     end
 end
 

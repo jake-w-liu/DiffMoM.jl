@@ -323,6 +323,27 @@ end
 
 end
 
+# The last pivots are rounding noise. For some of these frequencies one of them is exactly
+# zero, for others on another processor.
+@testset "Pivots that are exactly zero" begin
+    F, separate = G._planar_dense_currents!(ones(ComplexF64, 2, 2), ones(ComplexF64, 2, 1))
+    @test !issuccess(F) && separate
+    X = ones(ComplexF64, 2, 1)
+    F, separate = G._planar_dense_currents!(ComplexF64[2 0; 0 4], X)
+    @test issuccess(F) && !separate && X == [0.5; 0.25;;]
+    d = 1e-6
+    p, _ = circuits(d, WALL_PEC)["open strip"]
+    _, triangles, options = triangle_circuits(d, WALL_PEC)["open strip"]
+    capacitance(r) = -1 / (imag(inv(r.y)[1, 1]) * real(r.freq))
+    for solve in (f -> solve_planar(p, f), f -> solve_planar_contracted(p, f, ones(1, 1)).raw,
+                  f -> solve_triangles(triangles, f; options...))
+        reference = capacitance(solve(frequency(1e-6, d)))
+        for ratio in [exp10.(range(-8.5, -12, 12)); 2.705224984927535e-10; 6.7687500094585415e-12]
+            @test capacitance(solve(frequency(ratio, d))) ≈ reference rtol = 1e-6
+        end
+    end
+end
+
 @testset "Triangles at low frequencies" begin
     d = 1e-6
     for walls in (WALL_PEC, WALL_PMC), (name, (closed, p, options)) in triangle_circuits(d, walls)

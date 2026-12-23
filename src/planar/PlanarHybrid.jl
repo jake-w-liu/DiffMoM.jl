@@ -238,11 +238,11 @@ function solve_planar_hybrid(prob::PlanarHybridProblem,freq::Number;
     for q in 1:n,p in 1:n
         scaled[p,q]*=scale[p]*scale[q]
     end
-    F=lu!(scaled);X=zeros(ComplexF64,n,np)
+    X=zeros(ComplexF64,n,np)
     for b in 1:n
         p=ports[b];p==0 || (X[b,p]=-signs[b])
     end
-    ldiv!(F,X);separate=_planar_rounding_error(F,X)>_PLANAR_DENSE_CURRENT_RTOL
+    F,separate=_planar_dense_currents!(scaled,X)
     X .*= scale;residuals=retain_matrix ? zeros(Float64,np) : Float64[]
     if separate
         rhs=ComplexF64[ports[b]==p ? -signs[b]*weights[b] : 0 for b in 1:n,p in 1:np]
