@@ -332,7 +332,7 @@ eight parts.
 Contours with more than four segments, from rounded pads to copper pours, are
 tested in each row of cells only with the segments that reach this row. The
 list of these segments is used again for the next row, so its memory does not
-grow with the grid. A contour of 1000 segments on a 200×200 grid takes 0.03 s
+grow with the grid. A contour of 1000 segments on a 200×200 grid takes 3 ms
 instead of 0.3 s.
 
 ## Exact transformed bounds

@@ -503,7 +503,7 @@ TEM identity `L*C = mu0*eps0` holds to the extracted line's accuracy.
 
 `planar_double_delay_calibrate(Y_l,Y_2l;length)` recovers a full symmetric
 reciprocal launch box `E`, using `E^2=T_l*(T_2l\T_l)`. Its series and
-shunt terms are retained. The principal matrix logarithm selects the
+shunt terms are retained. The principal matrix square root selects the
 launch near identity; symmetry, reciprocity and reconstructed standards
 are checked. Different left/right launches require
 `planar_line_calibrate(thru,line;delta_length,reflect_standard)`, which
@@ -638,11 +638,11 @@ neighbouring cells on all levels. With the exact charges of each current this
 gives a sparse nodal matrix, whose factors are kept. Loop currents have no
 charge and keep their small reaction, which a cut-off of the whole matrix
 would destroy. Plates, meanders and spirals of 100 to 25000 unknowns on one to
-five levels need 8 to 25 iterations from low frequencies up to a size of about
-one wavelength. Larger circuits need more, a spiral across three wavelengths
-111, and so do cells longer than a tenth of a wavelength. If the factors do not
-fit `max_bytes`, the diagonal is used, which needs hundreds of iterations for
-such circuits.
+five levels need 8 to 30 iterations from low frequencies up to a size of half a
+wavelength, and up to about 40 at one wavelength. Across three wavelengths they
+need 50 to 300. Cells longer than a tenth of a wavelength need even more or do
+not converge. If the factors do not fit `max_bytes`, the diagonal is used, which
+needs hundreds of iterations for such circuits.
 
 `method=:dense_fft` is as fast for up to about 500 unknowns and shares one
 factorization between all ports. Where cells are small and frequencies low, it
