@@ -460,7 +460,12 @@ voltages (and `Y` itself) are already complex, so a real
 A gap port carries a parasitic chain between the EM reference plane and
 the device plane: in the shielded box it is, to leading order, a pure
 shunt admittance `yd` (gap fringe) followed by a length of the port's
-connecting line. `deembed_ports(Y, chains)` removes arbitrary per-port
+connecting line. The gap has no width, so its capacitance does not settle on
+finer meshes. Each halving of the cells or triangles adds about
+`eps0*(er1 + er2)*w*log(2)/pi` for a strip of width `w` between layers of
+relative permittivity `er1` and `er2`, and twice as much for a port at a wall.
+Compare de-embedded results to see whether a mesh is fine enough.
+`deembed_ports(Y, chains)` removes arbitrary per-port
 2x2 ABCD chains from a port-admittance matrix — with `chains[p]` mapping
 `(V_B, I_B) -> (V_A, I_A)` the result is
 `Y_B = (Y_A*B - D)^{-1}*(C - Y_A*A)` where `A,B,C,D` are the diagonal
