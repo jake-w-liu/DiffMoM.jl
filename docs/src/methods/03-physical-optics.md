@@ -75,9 +75,19 @@ I_t=\int_{T_t}
 \mathbin{\cdot}\mathbf r'\right)\,\mathrm dS'.
 ```
 
-`_phase_integral_analytical` evaluates the triangle phase integral with a
-closed-form expression and small-phase series branches. It is an internal
-helper. The positive $ik$ prefactor matches the far-field convention used by
+The integral depends only on the phases $a$, $b$, and $c$ at the three corners. With
+the area $A_t$ and $s(x)=\sin(x)/x$ it is
+
+```math
+I_t=\frac{2A_t}{i(a-c)}
+\left[e^{i(a+b)/2}\,s\!\left(\tfrac{a-b}{2}\right)
+     -e^{i(b+c)/2}\,s\!\left(\tfrac{b-c}{2}\right)\right],
+```
+
+where $a$ and $c$ are the two phases farthest apart. If all three phases lie within
+half a radian, a short power series replaces the difference in the brackets, so
+the result keeps about 15 digits in every direction. The phases of all vertices are computed once per
+direction. The positive $ik$ prefactor matches the far-field convention used by
 `radiation_vectors`, so PO, MoM, and PTD amplitudes can be combined coherently.
 
 The double cross product removes radial content. The implementation evaluates

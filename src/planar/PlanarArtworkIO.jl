@@ -199,11 +199,6 @@ function _artwork_contains(s::_ArtworkPolygon,x,y)
     end
     return inside
 end
-@inline function _artwork_segment_distance(x,y,a,b)
-    dx,dy=b[1]-a[1],b[2]-a[2];q=dx*dx+dy*dy
-    t=iszero(q) ? 0. : clamp(((x-a[1])*dx+(y-a[2])*dy)/q,0.,1.)
-    return hypot(x-a[1]-t*dx,y-a[2]-t*dy)
-end
 _artwork_contains(s::_ArtworkRoundLine,x,y)=_artwork_canonical_contains(s,Float64(x),Float64(y))
 @inline function _artwork_segments_intersect(ax,ay,bx,by,cx,cy,dx,dy)
     max(min(ax,bx),min(cx,dx))<=min(max(ax,bx),max(cx,dx)) &&

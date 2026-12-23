@@ -78,7 +78,7 @@ For a plane wave `E_inc = E0 * pol * exp(-jk . r)`:
 2. **PO currents:** On illuminated faces, `J_s = 2(n_hat x H_inc)` where `H_inc = (k_hat x E_inc) / eta0`.
 3. **Far-field integral:** `E_scat(r_hat) = (+jk E0 / 2pi) * sum_t [r_hat x (r_hat x V_t)] * I_t`, where `I_t` is the analytical phase integral over triangle `t` for the phase `exp(jk (r_hat - k_hat) . r')`. The positive prefactor follows the package-wide `exp(+j omega t)` convention.
 
-The analytical phase integral handles all special cases (small phase differences, co-linear configurations) using Taylor-series expansions, avoiding numerical singularities.
+The phase integral keeps about 15 digits for triangles of any size and shape in every direction. Where the phase hardly varies over a triangle, a power series replaces the closed form. The body may lie at any distance from the origin, but its size is limited to about 10^11 wavelengths.
 
 **Example:**
 
@@ -153,18 +153,16 @@ values `2j/(κ(μ + cos φ'))` and `-2 sin φ'/(μ + cos φ')` are subtracted.
     - Raise `min_dihedral_deg` above the facet angle of a curved surface, so
       that only its true edges count.
     - Each edge is treated alone. Repeated diffraction, corner currents, and
-      shadows cast by other parts are not included.
+      shadows cast by other parts are not included. In the plane of a flat sheet
+      the exact field vanishes along the incident polarization, but the edges
+      treated alone still radiate there, for a plate of four wavelengths about
+      25 dB below the largest field.
     - Within a few degrees of grazing incidence the fringe current reaches
       across the whole face. The correction is then unreliable near the forward
       direction. This includes a box at exactly normal incidence, whose side
       faces are at grazing. For cubes of 1 to 2 wavelengths the edges reduce the
       error on the source side by 11 to 45 % there, but raise it on the far
       side by 10 to 34 %.
-
-    When mixed-scale inputs require 8704-bit direction accumulation,
-    `solve_ptd` retains at most 12,288 high-precision field values (4,096
-    observation directions) and then fails with `ArgumentError`. This bounds
-    exceptional memory independently of the ordinary `ComplexF64` output.
 
 ### `DiffractionEdge`
 

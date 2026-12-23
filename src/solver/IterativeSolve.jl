@@ -58,7 +58,6 @@ end
 end
 
 const _LosslessComplexF64Input = Union{Base.IEEEFloat,Complex{<:Base.IEEEFloat}}
-const _ResidualIEEE = Union{Float32,Float64,ComplexF32,ComplexF64}
 
 function _check_complex_rhs_range(converted, rhs)
     if !(eltype(rhs) <: _LosslessComplexF64Input)
@@ -1034,10 +1033,9 @@ end
             A, x, rhs, residual, fallback_rows)
     residual_scale, residual_sumsq = _true_residual_scaled_sumsq(
         residual, fallback_rows; selected=false)
-    ieee_types = Union{Float32,Float64,ComplexF32,ComplexF64}
     adaptive = A isa Union{StridedMatrix,Adjoint{<:Any,<:StridedMatrix}} &&
-               eltype(A) <: ieee_types && eltype(x) <: ieee_types &&
-               eltype(rhs) <: ieee_types
+               eltype(A) <: _IEEENumber && eltype(x) <: _IEEENumber &&
+               eltype(rhs) <: _IEEENumber
     x_bits = adaptive ? _true_residual_component_bits(x) : nothing
     # Cache only when it fits the same existing workspace ceiling. The
     # 4352-bit storage allowance conservatively bounds these 64-bit operands.
@@ -1122,7 +1120,7 @@ end
 _residual_row_workspace() =
     (BigFloat(0.0), BigFloat(0.0), BigFloat(0.0; precision=128))
 
-@inline function _residual_row_start!(work::NTuple{3,BigFloat}, rhs::_ResidualIEEE)
+@inline function _residual_row_start!(work::NTuple{3,BigFloat}, rhs::_IEEENumber)
     _residual_set_double!(work[1], -Float64(real(rhs)))
     _residual_set_double!(work[2], -Float64(imag(rhs)))
 end
@@ -1137,7 +1135,7 @@ end
     _residual_add_product!(im, tmp, ai, br)
 end
 
-function _dense_row_abs2!(work::NTuple{3,BigFloat}, A, row, x, rhs::_ResidualIEEE)
+function _dense_row_abs2!(work::NTuple{3,BigFloat}, A, row, x, rhs::_IEEENumber)
     _residual_row_start!(work, rhs)
     @inbounds for column in axes(A, 2)
         _residual_row_accumulate!(work, A[row, column], x[column])
@@ -1146,8 +1144,8 @@ function _dense_row_abs2!(work::NTuple{3,BigFloat}, A, row, x, rhs::_ResidualIEE
 end
 
 function _sparse_row_abs2!(
-        work::NTuple{3,BigFloat}, values::Vector{<:_ResidualIEEE},
-        columns, positions, x::Vector{<:_ResidualIEEE}, rhs::_ResidualIEEE)
+        work::NTuple{3,BigFloat}, values::Vector{<:_IEEENumber},
+        columns, positions, x::Vector{<:_IEEENumber}, rhs::_IEEENumber)
     _residual_row_start!(work, rhs)
     for position in positions
         _residual_row_accumulate!(work, values[position], x[columns[position]])
@@ -1172,8 +1170,8 @@ end
         residual_squared = _true_residual_bigfloat_sumsq(
             residual_scale, residual_sumsq)
         rhs_squared = _true_residual_rhs_squared(rhs, fallback_rows)
-        reuse = eltype(A) <: _ResidualIEEE && values isa Vector{<:_ResidualIEEE} &&
-                x isa Vector{<:_ResidualIEEE} && rhs isa Vector{<:_ResidualIEEE} &&
+        reuse = eltype(A) <: _IEEENumber && values isa Vector{<:_IEEENumber} &&
+                x isa Vector{<:_IEEENumber} && rhs isa Vector{<:_IEEENumber} &&
                 rounding(BigFloat) === RoundNearest
         # Only these fresh, call-local objects are mutated. The squared norm
         # is still rounded and accumulated at the original outer precision.
@@ -1226,15 +1224,15 @@ end
 end
 
 const _CompensatedResidualMatrix = Union{
-    StridedMatrix{<:_ResidualIEEE},
-    Adjoint{<:_ResidualIEEE,<:StridedMatrix},
-    Transpose{<:_ResidualIEEE,<:StridedMatrix}}
+    StridedMatrix{<:_IEEENumber},
+    Adjoint{<:_IEEENumber,<:StridedMatrix},
+    Transpose{<:_IEEENumber,<:StridedMatrix}}
 
 # A*x - rhs with the rounding errors of about twice the working precision
 # (T. Ogita, S. M. Rump and S. Oishi, SIAM J. Sci. Comput. 26, 1955, 2005).
 function _compensated_residual!(
         residual::Vector{ComplexF64}, A::_CompensatedResidualMatrix,
-        x::AbstractVector{<:_ResidualIEEE}, rhs::Vector{ComplexF64})
+        x::AbstractVector{<:_IEEENumber}, rhs::Vector{ComplexF64})
     residual .= .-rhs
     errors = zeros(ComplexF64, length(rhs))
     @inline function add!(row, column)
@@ -1356,7 +1354,7 @@ function _true_residual_ratio(
             error_norm = hypot(norm(analysis.real_error), norm(analysis.imag_error))
             ratio = _certain_true_residual_ratio(residual, rhs, error_norm, decide_at)
             if ratio === nothing && residual_operator isa _CompensatedResidualMatrix &&
-               eltype(x) <: _ResidualIEEE
+               eltype(x) <: _IEEENumber
                 _compensated_residual!(residual, residual_operator, x, rhs)
                 error_norm *= _ieee_product_error_factor(Float64, 2, size(A, 2))
                 ratio = _certain_true_residual_ratio(residual, rhs, error_norm, decide_at)

@@ -244,7 +244,7 @@ end
 |-------|------|------------|-------------|
 | `rhat` | `Matrix{Float64}` | `(3, N_omega)` | Unit direction vectors: `rhat[:, q] = [sin(theta) cos(phi), sin(theta) sin(phi), cos(theta)]`. |
 | `theta` | `Vector{Float64}` | `N_omega` | Polar angle in [0, pi], measured from the +z axis. theta = 0 is broadside (+z), theta = pi/2 is the horizon. |
-| `phi` | `Vector{Float64}` | `N_omega` | Azimuthal angle in [0, 2pi), measured from the +x axis in the xy-plane. |
+| `phi` | `Vector{Float64}` | `N_omega` | Azimuthal angle in [0, 2pi], measured from the +x axis in the xy-plane. |
 | `w` | `Vector{Float64}` | `N_omega` | Quadrature weights in steradians. For a full sphere, `sum(w) ~ 4pi`. To integrate a function over the sphere: `integral = sum(f.(directions) .* w)`. |
 
 Far-field and optimization routines validate custom grids before use. Every

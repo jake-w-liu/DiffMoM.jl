@@ -140,11 +140,6 @@ function _p2_point_in_poly(p::_P2, v::Vector{_P2}, tol::Float64)
     return inside
 end
 
-# Axis-aligned bbox overlap (bboxes as (xmin, ymin, xmax, ymax)).
-_p2_bbox_overlap(a::NTuple{4,Float64}, b::NTuple{4,Float64}, tol::Float64) =
-    a[1] <= b[3] + tol && b[1] <= a[3] + tol &&
-    a[2] <= b[4] + tol && b[2] <= a[4] + tol
-
 _p2_bbox(v::Vector{_P2}) =
     (minimum(p -> p[1], v), minimum(p -> p[2], v),
      maximum(p -> p[1], v), maximum(p -> p[2], v))

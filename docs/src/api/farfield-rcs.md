@@ -45,8 +45,10 @@ limits are checked before allocation.
 
 The radiation matrix is dense. Its raw `ComplexF64` payload is
 $16(3N_\Omega)N$ bytes, before quadrature caches and workspace. The API exposes
-limits for output bytes, total work bytes, interaction terms, and exceptional
-high-precision work.
+limits for output bytes, total work bytes, interaction terms, and the
+high-precision work for numbers outside the ordinary range. A field component
+that vanishes by symmetry keeps the rounding error of its sum, about 16 digits
+below the largest field.
 
 ## Incident-source far field
 

@@ -685,7 +685,7 @@ end
 
 @inline _ieee_bilinear_supported_eltype(
     ::Type{T}, ::Type{Float64}) where {T} =
-    T <: Union{Float32,Float64,ComplexF32,ComplexF64}
+    T <: _IEEENumber
 @inline _ieee_bilinear_supported_eltype(
     ::Type{T}, ::Type{Float32}) where {T} =
     T <: Union{Float32,ComplexF32}

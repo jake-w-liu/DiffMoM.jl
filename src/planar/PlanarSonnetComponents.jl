@@ -70,16 +70,6 @@ function _sonnet_component_scalar(p,text,scale,variables,freq)
         throw(ArgumentError("native IDEAL value must remain finite, nonnegative and preserve nonzero values in SI units"))
     stored
 end
-function _sonnet_component_variables(variables,max_bytes)
-    variables isa AbstractDict || throw(ArgumentError("native component variables must be a dictionary"))
-    isempty(variables) && return variables
-    all(key->key isa AbstractString,keys(variables)) || throw(ArgumentError("native variable names must be strings"))
-    needed=_checked_payload_sum("native component variable storage",512,
-        _checked_array_payload_bytes(UInt8,128,length(variables)),2sum(ncodeunits,keys(variables)))
-    _enforce_payload_limit(needed,max_bytes,"native component variable storage","max_bytes")
-    all(value->value isa Real,values(variables)) || throw(ArgumentError("native variable overrides must be real numbers"))
-    Dict(String(key)=>_circuit_stored_real(value,"native component variable override") for (key,value) in variables)
-end
 
 function _sonnet_component_ideal_preflight(p,variables,freq)
     for component in p.components,record in component

@@ -17,7 +17,6 @@ const _DEFAULT_MAX_EXCITATION_TERMS = 200_000_000
 const _DEFAULT_MAX_MULTI_EXACT_BYTES = 512 * 1024 * 1024
 const _MULTI_EXACT_BYTES_PER_ENTRY = 1536
 const _MULTI_EXACT_BASE_BYTES = 4096
-const _EXCITATION_SURFACE_FALLBACK_PRECISION = 4352
 const _MAX_MULTI_EXCITATION_DEPTH = 64
 
 function _multi_exact_accumulator_bytes(N::Int)
@@ -120,9 +119,7 @@ function _multiple_excitation_profile_work_bytes(
         total += BigInt(sizeof(SVector{2,Float64}) + sizeof(Float64)) * Nq
     end
     total += BigInt(sizeof(ComplexF64)) * N * temporary_rhs_count
-    total += BigInt(2) * (
-        sizeof(ComplexF64) + sizeof(_ExcitationSurfacePrimitive)) *
-        max_quadrature_points
+    total += BigInt(2) * sizeof(_ExcitationSurfacePrimitive) * max_quadrature_points
     total <= typemax(Int) ||
         throw(ArgumentError(
             "multiple-excitation raw-workspace estimate overflows Int"))
@@ -497,29 +494,25 @@ end
            _source_scaling_extreme_component(imag(value))
 end
 
+# Only the largest coordinate of two points counts. Rounding leaves tiny ones beside it,
+# for example when a structure is turned.
+@inline _source_extreme_positions(first::Vec3, second::Vec3) =
+    _source_scaling_extreme_component(
+        max(maximum(abs, first), maximum(abs, second)))
+
+# A phase needs more digits if it is so large that the rounding of its terms shows, or if
+# a product on the way leaves the range. A tiny term beside the others does no harm.
 @inline function _source_phase_requires_fallback(
     scale::Float64,
     first_vector::Vec3,
     second_vector::Vec3,
 )
-    _source_scaling_extreme_value(scale) && return true
-    iszero(scale) && return false
-    scale_exponent = exponent(abs(scale))
-    @inbounds for component in 1:3
-        first_value = first_vector[component]
-        second_value = second_vector[component]
-        (_source_scaling_extreme_value(first_value) ||
-         _source_scaling_extreme_value(second_value)) && return true
-        if !iszero(first_value) && !iszero(second_value)
-            # The extra two bits conservatively cover both significand
-            # products and the three-term dot reduction.
-            term_exponent = scale_exponent +
-                            exponent(abs(first_value)) +
-                            exponent(abs(second_value)) + 2
-            term_exponent > _SOURCE_PHASE_FAST_TERM_EXPONENT && return true
-        end
-    end
-    return false
+    largest_product = maximum(abs, first_vector) * maximum(abs, second_vector)
+    (iszero(scale) || iszero(largest_product)) && return false
+    # The factor 4 covers the significands and the sum of three terms.
+    ordinary = ldexp(1.0, -900) < largest_product < ldexp(1.0, 900) &&
+        4 * abs(scale) * largest_product < ldexp(1.0, _SOURCE_PHASE_FAST_TERM_EXPONENT)
+    return !ordinary
 end
 
 @inline function _source_phase_precision(
@@ -581,11 +574,8 @@ end
     amplitude::Number,
     vector::SVector{3,<:Number},
 )
-    _source_scaling_extreme_value(amplitude) && return true
-    @inbounds for component in vector
-        _source_scaling_extreme_value(component) && return true
-    end
-    return false
+    return _source_scaling_extreme_value(amplitude) ||
+           _source_scaling_extreme_component(maximum(_largest_component, vector))
 end
 
 @inline function _source_product_requires_exact(
@@ -1475,11 +1465,8 @@ end
 )
     (!isfinite(distance) ||
      _source_scaling_extreme_value(k) ||
-     _source_scaling_extreme_value(distance)) && return true
-    @inbounds for component in 1:3
-        (_source_scaling_extreme_value(r[component]) ||
-         _source_scaling_extreme_value(pat.phase_center[component])) && return true
-    end
+     _source_scaling_extreme_value(distance) ||
+     _source_extreme_positions(r, pat.phase_center)) && return true
     argument = k * distance
     (!isfinite(argument) ||
      (!iszero(argument) && exponent(abs(argument)) > 32)) && return true
@@ -1525,21 +1512,8 @@ end
         Fϕ = conj(Fϕ)
     end
 
-    theta_field = Fθ * eθ
-    phi_field = Fϕ * eϕ
-    angular_field = theta_field + phi_field
-    _source_vector_sum_requires_exact(
-        theta_field, phi_field, angular_field) &&
-        return _pattern_feed_field_exact(r, pat, k)
-    unphased_field = angular_field / R
-    phase = exp(-1im * k * R)
-    field = unphased_field * phase
+    field = (Fθ * eθ + Fϕ * eϕ) / R * cis(-k * R)
     all(isfinite, field) || return _pattern_feed_field_exact(r, pat, k)
-    @inbounds for component in 1:3
-        _source_product_requires_exact(
-            unphased_field[component], phase, field[component]) &&
-            return _pattern_feed_field_exact(r, pat, k)
-    end
     return CVec3(field)
 end
 
@@ -1623,18 +1597,8 @@ end
     end
     phase = _source_phase(
         1.0, k_vec, r, -1.0, "plane-wave incident field")
-    scaled_field = pol * E0
-    value = scaled_field * phase
-    if all(isfinite, value)
-        @inbounds for component in 1:3
-            _source_product_requires_exact(
-                scaled_field[component], phase, value[component]) &&
-                return _source_scaled_phase_vector_exact(
-                    E0, pol, 1.0, k_vec, r, -1.0,
-                    "plane-wave incident field")
-        end
-        return value
-    end
+    value = (pol * E0) * phase
+    all(isfinite, value) && return value
     return _source_scaled_phase_vector_exact(
         E0, pol, 1.0, k_vec, r, -1.0,
         "plane-wave incident field")
@@ -2341,12 +2305,7 @@ end
     k::Float64,
     distance::Float64,
 )
-    !isfinite(distance) && return true
-    @inbounds for component in 1:3
-        (_source_scaling_extreme_value(r[component]) ||
-         _source_scaling_extreme_value(dipole.position[component])) &&
-            return true
-    end
+    (!isfinite(distance) || _source_extreme_positions(r, dipole.position)) && return true
     argument = k * distance
     return !isfinite(argument) ||
            (!iszero(argument) && exponent(abs(argument)) > 32)
@@ -2459,57 +2418,29 @@ end
         return _dipole_incident_field_exact(r, dipole, k)
 
     p = dipole.moment
-    projection_direction = _source_power_of_two_scaled_direction(R_vec)
-    direction_norm_squared = sum(abs2, projection_direction)
+    direction = _source_power_of_two_scaled_direction(R_vec)
+    direction_norm_squared = sum(abs2, direction)
+    argument = complex(0.0, -k * R)
+    # (1 + ikR) exp(-ikR). Its imaginary part falls as (kR)^3 near the source, where the
+    # two terms of the product would cancel.
+    near_phase = -_green_radial_exponential_factor(argument)
 
-    if dipole.type == :electric
-        term1 = _dipole_cross(
-            _dipole_cross(projection_direction, p),
-            projection_direction) /
-            direction_norm_squared * k^2
-        radial_projection = projection_direction *
-                            dot(projection_direction, p) /
-                            direction_norm_squared
-        term2 = (3 * radial_projection - p) *
-                (1 / R^2 + 1im * k / R)
-        combined = term1 + term2
-        phase = exp(-1im * k * R)
-        phased = combined * phase
-        value = phased / (4π * ϵ0 * R)
-        all(isfinite, value) ||
-            return _dipole_incident_field_exact(r, dipole, k)
-        @inbounds for component in 1:3
-            _source_product_requires_exact(
-                combined[component], phase, phased[component]) &&
-                return _dipole_incident_field_exact(r, dipole, k)
-        end
-        return CVec3(value)
+    value = if dipole.type == :electric
+        transverse = _dipole_cross(_dipole_cross(direction, p), direction) /
+                     direction_norm_squared
+        static = 3 * direction * dot(direction, p) / direction_norm_squared - p
+        ((k^2 * cis(-k * R)) * transverse + (near_phase / R^2) * static) / (4π * ϵ0 * R)
     elseif dipole.type == :magnetic
         # E = (η0/4π) (k^2/R - i k/R^2) e^{-ikR} (m × R̂)
         # Derived from E = -i k η0 (∇G × m), G = e^{-ikR}/(4πR); radiating (1/R)
         # term has a REAL coefficient, matching the electric-dipole convention.
-        radial_factor = (η0 / (4π)) *
-                        (k^2 / R - 1im * k / R^2)
-        phase = exp(-1im * k * R)
-        phased_factor = radial_factor * phase
-        (isfinite(phased_factor) &&
-         !_source_product_requires_exact(
-            radial_factor, phase, phased_factor)) ||
-            return _dipole_incident_field_exact(r, dipole, k)
-        angular_field = _dipole_cross(p, projection_direction) /
-                        sqrt(direction_norm_squared)
-        value = phased_factor * angular_field
-        all(isfinite, value) ||
-            return _dipole_incident_field_exact(r, dipole, k)
-        @inbounds for component in 1:3
-            _source_product_requires_exact(
-                phased_factor, angular_field[component], value[component]) &&
-                return _dipole_incident_field_exact(r, dipole, k)
-        end
-        return CVec3(value)
+        (η0 / (4π) * (-1im * k / R^2) * near_phase) *
+            (_dipole_cross(p, direction) / sqrt(direction_norm_squared))
     else
         error("Dipole type must be :electric or :magnetic, got $(dipole.type).")
     end
+    all(isfinite, value) || return _dipole_incident_field_exact(r, dipole, k)
+    return CVec3(value)
 end
 
 """
@@ -2569,12 +2500,7 @@ end
     displacement = r - mono.position
     distance = hypot(
         displacement[1], displacement[2], displacement[3])
-    !isfinite(distance) && return true
-    @inbounds for component in 1:3
-        (_source_scaling_extreme_value(r[component]) ||
-         _source_scaling_extreme_value(mono.position[component])) &&
-            return true
-    end
+    (!isfinite(distance) || _source_extreme_positions(r, mono.position)) && return true
     (_source_scaling_extreme_value(k) ||
      _source_scaling_extreme_value(mono.height) ||
      _source_scaling_extreme_value(mono.amplitude)) && return true
@@ -2982,21 +2908,21 @@ function _incident_electric_field(excitation::MultiExcitation, r::Vec3, k)
                 "failed incident-field evaluation: $(sprint(showerror, err))"
             )
         end)::CVec3
-        _source_scaled_vector_requires_fallback(w, child) &&
+        _weighted_child_requires_exact(w, child) &&
             return _multi_incident_electric_field_exact(excitation, r, k)
-        contribution = w * child
-        @inbounds for component in 1:3
-            _source_product_requires_exact(
-                w, child[component], contribution[component]) &&
-                return _multi_incident_electric_field_exact(excitation, r, k)
-        end
-        updated = E + contribution
-        (all(isfinite, updated) &&
-         !_source_vector_sum_requires_exact(E, contribution, updated)) ||
-            return _multi_incident_electric_field_exact(excitation, r, k)
-        E = updated
+        E += w * child
     end
+    all(isfinite, E) || return _multi_incident_electric_field_exact(excitation, r, k)
     return E
+end
+
+# The values of one source in a weighted sum need more digits if they are so small that
+# underflow has cost digits, or if the weight lets them overflow. Sources that cancel, as
+# on a plane of symmetry, leave the rounding error of their sum.
+@inline function _weighted_child_requires_exact(weight::Number, child::AbstractVector)
+    size = _largest_component(child)
+    (iszero(weight) || iszero(size)) && return false
+    return size < _TINY_RESULT || !isfinite(4 * size * _largest_component(weight))
 end
 
 """
@@ -3038,8 +2964,8 @@ can therefore stand at any distance from the metal, and a monopole without
 image can stand on it. A dipole or loop on the metal, or a wire along it, is
 an error.
 
-`max_exact_bytes` bounds the retained high-precision accumulator used only
-when a `MultiExcitation` needs overflow, underflow, or cancellation recovery.
+`max_exact_bytes` bounds the high-precision accumulator of a `MultiExcitation`. It is
+used only if a value leaves the range of double precision before its weight is applied.
 """
 function assemble_excitation(mesh::TriMesh, rwg::RWGData,
                              excitation::AbstractExcitation;
@@ -3185,220 +3111,73 @@ end
 # Specialized assembly functions
 # ------------------------------------------------------------------
 
-@noinline function _excitation_surface_term_exact(
-    basis_value::SVector{3,<:Number},
-    incident_field::SVector{3,<:Number},
-    area::Float64,
-    quadrature_weight::Float64,
-)
-    return setprecision(
-            BigFloat, _EXCITATION_SURFACE_FALLBACK_PRECISION) do
-        inner_product = zero(Complex{BigFloat})
-        @inbounds for component in 1:3
-            inner_product += conj(Complex{BigFloat}(
-                                 basis_value[component])) *
-                             Complex{BigFloat}(
-                                 incident_field[component])
-        end
-        converted = ComplexF64(
-            -2 * BigFloat(quadrature_weight) * BigFloat(area) *
-            inner_product)
-        isfinite(converted) ||
-            throw(OverflowError(
-                "excitation surface integral term is outside the " *
-                "ComplexF64 range"))
-        return converted
-    end
+# Factors of the right-hand side integral at one quadrature point
+struct _ExcitationSurfacePrimitive
+    basis_value::CVec3
+    incident_field::CVec3
+    area::Float64
+    quadrature_weight::Float64
 end
 
+@inline _shifted(value::ComplexF64, shift::Int) =
+    complex(ldexp(real(value), shift), ldexp(imag(value), shift))
+
+# The sum of `_excitation_surface_sum` for factors far outside the ordinary range. Powers
+# of two are taken out of all factors, and only the result has to be in range.
+@noinline function _scaled_excitation_sum(primitives, term_count::Int, name...)
+    largest(size) = maximum(index -> size(primitives[index]), 1:term_count; init=0.0)
+    sizes = (largest(point -> maximum(_largest_component, point.basis_value)),
+             largest(point -> maximum(_largest_component, point.incident_field)),
+             largest(point -> point.area))
+    any(iszero, sizes) && return 0.0im
+    all(isfinite, sizes) ||
+        throw(OverflowError(string("excitation RHS ", name..., " has a factor that is not finite")))
+    basis_shift, field_shift, area_shift = map(exponent, sizes)
+    total = 0.0im
+    for index in 1:term_count
+        point = primitives[index]
+        weight = 2 * point.quadrature_weight * ldexp(point.area, -area_shift)
+        total -= weight * dot(_shifted.(point.basis_value, -basis_shift),
+                              _shifted.(point.incident_field, -field_shift))
+    end
+    value = _shifted(total, basis_shift + field_shift + area_shift)
+    isfinite(value) ||
+        throw(OverflowError(string("excitation RHS ", name..., " is outside the ComplexF64 range")))
+    return value
+end
+
+@inline _excitation_term(point::_ExcitationSurfacePrimitive) =
+    -(2 * point.quadrature_weight * point.area) * dot(point.basis_value, point.incident_field)
+
+# -2 w A conj(f)·E at one quadrature point
 @inline function _excitation_surface_term(
     basis_value::SVector{3,<:Number},
     incident_field::SVector{3,<:Number},
     area::Float64,
     quadrature_weight::Float64,
 )
-    first = conj(basis_value[1]) * incident_field[1]
-    second = conj(basis_value[2]) * incident_field[2]
-    third = conj(basis_value[3]) * incident_field[3]
-    products_preserve_range =
-        isfinite(first) && isfinite(second) && isfinite(third) &&
-        (!iszero(first) || iszero(basis_value[1]) ||
-         iszero(incident_field[1])) &&
-        (!iszero(second) || iszero(basis_value[2]) ||
-         iszero(incident_field[2])) &&
-        (!iszero(third) || iszero(basis_value[3]) ||
-         iszero(incident_field[3]))
-    products_preserve_range ||
-        return _excitation_surface_term_exact(
-            basis_value, incident_field, area, quadrature_weight)
-
-    inner_product = first + second + third
-    real_magnitude = abs(real(first)) + abs(real(second)) + abs(real(third))
-    imag_magnitude = abs(imag(first)) + abs(imag(second)) + abs(imag(third))
-    products_are_accurate =
-        !_source_product_requires_exact(
-            conj(basis_value[1]), incident_field[1], first) &&
-        !_source_product_requires_exact(
-            conj(basis_value[2]), incident_field[2], second) &&
-        !_source_product_requires_exact(
-            conj(basis_value[3]), incident_field[3], third)
-    if !products_are_accurate || !isfinite(inner_product) ||
-       !isfinite(real_magnitude) || !isfinite(imag_magnitude) ||
-       _matrixfree_complex_reduction_requires_exact(
-           inner_product, real_magnitude, imag_magnitude, 3)
-        return _excitation_surface_term_exact(
-            basis_value, incident_field, area, quadrature_weight)
-    end
-    area_product = area * inner_product
-    weighted = -(2 * quadrature_weight) * area_product
-    if isfinite(weighted) &&
-       (!iszero(area_product) || iszero(area) || iszero(inner_product)) &&
-       (!iszero(weighted) || iszero(quadrature_weight) ||
-        iszero(area_product)) &&
-       !_source_product_requires_exact(area, inner_product, area_product) &&
-       !_source_product_requires_exact(
-           -(2 * quadrature_weight), area_product, weighted)
-        return ComplexF64(weighted)
-    end
-    return _excitation_surface_term_exact(
+    point = _ExcitationSurfacePrimitive(
         basis_value, incident_field, area, quadrature_weight)
+    term = _excitation_term(point)
+    isfinite(term) && _largest_component(term) >= _TINY_RESULT && return term
+    return _scaled_excitation_sum((point,), 1, "term")
 end
 
-struct _ExcitationSurfacePrimitive
-    basis_value::CVec3
-    incident_field::CVec3
-    area::Float64
-    quadrature_weight::Float64
-    rounded_zero_requires_retry::Bool
-end
-
-@inline function _store_excitation_surface_term!(
-    terms::Vector{ComplexF64},
-    primitives::Vector{_ExcitationSurfacePrimitive},
-    index::Int,
-    basis_value::SVector{3,<:Number},
-    incident_field::SVector{3,<:Number},
-    area::Float64,
-    quadrature_weight::Float64,
-)
-    basis = CVec3(basis_value)
-    field = CVec3(incident_field)
-    term = _excitation_surface_term(
-        basis, field, area, quadrature_weight)
-    rounded_zero_requires_retry = iszero(term) &&
-        (_source_scaling_extreme_value(area) ||
-         _source_scaling_extreme_value(quadrature_weight) ||
-         any(_source_scaling_extreme_value, basis) ||
-         any(_source_scaling_extreme_value, field))
-    primitives[index] = _ExcitationSurfacePrimitive(
-        basis,
-        field,
-        area,
-        quadrature_weight,
-        rounded_zero_requires_retry,
-    )
-    terms[index] = term
-    return nothing
-end
-
-@noinline function _excitation_surface_sum_exact(
-        terms::Vector{ComplexF64},
-        term_count::Int,
-        basis_index::Int)
-    return setprecision(
-            BigFloat, _EXCITATION_SURFACE_FALLBACK_PRECISION) do
-        total = zero(Complex{BigFloat})
-        @inbounds for index in 1:term_count
-            total += Complex{BigFloat}(terms[index])
-        end
-        converted = ComplexF64(total)
-        isfinite(converted) ||
-            throw(OverflowError(
-                "excitation RHS entry $basis_index is outside the " *
-                "ComplexF64 range"))
-        return converted
-    end
-end
-
-@noinline function _excitation_surface_sum_exact(
+# The right-hand side entry of one basis function. Terms that cancel, as for an edge
+# across the field, leave the rounding error of their sum.
+@inline function _excitation_surface_sum(
         primitives::Vector{_ExcitationSurfacePrimitive},
         term_count::Int,
         basis_index::Int)
-    return setprecision(
-            BigFloat, _EXCITATION_SURFACE_FALLBACK_PRECISION) do
-        total = zero(Complex{BigFloat})
-        @inbounds for index in 1:term_count
-            primitive = primitives[index]
-            inner_product = zero(Complex{BigFloat})
-            for component in 1:3
-                inner_product +=
-                    conj(Complex{BigFloat}(
-                        primitive.basis_value[component])) *
-                    Complex{BigFloat}(
-                        primitive.incident_field[component])
-            end
-            total -= 2 * BigFloat(primitive.quadrature_weight) *
-                     BigFloat(primitive.area) * inner_product
-        end
-        converted = ComplexF64(total)
-        isfinite(converted) ||
-            throw(OverflowError(
-                "excitation RHS entry $basis_index is outside the " *
-                "ComplexF64 range"))
-        return converted
-    end
-end
-
-@inline function _excitation_surface_sum_state(
-        terms::Vector{ComplexF64}, term_count::Int)
-    total = zero(ComplexF64)
-    real_magnitude = 0.0
-    imag_magnitude = 0.0
-    needs_fallback = false
+    total = 0.0im
+    largest = 0.0
     @inbounds for index in 1:term_count
-        term = terms[index]
-        needs_fallback |= _source_scaling_extreme_value(term)
+        term = _excitation_term(primitives[index])
         total += term
-        real_magnitude += abs(real(term))
-        imag_magnitude += abs(imag(term))
+        largest = _larger(largest, _largest_component(term))
     end
-    needs_fallback |= !isfinite(total) ||
-                      !isfinite(real_magnitude) ||
-                      !isfinite(imag_magnitude) ||
-                      _matrixfree_complex_reduction_requires_exact(
-                          total, real_magnitude, imag_magnitude, term_count)
-    return total, needs_fallback
-end
-
-@inline function _excitation_surface_sum(
-        terms::Vector{ComplexF64},
-        term_count::Int,
-        basis_index::Int)
-    total, needs_fallback =
-        _excitation_surface_sum_state(terms, term_count)
-    return needs_fallback ?
-           _excitation_surface_sum_exact(
-               terms, term_count, basis_index) : total
-end
-
-@inline function _excitation_surface_sum(
-        terms::Vector{ComplexF64},
-        primitives::Vector{_ExcitationSurfacePrimitive},
-        term_count::Int,
-        basis_index::Int)
-    total, needs_fallback =
-        _excitation_surface_sum_state(terms, term_count)
-    if !needs_fallback
-        @inbounds for index in 1:term_count
-            if primitives[index].rounded_zero_requires_retry
-                needs_fallback = true
-                break
-            end
-        end
-    end
-    return needs_fallback ?
-           _excitation_surface_sum_exact(
-               primitives, term_count, basis_index) : total
+    isfinite(total) && largest >= _TINY_RESULT && return total
+    return _scaled_excitation_sum(primitives, term_count, "entry ", basis_index)
 end
 
 function assemble_plane_wave(mesh::TriMesh, rwg::RWGData,
@@ -3414,7 +3193,6 @@ function assemble_plane_wave(mesh::TriMesh, rwg::RWGData,
 
     CT = ComplexF64
     v = zeros(CT, N)
-    terms = Vector{ComplexF64}(undef, 2Nq)
     primitives = Vector{_ExcitationSurfacePrimitive}(undef, 2Nq)
 
     for n in 1:N
@@ -3429,12 +3207,10 @@ function assemble_plane_wave(mesh::TriMesh, rwg::RWGData,
                 Einc = _plane_wave_field_unchecked(
                     rq, pw.k_vec, pw.E0, pw.pol)
                 term_count += 1
-                _store_excitation_surface_term!(
-                    terms, primitives, term_count, fn, Einc, A, wq[q])
+                primitives[term_count] = _ExcitationSurfacePrimitive(fn, Einc, A, wq[q])
             end
         end
-        v[n] = _excitation_surface_sum(
-            terms, primitives, term_count, n)
+        v[n] = _excitation_surface_sum(primitives, term_count, n)
     end
 
     return v
@@ -3567,15 +3343,14 @@ function _assemble_singular_source(
     # The separate charge of a wire is a second term for every point.
     any(rule -> rule.divided, rules) && (capacity *= 2)
     v = zeros(ComplexF64, rwg.nedges)
-    terms = Vector{ComplexF64}(undef, capacity)
     primitives = Vector{_ExcitationSurfacePrimitive}(undef, capacity)
     term_count = Ref(0)
-    store(basis, E, area, weight) = _store_excitation_surface_term!(
-        terms, primitives, term_count[] += 1, basis, E, area, weight)
+    store(basis, E, area, weight) = (primitives[term_count[] += 1] =
+        _ExcitationSurfacePrimitive(basis, E, area, weight))
     for n in 1:rwg.nedges
         term_count[] = 0
         _visit_source_terms(store, field, source, rwg, n, rules, areas)
-        v[n] = _excitation_surface_sum(terms, primitives, term_count[], n)
+        v[n] = _excitation_surface_sum(primitives, term_count[], n)
     end
     return v
 end
@@ -3605,7 +3380,6 @@ function assemble_imported_excitation(mesh::TriMesh, rwg::RWGData,
     Nq = length(wq)
 
     v = zeros(ComplexF64, N)
-    terms = Vector{ComplexF64}(undef, 2Nq)
     primitives = Vector{_ExcitationSurfacePrimitive}(undef, 2Nq)
 
     for n in 1:N
@@ -3627,21 +3401,13 @@ function assemble_imported_excitation(mesh::TriMesh, rwg::RWGData,
                 Einc = _check_finite_cvec3(
                     Einc, "ImportedExcitation mapped electric field")
                 term_count += 1
-                # Only owned numeric range failures request coherent recovery.
-                # Callback and callback-value validation errors above propagate
-                # directly, even for zero weights.
-                try
-                    _store_excitation_surface_term!(
-                        terms, primitives, term_count, fn, Einc, A, wq[q])
-                catch err
-                    _coherent && err isa OverflowError && return nothing
-                    rethrow()
-                end
+                primitives[term_count] = _ExcitationSurfacePrimitive(fn, Einc, A, wq[q])
             end
         end
+        # Only owned numeric range failures request coherent recovery. Errors of
+        # the callback and of its values propagate directly, even for zero weights.
         try
-            v[n] = _excitation_surface_sum(
-                terms, primitives, term_count, n)
+            v[n] = _excitation_surface_sum(primitives, term_count, n)
         catch err
             _coherent && err isa OverflowError && return nothing
             rethrow()
@@ -3662,7 +3428,6 @@ function assemble_pattern_feed(mesh::TriMesh, rwg::RWGData,
     Nq = length(wq)
 
     v = zeros(ComplexF64, N)
-    terms = Vector{ComplexF64}(undef, 2Nq)
     primitives = Vector{_ExcitationSurfacePrimitive}(undef, 2Nq)
 
     for n in 1:N
@@ -3676,38 +3441,13 @@ function assemble_pattern_feed(mesh::TriMesh, rwg::RWGData,
                 fn = eval_rwg(rwg, n, rq, t)
                 Einc = _pattern_feed_field_unchecked(rq, pat)
                 term_count += 1
-                _store_excitation_surface_term!(
-                    terms, primitives, term_count, fn, Einc, A, wq[q])
+                primitives[term_count] = _ExcitationSurfacePrimitive(fn, Einc, A, wq[q])
             end
         end
-        v[n] = _excitation_surface_sum(
-            terms, primitives, term_count, n)
+        v[n] = _excitation_surface_sum(primitives, term_count, n)
     end
 
     return v
-end
-
-@inline function _multi_assembly_child_requires_exact(
-        weight::ComplexF64,
-        child::AbstractVector{ComplexF64},
-        output::AbstractVector{ComplexF64})
-    iszero(weight) && return false
-    weight_is_extreme = _source_scaling_extreme_value(weight)
-    @inbounds for index in eachindex(child, output)
-        value = child[index]
-        iszero(value) && continue
-        (weight_is_extreme || _source_scaling_extreme_value(value)) &&
-            return true
-        product = weight * value
-        (!isfinite(product) || iszero(product) ||
-         _source_product_requires_exact(weight, value, product)) &&
-            return true
-        combined = output[index] + product
-        (!isfinite(combined) ||
-         _scaled_sum_requires_exact(output[index], product, combined)) &&
-            return true
-    end
-    return false
 end
 
 # Coherent surface reactions must apply weights before narrowing either a
@@ -3816,10 +3556,7 @@ function assemble_multi(mesh::TriMesh, rwg::RWGData,
         child === nothing &&
             return _assemble_multi_exact!(v, mesh, rwg, multi, quad_order,
                                           cache, exact_byte_limit)
-        _source_scaling_extreme_value(w) &&
-            return _assemble_multi_exact!(v, mesh, rwg, multi, quad_order,
-                                          cache, exact_byte_limit)
-        _multi_assembly_child_requires_exact(w, child, v) &&
+        _weighted_child_requires_exact(w, child) &&
             return _assemble_multi_exact!(
                 v, mesh, rwg, multi, quad_order, cache,
                 exact_byte_limit)

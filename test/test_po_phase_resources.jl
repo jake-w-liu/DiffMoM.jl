@@ -1,12 +1,17 @@
 module POPhaseResourceTests
 using DiffMoM, LinearAlgebra, Test
 
-function phase_allocations(k, direction, vertices, area)
-    DiffMoM._phase_integral_analytical(k, direction, vertices..., area)
-    return @allocated DiffMoM._phase_integral_analytical(k, direction, vertices..., area)
+function phase_integral(k, direction, vertices, area)
+    phases = map(vertex -> k * dot(direction, vertex), vertices)
+    return area * DiffMoM._triangle_phase_mean(phases..., map(phase -> cis(phase / 2), phases)...)
 end
 
-@testset "PO canonical phase integration avoids per-interaction storage" begin
+function phase_allocations(k, direction, vertices, area)
+    phase_integral(k, direction, vertices, area)
+    return @allocated phase_integral(k, direction, vertices, area)
+end
+
+@testset "PO phase integrals agree with a quadrature and need no storage" begin
     vertices = (Vec3(-.03, .01, .02), Vec3(.08, .02, .02), Vec3(.01, .09, .02))
     area = norm(cross(vertices[2]-vertices[1], vertices[3]-vertices[1]))/2
     nodes, weights = DiffMoM.gauss_legendre(24)
@@ -22,8 +27,7 @@ end
         end
         for permutation in permutations
             ordered = ntuple(i -> vertices[permutation[i]], 3)
-            @test DiffMoM._phase_integral_analytical(k, direction, ordered..., area) ≈
-                  reference rtol=1e-12 atol=1e-15
+            @test phase_integral(k, direction, ordered, area) ≈ reference rtol=1e-13 atol=1e-17
         end
         @test phase_allocations(k, direction, vertices, area) == 0
     end

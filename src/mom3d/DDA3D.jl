@@ -355,8 +355,6 @@ end
 
 @inline _alpha_apply(alpha::Number, E::CVec3) = alpha * E
 @inline _alpha_apply(alpha::_CMat3DDA, E::CVec3) = alpha * E
-@inline _alpha_block(G, alpha::Number) = G * alpha
-@inline _alpha_block(G, alpha::_CMat3DDA) = G * alpha
 
 @inline function _alpha_basis_vector_3d(alpha::Number, column::Int)
     z = zero(ComplexF64)
@@ -915,11 +913,7 @@ end
     # A finite Float64 phase can still be unrelated to the phase of the exact
     # supplied coordinates once its ulp is appreciable.  Extreme coordinates
     # also require exact subtraction before the distance is formed.
-    @inbounds for component in 1:3
-        (_source_scaling_extreme_value(r[component]) ||
-         _source_scaling_extreme_value(rp[component])) && return true
-    end
-    _source_scaling_extreme_value(k) && return true
+    (_source_extreme_positions(r, rp) || _source_scaling_extreme_value(k)) && return true
     phase = k * distance
     return !isfinite(phase) ||
            (!iszero(phase) && exponent(abs(phase)) > 32)

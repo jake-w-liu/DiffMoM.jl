@@ -181,8 +181,8 @@ end
         used(grid) = (solve_ptd(body, C0, wave; grid); @allocated solve_ptd(body, C0, wave; grid))
         small, large = make_sph_grid(10, 20), make_sph_grid(40, 40)
         added = length(large.w) - length(small.w)
-        payload = DiffMoM._po_work_bytes(48, 1600) + DiffMoM._ptd_additional_work_bytes(24, 1600) -
-                  DiffMoM._po_work_bytes(48, 200) - DiffMoM._ptd_additional_work_bytes(24, 200)
+        payload = DiffMoM._po_work_bytes(48, 26, 1600) + DiffMoM._ptd_additional_work_bytes(24, 1600) -
+                  DiffMoM._po_work_bytes(48, 26, 200) - DiffMoM._ptd_additional_work_bytes(24, 200)
         @test used(large) - used(small) < payload + 200 * added
     end
 

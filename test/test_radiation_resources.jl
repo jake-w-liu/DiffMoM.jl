@@ -1,29 +1,16 @@
-# An out-of-line call must retain allocation-free immutable reductions even
-# when the compiler cannot inline the shared cancellation classifier.
-@noinline function _radiation_reduction_barrier(value, real_bound, imag_bound)
-    DiffMoM._farfield_vector_reduction_requires_exact(
-        value, real_bound, imag_bound, 6)
-end
-
-function _radiation_reduction_barrier_allocation(value, real_bound, imag_bound)
-    _radiation_reduction_barrier(value, real_bound, imag_bound)
-    @allocated for _ in 1:1024
-        _radiation_reduction_barrier(value, real_bound, imag_bound)
+# Along its current a basis function does not radiate, and the parts of its two triangles
+# cancel. Such directions must need no more memory than others.
+@testset "Radiation vectors along the currents" begin
+    mesh = make_rect_plate(2.0, 2.0, 10, 10)
+    rwg = build_rwg(mesh)
+    function memory(azimuth)
+        grid = SphGrid(repeat([cos(azimuth), sin(azimuth), 0.0], 1, 40),
+                       fill(π / 2, 40), fill(azimuth, 40), ones(40))
+        radiation_vectors(mesh, rwg, grid, 2π)
+        return @allocated radiation_vectors(mesh, rwg, grid, 2π)
     end
-end
-
-@testset "Radiation reductions across a compiler call boundary" begin
-    real_bound = Vec3(1.0, 2.0, 3.0)
-    imag_bound = Vec3(3.0, 2.0, 1.0)
-    ordinary = CVec3(1 + 2im, 2 + 1im, 3 + 1im)
-    cancelled = CVec3(1.0e-16, 0, 0)
-    for (value, expected) in ((ordinary, false), (cancelled, true))
-        @test _radiation_reduction_barrier(value, real_bound, imag_bound) == expected
-        @test DiffMoM._farfield_vector_reduction_requires_exact(
-            value, MVector(real_bound), MVector(imag_bound), 6) == expected
-        @test _radiation_reduction_barrier_allocation(
-            value, real_bound, imag_bound) == 0
+    usual = memory(0.3)
+    for azimuth in (0.0, π / 4, π / 2, π)
+        @test memory(azimuth) <= usual + 10_000
     end
-    @test !_radiation_reduction_barrier(zero(CVec3), zero(Vec3), zero(Vec3))
-    @test _radiation_reduction_barrier(ordinary, Vec3(Inf, 0, 0), imag_bound)
 end

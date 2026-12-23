@@ -275,8 +275,9 @@ v_combined = assemble_excitation(mesh, rwg, combined)
 
 Nested graphs must be acyclic and no deeper than 64 levels. Shared children in
 separate branches are allowed. `max_exact_bytes` on `assemble_excitation`
-bounds the high-precision accumulator used only for exceptional range or
-cancellation recovery.
+bounds the high-precision accumulator, which is used only if a value leaves the
+range of double precision before its weight is applied. Sources that cancel, as
+on a plane of symmetry, leave the rounding error of their sum.
 
 ## Assembly functions
 

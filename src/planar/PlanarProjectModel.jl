@@ -157,11 +157,6 @@ function _project_cover(project,value,freq,variables)
     throw(ArgumentError("unsupported project cover $kind"))
 end
 
-function _project_point(project,point,variables)
-    point isa AbstractVector && length(point)==2 || throw(ArgumentError("geometry point must have two coordinates"))
-    return _P2((_project_real(planar_project_value(project,x;dimension=:length,variables),"coordinate") for x in point)...)
-end
-
 function _project_geometry_spec(project,entry,kind)
     allowed=kind=="polygon" ? ["name","level","metal","net","vertices","tech_layer"] :
         ["name","from_level","to_level","via_type","vertices","center","diameter","segments","tech_layer"]

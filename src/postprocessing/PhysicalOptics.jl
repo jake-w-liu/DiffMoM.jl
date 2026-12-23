@@ -5,31 +5,30 @@
 #   Shadow face:      J_s = 0
 #
 # Works directly on triangle meshes — no RWG basis functions needed.
-# Uses analytical phase integration (exact for linear phase over triangles),
-# matching the POFacets 4.5 algorithm (Jenn, NPS).
+# The phase is linear on each triangle, and its integral is exact.
 
 export POResult, solve_po
 
 const _PO_PHASE_FALLBACK_PRECISION = 4352
 const _DEFAULT_MAX_PO_WORK_BYTES = 512 * 1024 * 1024
 
-function _po_work_bytes(Nt::Int, direction_count::Int)
-    # Retained raw arrays owned by solve_po. `POResult` retains E_ff, J_s, and
-    # illuminated; the remaining arrays are construction workspaces.
-    total = BigInt(0)
-    total += BigInt(3 * sizeof(Vec3) + sizeof(Float64) + sizeof(Vec3) +
-                    sizeof(CVec3)) * Nt
-    total += BigInt(sizeof(Bool)) * Nt
-    total += BigInt(sizeof(Vec3) + 3 * sizeof(ComplexF64)) * direction_count
+function _po_work_bytes(Nt::Int, Nv::Int, direction_count::Int)
+    # Raw arrays owned by solve_po. `POResult` keeps E_ff, J_s, and illuminated. The
+    # corners and weights of the lit triangles and the scaled vertices are workspaces,
+    # and each thread has the phases of all vertices for one direction.
+    total = BigInt(sizeof(NTuple{3,Int}) + sizeof(Vec3) + sizeof(CVec3) + sizeof(Bool)) * Nt
+    total += (BigInt(sizeof(Int) + sizeof(Vec3)) + BigInt(
+        sizeof(Float64) + sizeof(ComplexF64)) * Threads.nthreads()) * Nv
+    total += BigInt(3 * sizeof(ComplexF64)) * direction_count
     total <= typemax(Int) ||
         throw(ArgumentError("PO raw-workspace estimate overflows Int"))
     return Int(total)
 end
 
 function _preflight_po_work(
-        Nt::Int, direction_count::Int, max_work_bytes::Integer)
+        Nt::Int, Nv::Int, direction_count::Int, max_work_bytes::Integer)
     return _enforce_payload_limit(
-        _po_work_bytes(Nt, direction_count), max_work_bytes,
+        _po_work_bytes(Nt, Nv, direction_count), max_work_bytes,
         "PO output and workspace", "max_work_bytes")
 end
 
@@ -61,70 +60,15 @@ end
         direction::Vec3,
         phase::ComplexF64,
         triangle::Int)
-    needs_exact = _ieee_dense_extreme_factor(amplitude, Float64) ||
-                  _ieee_dense_extreme_factor(impedance, Float64) ||
-                  _ieee_dense_extreme_factor(phase, Float64)
-    @inbounds for component in direction
-        needs_exact |= _ieee_dense_extreme_factor(component, Float64)
-    end
-    needs_exact && return _po_surface_current_exact(
-        amplitude, impedance, direction, phase, triangle)
+    (_ieee_dense_extreme_factor(amplitude, Float64) ||
+     _ieee_dense_extreme_factor(impedance, Float64)) &&
+        return _po_surface_current_exact(
+            amplitude, impedance, direction, phase, triangle)
     scale = (2.0 * amplitude) / impedance
     value = CVec3(complex.(scale * direction * phase))
     all(isfinite, value) && return value
     return _po_surface_current_exact(
         amplitude, impedance, direction, phase, triangle)
-end
-
-@noinline function _po_farfield_contribution_exact(
-    k::Float64,
-    amplitude::Float64,
-    projection::Vec3,
-    phase_integral::ComplexF64,
-    triangle::Int,
-    direction::Int,
-)
-    return setprecision(BigFloat, _PO_PHASE_FALLBACK_PRECISION) do
-        scale = Complex{BigFloat}(0, 1) * BigFloat(k) *
-                BigFloat(amplitude) / BigFloat(2π)
-        integral = Complex{BigFloat}(phase_integral)
-        value = CVec3(ntuple(component -> begin
-            converted = ComplexF64(
-                scale * BigFloat(projection[component]) * integral)
-            isfinite(converted) ||
-                throw(OverflowError(
-                    "PO far-field contribution is outside the ComplexF64 " *
-                    "range for triangle $triangle, direction $direction"))
-            converted
-        end, 3))
-        return value
-    end
-end
-
-@inline function _po_farfield_contribution(
-    prefactor::ComplexF64,
-    k::Float64,
-    amplitude::Float64,
-    projection::Vec3,
-    phase_integral::ComplexF64,
-    scale_requires_fallback::Bool,
-    triangle::Int,
-    direction::Int,
-)
-    needs_fallback = scale_requires_fallback ||
-        _ieee_dense_extreme_factor(phase_integral, Float64)
-    @inbounds for component in projection
-        needs_fallback |= _ieee_dense_extreme_factor(component, Float64)
-    end
-    needs_fallback &&
-        return _po_farfield_contribution_exact(
-            k, amplitude, projection, phase_integral, triangle, direction)
-
-    value = CVec3(complex.(prefactor * projection * phase_integral))
-    all(isfinite, value) ||
-        return _po_farfield_contribution_exact(
-            k, amplitude, projection, phase_integral, triangle, direction)
-    return value
 end
 
 """
@@ -171,162 +115,93 @@ function _validate_po_inputs(grid::SphGrid, freq_hz::Real,
     return NΩ, frequency, k, plane_wave_geometry.direction
 end
 
-# ─── Analytical phase integral helpers (POFacets G.m / fact.m) ───
+# ─── Integral of a linear phase over a triangle ───
 
-"""
-Recursive helper G(n, w) for Taylor-series phase integral (POFacets G.m).
-"""
-function _po_G(n::Int, w)
-    jw = 1im * w
-    iszero(jw) && return one(jw) / (n + 1)
-    if abs(jw) < 0.25
-        # G_n(w) = integral_0^1 t^n exp(iwt) dt.  The moment series is
-        # cancellation-free and its terms decrease geometrically here.
-        term = one(jw)
-        g = term / (n + 1)
-        for order in 1:128
-            term *= jw / order
-            updated = g + term / (n + order + 1)
-            updated == g && return updated
-            g = updated
-        end
-        return g
-    end
-    exp_jw = exp(jw)
-    g = expm1(jw) / jw
-    for m in 1:n
-        g_prev = g
-        g = (exp_jw - m * g_prev) / jw
-    end
-    return g
+# sin(x)/x for half the difference of two phases. `sine` is sin(x) from their factors.
+@inline function _phase_sinc(x::Float64, sine::Float64)
+    abs(x) < 0.125 || return sine / x
+    return evalpoly(x * x, (1.0, -1 / 6, 1 / 120, -1 / 5040, 1 / 362_880, -1 / 39_916_800))
 end
 
-@inline function _po_canonical_phase_vertices(first::Vec3, second::Vec3, third::Vec3)
-    # Three compare/swap steps preserve lexicographic canonical ordering
-    # without the generic sort's boxed coordinate tuples per interaction.
-    if isless(Tuple(second), Tuple(first))
-        first, second = second, first
+const _PHASE_SERIES_WIDTH = 0.5
+const _PHASE_SERIES_COEFFICIENTS = ntuple(n -> 2 / factorial(n + 2), 12)
+
+# Mean of exp(iφ) over a triangle, for the values `a`, `b`, `c` of the linear phase φ at
+# its corners and the factors `ha = cis(a / 2)`, `hb`, and `hc`. It is -2 times the second
+# divided difference of exp(ix) at a, b, and c.
+@inline function _triangle_phase_mean(
+        a::Float64, b::Float64, c::Float64,
+        ha::ComplexF64, hb::ComplexF64, hc::ComplexF64)
+    # Let a and c be the two values farthest apart.
+    ab, bc, ca = abs(a - b), abs(b - c), abs(c - a)
+    if ab > ca && ab >= bc
+        b, c, hb, hc = c, b, hc, hb
+    elseif bc > ca
+        a, b, ha, hb = b, a, hb, ha
     end
-    if isless(Tuple(third), Tuple(second))
-        second, third = third, second
-    end
-    if isless(Tuple(second), Tuple(first))
-        first, second = second, first
-    end
-    return second, third, first
+    width = a - c
+    abs(width) < _PHASE_SERIES_WIDTH && return ha * hc * _phase_mean_series(a, b, c)
+    along_ab = (ha * hb) * _phase_sinc((a - b) / 2, imag(ha * conj(hb)))
+    along_bc = (hb * hc) * _phase_sinc((b - c) / 2, imag(hb * conj(hc)))
+    difference = along_ab - along_bc
+    scale = 2 / width
+    return complex(scale * imag(difference), -scale * real(difference))
 end
 
-function _phase_integral_analytical_big_value(
-        k::Union{Float64,BigFloat},
-        delta_k::Union{Vec3,SVector{3,BigFloat}},
-        p1::Vec3, p2::Vec3, p3::Vec3, Area::Float64,
-        Lt::Float64, Nt::Int)
-    kb = BigFloat(k)
-    delta = SVector{3,BigFloat}(BigFloat.(delta_k))
-    vertex1 = SVector{3,BigFloat}(BigFloat.(p1))
-    vertex2 = SVector{3,BigFloat}(BigFloat.(p2))
-    vertex3 = SVector{3,BigFloat}(BigFloat.(p3))
-    Dp = kb * dot(vertex1 - vertex3, delta)
-    Dq = kb * dot(vertex2 - vertex3, delta)
-    Do = kb * dot(vertex3, delta)
-    DD = Dq - Dp
-    expDo = exp(Complex{BigFloat}(0, Do))
-    expDp = exp(Complex{BigFloat}(0, Dp))
-    expDq = exp(Complex{BigFloat}(0, Dq))
-    threshold = BigFloat(Lt)
-    area = BigFloat(Area)
-    imaginary = Complex{BigFloat}(0, 1)
-
-    return if abs(Dp) < threshold && abs(Dq) >= threshold
-        sum_value = zero(Complex{BigFloat})
-        for order in 0:Nt
-            sum_value += (imaginary * Dp)^order / factorial(order) *
-                (-inv(BigFloat(order + 1)) +
-                 expDq * _po_G(order, Complex{BigFloat}(-Dq)))
-        end
-        sum_value * 2area * expDo / (imaginary * Dq)
-    elseif abs(Dp) < threshold && abs(Dq) < threshold
-        sum_value = zero(Complex{BigFloat})
-        for first_order in 0:Nt, second_order in 0:Nt
-            sum_value += (imaginary * Dp)^first_order *
-                (imaginary * Dq)^second_order /
-                factorial(first_order + second_order + 2)
-        end
-        sum_value * 2area * expDo
-    elseif abs(Dp) >= threshold && abs(Dq) < threshold
-        sum_value = zero(Complex{BigFloat})
-        for order in 0:Nt
-            sum_value += (imaginary * Dq)^order / factorial(order) *
-                _po_G(order + 1, Complex{BigFloat}(-Dp)) /
-                BigFloat(order + 1)
-        end
-        sum_value * 2area * expDo * expDp
-    elseif abs(Dp) >= threshold && abs(Dq) >= threshold &&
-           abs(DD) < threshold
-        sum_value = zero(Complex{BigFloat})
-        for order in 0:Nt
-            sum_value += (-imaginary * DD)^order / factorial(order) *
-                (-_po_G(order, Complex{BigFloat}(Dq)) +
-                 expDq / BigFloat(order + 1))
-        end
-        sum_value * 2area * expDo / (imaginary * Dq)
-    else
-        2area * expDo *
-            (expDp / (Dp * DD) - expDq / (Dq * DD) - inv(Dp * Dq))
+# The mean for nearly equal phases, divided by exp(i(a + c)/2). The integral of a power of
+# the phase over a triangle is a complete homogeneous polynomial h_n of the corner values.
+# For the values d, -d, and e it follows from h_n = e h_{n-1} + d^n, with d^n only for even n.
+@inline function _phase_mean_series(a::Float64, b::Float64, c::Float64)
+    square = ((a - c) / 2)^2
+    middle = ((b - a) + (b - c)) / 2
+    moment = power = sign = real_sum = 1.0
+    imag_sum = 0.0
+    for order in 1:2:11
+        moment *= middle
+        imag_sum += sign * _PHASE_SERIES_COEFFICIENTS[order] * moment
+        power *= square
+        moment = middle * moment + power
+        sign = -sign
+        real_sum += sign * _PHASE_SERIES_COEFFICIENTS[order + 1] * moment
     end
+    return complex(real_sum, imag_sum)
 end
 
-@noinline function _po_farfield_direction_geometry_exact(
-        k::Float64,
-        amplitude::Float64,
-        r_hat::Vec3,
-        incident_wavevector::Vec3,
-        directions::Vector{Vec3},
-        vertex1::Vector{Vec3},
-        vertex2::Vector{Vec3},
-        vertex3::Vector{Vec3},
-        areas::Vector{Float64},
-        illuminated::BitVector,
-        direction_index::Int)
-    return setprecision(BigFloat, _PO_PHASE_FALLBACK_PRECISION) do
-        totals = zeros(Complex{BigFloat}, 3)
-        k_big = BigFloat(k)
-        r_big = SVector{3,BigFloat}(BigFloat.(r_hat))
-        r_norm_squared = sum(abs2, r_big)
-        r_unit_big = r_big / sqrt(r_norm_squared)
-        incident_big = SVector{3,BigFloat}(
-            BigFloat.(incident_wavevector))
-        incident_unit_big = incident_big / sqrt(sum(abs2, incident_big))
-        delta_big = r_unit_big - incident_unit_big
-        scale = Complex{BigFloat}(0, 1) * k_big *
-                BigFloat(amplitude) / BigFloat(2π)
-        @inbounds for triangle in eachindex(illuminated)
-            illuminated[triangle] || continue
-            canonical_first, canonical_second, canonical_third =
-                _po_canonical_phase_vertices(
-                    vertex1[triangle], vertex2[triangle], vertex3[triangle])
-            integral = _phase_integral_analytical_big_value(
-                k_big, delta_big,
-                canonical_first, canonical_second, canonical_third,
-                areas[triangle], 1e-5, 5)
-            surface_direction = SVector{3,BigFloat}(
-                BigFloat.(directions[triangle]))
-            projection = cross(r_big, cross(r_big, surface_direction)) /
-                         r_norm_squared
-            for component in 1:3
-                totals[component] += scale *
-                    projection[component] * integral
-            end
-        end
-        return CVec3(ntuple(component -> begin
-            converted = ComplexF64(totals[component])
-            isfinite(converted) ||
-                throw(OverflowError(
-                    "PO far field is outside the ComplexF64 range at " *
-                    "direction $direction_index"))
-            converted
-        end, 3))
+# Center of a mesh and the power of two near its size. In these units, all phases and
+# products are ordinary numbers for a body of any size at any distance.
+function _body_frame(mesh::TriMesh)
+    ranges = ntuple(axis -> extrema(view(mesh.xyz, axis, :)), 3)
+    center = Vec3(map(((low, high),) -> low / 2 + high / 2, ranges))
+    half_size = maximum(((low, high),) -> high / 2 - low / 2, ranges)
+    return center, exponent(half_size)
+end
+
+# The wavenumber in the units of `_body_frame`
+function _body_wavenumber(k::Float64, shift::Int)
+    scaled = ldexp(k, shift)
+    scaled < 2.0^40 ||
+        throw(ArgumentError(
+            "the body measures more than 10^11 wavelengths, so its phases cannot be resolved"))
+    return scaled
+end
+
+# `field * amplitude * 2^shift`, where only the complete product has to be in range
+@inline function _scaled_field(field::CVec3, amplitude::Float64, shift::Int)
+    iszero(amplitude) && return zero(CVec3)
+    factor, power = significand(amplitude), exponent(amplitude) + shift
+    return map(value -> _shifted(factor * value, power), field)
+end
+
+# Call `run` for ranges that together hold all directions. Every direction is a sum of
+# its own, so large problems use all threads. Threads allocate, so small ones do not.
+function _divide_directions(run::F, count::Int, terms_per_direction::Int) where {F}
+    tasks = BigInt(count) * terms_per_direction > 100_000 ?
+        min(Threads.nthreads(), count) : 1
+    tasks == 1 && return run(1:count)
+    Threads.@threads for task in 1:tasks
+        run((task - 1) * count ÷ tasks + 1:task * count ÷ tasks)
     end
+    return nothing
 end
 
 # A face within this angle of edge-on counts as exactly edge-on, and an edge-on
@@ -343,194 +218,23 @@ end
 @inline _faces_source(k_hat::Vec3, n_hat::Vec3) =
     _grazing_cosine(k_hat, n_hat) <= 0.0
 
-# Direct high-precision PO evaluation used when a downstream coherent field
-# combination cancels.  Reconstructing one direction from the mesh keeps the
-# ordinary `POResult` compact and avoids retaining the construction geometry
-# solely for an exceptional retry.
-function _po_farfield_direction_mesh_big(
-        mesh::TriMesh,
-        k::Float64,
-        amplitude::Float64,
-        supplied_r_hat::Vec3,
-        incident_wavevector::Vec3,
-        incident_direction::Vec3,
-        polarization::Vec3)
-    totals = zeros(Complex{BigFloat}, 3)
-    k_big = BigFloat(k)
-    r_big = SVector{3,BigFloat}(BigFloat.(supplied_r_hat))
-    r_norm_squared = sum(abs2, r_big)
-    r_unit_big = r_big / sqrt(r_norm_squared)
-    incident_big = SVector{3,BigFloat}(BigFloat.(incident_wavevector))
-    incident_unit_big = incident_big / sqrt(sum(abs2, incident_big))
-    delta_big = r_unit_big - incident_unit_big
-    scale = Complex{BigFloat}(0, 1) * k_big * BigFloat(amplitude) /
-            BigFloat(2π)
-    magnetic_direction = cross(incident_direction, polarization)
-
-    @inbounds for triangle in 1:ntriangles(mesh)
-        normal = triangle_normal(mesh, triangle)
-        _faces_source(incident_direction, normal) || continue
-        surface_direction = cross(normal, magnetic_direction)
-        first = _mesh_vertex(mesh, mesh.tri[1, triangle])
-        second = _mesh_vertex(mesh, mesh.tri[2, triangle])
-        third = _mesh_vertex(mesh, mesh.tri[3, triangle])
-        canonical_first, canonical_second, canonical_third =
-            _po_canonical_phase_vertices(first, second, third)
-        area = triangle_area(mesh, triangle)
-        integral = _phase_integral_analytical_big_value(
-            k_big, delta_big,
-            canonical_first, canonical_second, canonical_third,
-            area, 1e-5, 5)
-        surface_big = SVector{3,BigFloat}(BigFloat.(surface_direction))
-        projection = cross(r_big, cross(r_big, surface_big)) /
-                     r_norm_squared
-        for component in 1:3
-            totals[component] +=
-                scale * projection[component] * integral
-        end
+# Sum of `weights`, times the mean of the phase factor, over all lit triangles for one
+# direction. `phases` and `factors` are workspaces for the vertices.
+function _po_direction_sum!(
+        phases::Vector{Float64}, factors::Vector{ComplexF64}, k::Float64, delta_k::Vec3,
+        vertices::Vector{Vec3}, corners::Vector{NTuple{3,Int}}, weights::Vector{Vec3})
+    @inbounds for vertex in eachindex(vertices, phases, factors)
+        phase = k * dot(delta_k, vertices[vertex])
+        phases[vertex] = phase
+        factors[vertex] = cis(phase / 2)
     end
-    return totals
-end
-
-# Corners or areas far outside the ordinary range need exact arithmetic in every direction.
-_po_triangle_requires_exact(corners::NTuple{3,Vec3}, area::Float64) =
-    _ieee_dense_extreme_factor(area, Float64) ||
-    any(vertex -> any(x -> _ieee_dense_extreme_factor(x, Float64), vertex), corners)
-
-@inline _po_phase_requires_exact(k::Float64, delta_k::Vec3, p1::Vec3, p2::Vec3, p3::Vec3) =
-    _source_phase_requires_fallback(k, p1 - p3, delta_k) ||
-    _source_phase_requires_fallback(k, p2 - p3, delta_k) ||
-    _source_phase_requires_fallback(k, p3, delta_k)
-
-@noinline function _phase_integral_analytical_big(
-        k::Float64, delta_k::Vec3,
-        p1::Vec3, p2::Vec3, p3::Vec3, Area::Float64,
-        Lt::Float64, Nt::Int)
-    return setprecision(BigFloat, _PO_PHASE_FALLBACK_PRECISION) do
-        integral = _phase_integral_analytical_big_value(
-            k, delta_k, p1, p2, p3, Area, Lt, Nt)
-        converted = ComplexF64(integral)
-        isfinite(converted) ||
-            throw(OverflowError(
-                "PO phase integral is outside the ComplexF64 range"))
-        converted
+    total = zero(CVec3)
+    @inbounds for t in eachindex(corners, weights)
+        i, j, l = corners[t]
+        total += weights[t] * _triangle_phase_mean(
+            phases[i], phases[j], phases[l], factors[i], factors[j], factors[l])
     end
-end
-
-"""
-    _phase_integral_analytical(k, delta_k, v1, v2, v3, Area; Lt=1e-5, Nt=5)
-
-Compute ∫_triangle exp(jk δk·r') dS' analytically using the POFacets formula.
-
-Uses vertex-based decomposition with Taylor-series special cases for
-small phase differences (avoids division by zero when δk is nearly
-perpendicular to an edge).
-"""
-function _phase_integral_analytical(k::Float64, delta_k::Vec3,
-                                    p1::Vec3, p2::Vec3, p3::Vec3,
-                                    Area::Float64;
-                                    Lt::Float64=1e-5, Nt::Int=5)
-    Nt >= 0 || throw(ArgumentError("PO phase series order must be nonnegative"))
-    (isfinite(Lt) && Lt > 0.0) ||
-        throw(ArgumentError("PO phase threshold must be finite and positive"))
-    # The closed form chooses one vertex as the phase origin.  Its truncated
-    # near-pole expansions must not depend on the caller's cyclic triangle
-    # ordering, so choose that origin and the two remaining vertices from the
-    # geometry itself.
-    p1, p2, p3 = _po_canonical_phase_vertices(p1, p2, p3)
-    _po_phase_requires_exact(k, delta_k, p1, p2, p3) &&
-        return _phase_integral_analytical_big(
-            k, delta_k, p1, p2, p3, Area, Lt, Nt)
-    return _canonical_phase_integral(k, delta_k, p1, p2, p3, Area, Lt, Nt)
-end
-
-# The integral for corners in canonical order and phases in the ordinary range
-function _canonical_phase_integral(k::Float64, delta_k::Vec3, p1::Vec3, p2::Vec3, p3::Vec3,
-                                   Area::Float64, Lt::Float64=1e-5, Nt::Int=5)
-    # Phase at vertices relative to v3
-    Dp = k * dot(Vec3(p1 - p3), delta_k)
-    Dq = k * dot(Vec3(p2 - p3), delta_k)
-    Do = k * dot(p3, delta_k)
-
-    DD = Dq - Dp
-    expDo = exp(1im * Do)
-    expDp = exp(1im * Dp)
-    expDq = exp(1im * Dq)
-
-    Ic::ComplexF64 = zero(ComplexF64)
-
-    if abs(Dp) < Lt && abs(Dq) >= Lt
-        # Special case 1: Dp small, Dq not
-        sic = zero(ComplexF64)
-        for n in 0:Nt
-            sic += (1im * Dp)^n / factorial(n) *
-                   (-1.0 / (n + 1) + expDq * _po_G(n, ComplexF64(-Dq)))
-        end
-        Ic = sic * 2 * Area * expDo / (1im * Dq)
-    elseif abs(Dp) < Lt && abs(Dq) < Lt
-        # Special case 2: both small
-        sic = zero(ComplexF64)
-        for n in 0:Nt
-            for nn in 0:Nt
-                sic += (1im * Dp)^n * (1im * Dq)^nn / factorial(nn + n + 2)
-            end
-        end
-        Ic = sic * 2 * Area * expDo
-    elseif abs(Dp) >= Lt && abs(Dq) < Lt
-        # Special case 3: Dq small, Dp not
-        sic = zero(ComplexF64)
-        for n in 0:Nt
-            sic += (1im * Dq)^n / factorial(n) *
-                   _po_G(n + 1, ComplexF64(-Dp)) / (n + 1)
-        end
-        Ic = sic * 2 * Area * expDo * expDp
-    elseif abs(Dp) >= Lt && abs(Dq) >= Lt && abs(DD) < Lt
-        # Special case 4: DD small
-        sic = zero(ComplexF64)
-        for n in 0:Nt
-            sic += (-1im * DD)^n / factorial(n) *
-                   (-_po_G(n, ComplexF64(Dq)) + expDq / (n + 1))
-        end
-        Ic = sic * 2 * Area * expDo / (1im * Dq)
-    else
-        # General case: all phase differences large enough
-        Ic = 2 * Area * expDo *
-             (expDp / (Dp * DD) - expDq / (Dq * DD) - 1.0 / (Dp * Dq))
-    end
-
-    return Ic
-end
-
-# Far field of the lit triangles in one direction. The second value is false if the sum
-# needs exact arithmetic.
-function _po_direction_sum(k::Float64, E0::Float64, prefactor::ComplexF64, k_hat::Vec3,
-                           r_hat::Vec3, V_t::Vector{Vec3}, tri_v1::Vector{Vec3},
-                           tri_v2::Vector{Vec3}, tri_v3::Vector{Vec3},
-                           tri_area::Vector{Float64}, illuminated::BitVector, q::Int)
-    # Phase: exp(jk(r̂ - k̂_prop)·r')
-    delta_k = r_hat - k_hat
-    E_q = zero(CVec3)
-    real_magnitudes, imag_magnitudes = zero(Vec3), zero(Vec3)
-    for t in eachindex(tri_area)
-        illuminated[t] || continue
-        v1, v2, v3 = tri_v1[t], tri_v2[t], tri_v3[t]
-        _po_phase_requires_exact(k, delta_k, v1, v2, v3) && return E_q, false
-        # Form the transverse projection as a double cross product.  The
-        # algebraically equivalent dot/subtract form loses a parallel
-        # null whenever the stored unit direction has a rounded norm.
-        projection = _dipole_cross(r_hat, _dipole_cross(r_hat, V_t[t])) / sum(abs2, r_hat)
-        integral = _canonical_phase_integral(k, delta_k, v1, v2, v3, tri_area[t])
-        isfinite(integral) || return E_q, false
-        contribution = _po_farfield_contribution(
-            prefactor, k, E0, projection, integral, false, t, q)
-        E_q += contribution
-        real_magnitudes += abs.(real(contribution))
-        imag_magnitudes += abs.(imag(contribution))
-        all(isfinite, E_q) && all(isfinite, real_magnitudes) &&
-            all(isfinite, imag_magnitudes) || return E_q, false
-    end
-    return E_q, !_farfield_vector_reduction_requires_exact(
-        E_q, real_magnitudes, imag_magnitudes, length(tri_area))
+    return total
 end
 
 """
@@ -570,91 +274,80 @@ function solve_po(mesh::TriMesh, freq_hz::Real, excitation::PlaneWaveExcitation;
     assert_mesh_quality(
         mesh; allow_boundary=true, require_closed=false, check_contacts=false)
     Nt = ntriangles(mesh)
-    _preflight_po_work(Nt, NΩ, max_work_bytes)
+    Nv = nvertices(mesh)
+    _preflight_po_work(Nt, Nv, NΩ, max_work_bytes)
     k_vec = excitation.k_vec
     E0 = excitation.E0
     pol = excitation.pol
+    center, shift = _body_frame(mesh)
+    body_k = _body_wavenumber(k, shift)
 
     # H_inc polarization direction: (k̂ × pol)
     h_pol = cross(k_hat, Vec3(pol))
 
     # ─── Phase 1: Determine illumination and PO surface currents ───
     illuminated = falses(Nt)
-    J_s = Vector{CVec3}(undef, Nt)
-    V_t = Vector{Vec3}(undef, Nt)
-
-    # Precompute per-triangle vertices and areas
-    tri_v1 = Vector{Vec3}(undef, Nt)
-    tri_v2 = Vector{Vec3}(undef, Nt)
-    tri_v3 = Vector{Vec3}(undef, Nt)
-    tri_area = Vector{Float64}(undef, Nt)
-    always_exact = _ieee_dense_extreme_factor(k, Float64) ||
-                   _ieee_dense_extreme_factor(E0, Float64)
+    J_s = zeros(CVec3, Nt)
+    # The lit triangles: corners, and current direction V_t = n̂ × (k̂ × pol) times area
+    corners = NTuple{3,Int}[]
+    weights = Vec3[]
+    vertices = Vec3[]
+    vertex_number = zeros(Int, Nv)
 
     for t in 1:Nt
-        corners = _po_canonical_phase_vertices(
-            ntuple(corner -> _mesh_vertex(mesh, mesh.tri[corner, t]), 3)...)
-        tri_v1[t], tri_v2[t], tri_v3[t] = corners
-        tri_area[t] = triangle_area(mesh, t)
-
-        n_hat = triangle_normal(mesh, t)
-
         # Lit from the side of the normal, or edge-on.
-        if _faces_source(k_hat, n_hat)
-            illuminated[t] = true
-            always_exact |= _po_triangle_requires_exact(corners, tri_area[t])
-            V_t[t] = cross(n_hat, h_pol)  # n̂ × (k̂ × pol)
+        n_hat = triangle_normal(mesh, t)
+        _faces_source(k_hat, n_hat) || continue
+        illuminated[t] = true
+        V_t = cross(n_hat, h_pol)
+        phase = _source_phase(
+            1.0, k_vec, triangle_center(mesh, t), -1.0, "PO incident field")
+        J_s[t] = _po_surface_current(E0, eta0, V_t, phase, t)
 
-            rc = triangle_center(mesh, t)
-            phase = _source_phase(
-                1.0, k_vec, rc, -1.0, "PO incident field")
-            J_s[t] = _po_surface_current(
-                E0, eta0, V_t[t], phase, t)
-        else
-            illuminated[t] = false
-            V_t[t] = Vec3(0.0, 0.0, 0.0)
-            J_s[t] = CVec3(0.0 + 0im, 0.0 + 0im, 0.0 + 0im)
+        numbers = ntuple(3) do corner
+            vertex = mesh.tri[corner, t]
+            if iszero(vertex_number[vertex])
+                push!(vertices, ldexp.(_mesh_vertex(mesh, vertex) - center, -shift))
+                vertex_number[vertex] = length(vertices)
+            end
+            vertex_number[vertex]
         end
+        first, second, third = vertices[numbers[1]], vertices[numbers[2]], vertices[numbers[3]]
+        push!(corners, numbers)
+        push!(weights, V_t * (norm(cross(second - first, third - first)) / 2))
     end
     any(illuminated) || @warn "solve_po: no triangle faces the source, so " *
         "the scattered field is zero. Turn the normals of a sheet toward " *
         "the source."
 
     # ─── Phase 2: Far-field integration ───
-    # E_scat(r̂) = (+jk E₀ / 2π) Σ_t [r̂ × (r̂ × V_t)] × I_t
-    # where I_t = ∫_t exp(jk(r̂ - k̂)·r') dS'  (analytical phase integral).
+    # E_scat(r̂) = (+jk E₀ / 2π) r̂ × (r̂ × Σ_t V_t I_t)
+    # where I_t = ∫_t exp(jk(r̂ - k̂)·r') dS'.
     # The +jk sign matches the package far-field convention E∞ = +jkη₀/(4π) r̂×(r̂×N)
     # (FarField.radiation_vectors, validated against the near-field propagator), so
     # po.E_ff can be combined coherently with MoM/PTD fields; RCS = |E|² is unchanged.
-    exact = always_exact    # a name of its own for the inner function below
-    prefactor = exact ? 0.0im : 1im * k * E0 / (2π)
-
-    # Precompute rhat Vec3 (avoids column-slice allocation in hot loop)
-    rhat_vec = [Vec3(grid.rhat[1, q], grid.rhat[2, q], grid.rhat[3, q]) for q in 1:NΩ]
-    foreach(_validated_farfield_direction, rhat_vec)
-
+    # The phase of the center is a factor of its own, so distance costs no digits.
+    incident_phase = _source_directional_phase(
+        k, k_vec, k_hat, center, -1.0, "PO incident phase")
     E_ff = zeros(ComplexF64, 3, NΩ)
-    direction!(q) = begin
-        E_q, safe = exact ? (zero(CVec3), false) : _po_direction_sum(
-            k, E0, prefactor, k_hat, _validated_farfield_direction(rhat_vec[q]), V_t,
-            tri_v1, tri_v2, tri_v3, tri_area, illuminated, q)
-        safe || (E_q = _po_farfield_direction_geometry_exact(
-            k, E0, rhat_vec[q], k_vec, V_t,
-            tri_v1, tri_v2, tri_v3, tri_area, illuminated, q))
-        E_ff[1, q], E_ff[2, q], E_ff[3, q] = E_q
-        return nothing
-    end
-    # Every direction is a sum of its own. Threads allocate, so small problems do
-    # without them.
-    if Threads.nthreads() > 1 && BigInt(NΩ) * Nt > 100_000
-        Threads.@threads for q in 1:NΩ
-            direction!(q)
+    _divide_directions(NΩ, length(corners)) do directions
+        phases = Vector{Float64}(undef, length(vertices))
+        factors = Vector{ComplexF64}(undef, length(vertices))
+        for q in directions
+            supplied = Vec3(grid.rhat[1, q], grid.rhat[2, q], grid.rhat[3, q])
+            r_hat = _validated_farfield_direction(supplied)
+            total = _po_direction_sum!(
+                phases, factors, body_k, r_hat - k_hat, vertices, corners, weights)
+            center_phase = incident_phase * _source_directional_phase(
+                k, supplied, r_hat, center, 1.0, "PO scattered phase")
+            # The double cross product keeps an exact null along the current.
+            transverse = cross(r_hat, cross(r_hat, total)) / sum(abs2, r_hat)
+            E_ff[1, q], E_ff[2, q], E_ff[3, q] = _scaled_field(
+                CVec3((1im * body_k / 2π * center_phase) * transverse), E0, shift)
         end
-    else
-        foreach(direction!, 1:NΩ)
     end
     all(isfinite, E_ff) ||
-        throw(OverflowError("PO far field contains non-finite values"))
+        throw(OverflowError("PO far field is outside the ComplexF64 range"))
 
     return POResult(E_ff, J_s, illuminated, grid, frequency, k)
 end

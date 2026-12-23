@@ -681,8 +681,8 @@ duplicate_face_report = mesh_quality_report(duplicate_face_mesh)
 @test_throws ErrorException build_rwg(
     duplicate_face_mesh; allow_boundary=false, require_closed=true)
 
-# Reference-to-physical quadrature mapping must preserve a finite residual
-# after large, opposing barycentric contributions cancel.
+# Large, opposing barycentric contributions cancel. The error is the rounding error of
+# the contributions, also far outside the ordinary range.
 quad_cancel_first = 1.6348747758132425e226
 quad_cancel_third = 1.4481861665399708e200
 quad_cancel_mesh = TriMesh(
@@ -702,8 +702,9 @@ quad_cancel_reference = setprecision(BigFloat, 4352) do
         BigFloat(quad_cancel_xi[1]) * BigFloat(-quad_cancel_first) +
         BigFloat(quad_cancel_xi[2]) * BigFloat(quad_cancel_third))
 end
-@test only(tri_quad_points(
-    quad_cancel_mesh, 1, [quad_cancel_xi]))[1] == quad_cancel_reference
+@test abs(only(tri_quad_points(
+    quad_cancel_mesh, 1, [quad_cancel_xi]))[1] - quad_cancel_reference) <=
+      eps(quad_cancel_first)
 
 # ─────────────────────────────────────────────────
 # Test 1b: OBJ mesh import
@@ -3000,47 +3001,21 @@ DiffMoM._radiation_vector_column_exact!(
     radiation_phase_areas, radiation_phase_weights, 1.0, 1.0)
 @test radiation_phase_result == radiation_phase_reference
 
-# The two RWG supports can leave a finite radiation null below the rounding
-# error of their ordinary quadrature contributions without extreme operands.
+# Along its current an RWG function does not radiate. The parts of its two triangles, of
+# about 1e-5, cancel there and leave the rounding error of their sum.
 radiation_cancellation_mesh = make_rect_plate(1.0, 1.0, 1, 1)
-radiation_cancellation_rwg = build_rwg(radiation_cancellation_mesh)
-radiation_cancellation_direction = Vec3(
-    -0.7071067811865475, 0.7071067811865476, 0.0)
-radiation_cancellation_grid = SphGrid(
-    reshape(collect(radiation_cancellation_direction), 3, 1),
-    [π / 2], [3π / 4], [1.0])
-radiation_cancellation_terms = DiffMoM._radiation_vectors_term_count(
-    radiation_cancellation_rwg.nedges,
-    length(tri_quad_rule(3)[2]), 1)
-radiation_cancellation_exact_work =
-    radiation_cancellation_terms * DiffMoM._RADIATION_EXACT_PRECISION
 radiation_cancellation_result = radiation_vectors(
-    radiation_cancellation_mesh,
-    radiation_cancellation_rwg,
-    radiation_cancellation_grid,
-    1.0e-4;
-    eta0=1.0,
-    max_exact_work=radiation_cancellation_exact_work,
-)
+    radiation_cancellation_mesh, build_rwg(radiation_cancellation_mesh),
+    SphGrid(reshape(Float64[-0.7071067811865475, 0.7071067811865476, 0.0], 3, 1),
+            [π / 2], [3π / 4], [1.0]),
+    1.0e-4; eta0=1.0, max_exact_work=1)
 # Correctly rounded 4352-bit direct RWG quadrature.
 radiation_cancellation_reference = CVec3(
     7.36239509410568e-27 + 2.9449580370628244e-22im,
     7.362395094105678e-27 + 2.944958037062824e-22im,
     0.0 + 0.0im,
 )
-@test CVec3(radiation_cancellation_result[:, 1]) ==
-      radiation_cancellation_reference
-# Beyond the work limit the rounded sum stays. The function radiates about 1e-5
-# across its current.
-radiation_cancellation_rounded = radiation_vectors(
-    radiation_cancellation_mesh,
-    radiation_cancellation_rwg,
-    radiation_cancellation_grid,
-    1.0e-4;
-    eta0=1.0,
-    max_exact_work=radiation_cancellation_exact_work - 1,
-)
-@test norm(radiation_cancellation_rounded[:, 1] -
+@test norm(radiation_cancellation_result[:, 1] -
            radiation_cancellation_reference) < 1e-20
 
 # The radiation operator is exactly transverse.  Preserve that null when an
@@ -3165,8 +3140,8 @@ for bad_angle_grid in (
             reshape(Float64[-sin(0.1), 0.0, cos(0.1)], 3, 1),
             [-0.1], [0.0], [1.0]),
         SphGrid(
-            reshape(Float64[1.0, 0.0, 0.0], 3, 1),
-            [π / 2], [2π], [1.0]))
+            reshape(Float64[cos(6.3), sin(6.3), 0.0], 3, 1),
+            [π / 2], [6.3], [1.0]))
     @test_throws ArgumentError pol_linear_x(bad_angle_grid)
 end
 
@@ -4071,9 +4046,7 @@ nearfield_far_scale_result = compute_nearfield(
     nearfield_tiny_mesh, nearfield_tiny_rwg, ComplexF64[1],
     nearfield_tiny_length * nearfield_far_scale_point, 1.0;
     quad_order=3, eta0=1.0, check_surface=false, surface_tol=0.0)
-@test all(isapprox.(
-    nearfield_far_scale_result, nearfield_far_scale_reference;
-    rtol=2eps(Float64), atol=0.0))
+@test nearfield_far_scale_result ≈ nearfield_far_scale_reference rtol=8eps(Float64) atol=0.0
 
 # At the opposite end of Float64, a valid triangle can have finite area while
 # `2area` overflows.  Its characteristic length and weighted kernels remain
@@ -4114,8 +4087,8 @@ rel_nf_lin = norm(E_nf_ab - (E_nf_a + E_nf_b)) / max(norm(E_nf_ab), 1e-30)
 println("  Near-field linearity rel. error: $rel_nf_lin")
 @assert rel_nf_lin < 1e-12
 
-# Triangle-current preprocessing must reduce the original current and RWG
-# primitives when three basis contributions cancel.
+# The currents of three basis functions cancel on a triangle. The error of their sum is
+# a few units in the last place of the terms.
 nearfield_current_mesh = TriMesh(
     Float64[0 1 0 0; 0 0 1 0; 0 0 0 1],
     Int[1 1 1 2; 3 2 4 3; 2 4 3 4],
@@ -4162,26 +4135,11 @@ nearfield_current_reference = setprecision(BigFloat, 4352) do
         for basis in nearfield_current_ids
     ))
 end
-@test nearfield_current_samples[1, 1][1] ==
-      nearfield_current_reference
-nearfield_current_exact_work =
-    DiffMoM._nearfield_exact_triangle_data_work(
-        length(nearfield_current_ids), 1)
-# Beyond the work limit the rounded sum stays. Its error is a few units in the
-# last place of the terms.
-_, _, nearfield_rounded_samples, _, _ =
-    DiffMoM._precompute_nearfield_triangle_data(
-        nearfield_current_mesh,
-        nearfield_current_rwg,
-        nearfield_current_coefficients,
-        nearfield_current_xi;
-        max_exact_work=nearfield_current_exact_work - 1,
-    )
-@test abs(nearfield_rounded_samples[1, 1][1] - nearfield_current_reference) <=
+@test abs(nearfield_current_samples[1, 1][1] - nearfield_current_reference) <=
       4eps(1.0e16)
 
 # These fixed currents scale three disconnected unit-current y fields to
-# opposing O(1e16) terms. The full field must use the bounded primitive retry.
+# opposing O(1e16) terms.
 # The point is too far away for the closed-form integrals of close triangles.
 nearfield_reduction_base = make_rect_plate(1.0, 1.0, 1, 1)
 nearfield_reduction_xyz = Matrix{Float64}(undef, 3, 12)
@@ -4203,8 +4161,6 @@ nearfield_reduction_currents = ComplexF64[
     2.0688710416597138e18 + 5.853868168257935e17im,
     -577.9084295070593 - 329.1423994659033im,
 ]
-nearfield_reduction_exact_work =
-    DiffMoM._nearfield_exact_point_work(3, 1)
 nearfield_reduction_reference =
     DiffMoM._compute_total_field_point_exact(
         nearfield_reduction_mesh,
@@ -4218,17 +4174,6 @@ nearfield_reduction_reference =
         1,
         1,
     )
-@test compute_nearfield(
-    nearfield_reduction_mesh,
-    nearfield_reduction_rwg,
-    nearfield_reduction_currents,
-    nearfield_reduction_observation,
-    1.0;
-    eta0=1.0,
-    quad_order=1,
-    check_surface=false,
-    max_exact_work=nearfield_reduction_exact_work,
-) == nearfield_reduction_reference
 nearfield_rounded = compute_nearfield(
     nearfield_reduction_mesh,
     nearfield_reduction_rwg,
@@ -4238,7 +4183,7 @@ nearfield_rounded = compute_nearfield(
     eta0=1.0,
     quad_order=1,
     check_surface=false,
-    max_exact_work=nearfield_reduction_exact_work - 1,
+    max_exact_work=1,
 )
 @test norm(nearfield_rounded - nearfield_reduction_reference) <=
       1e-14 * maximum(abs, nearfield_reduction_currents)
@@ -4397,8 +4342,8 @@ E_tf_zero_pw = compute_total_field(mesh, rwg, I_zero, pw_total, obs_points, k; q
 @assert norm(E_tf_zero_pw - E_pw_ref) < 1e-12 * max(norm(E_pw_ref), 1.0)
 
 # A total-field component can be much smaller than both its incident and
-# scattered constituents.  Form the one-point quadrature reference directly
-# in BigFloat so this regression does not inherit either rounded constituent.
+# scattered constituents. Its error is the rounding error of these two. Form the
+# one-point quadrature reference directly in BigFloat.
 # The point is farther than `_NEARFIELD_STATIC_ZONE` triangle sizes, where the
 # field uses plain quadrature.
 let
@@ -4468,42 +4413,13 @@ let
         CVec3(ComplexF64.(total))
     end
 
-    scattered_retry = zeros(Bool, 1)
-    rounded_scattered_matrix = DiffMoM._compute_nearfield_matrix(
-        cancellation_mesh,
-        cancellation_rwg,
-        ComplexF64[cancellation_current],
-        [cancellation_point],
-        1.0;
-        eta0=1.0,
-        quad_order=1,
-        check_surface=false,
-        defer_exact_retries=true,
-        exact_retry_output=scattered_retry,
-    )
-    @test only(scattered_retry)
-    rounded_scattered = CVec3(rounded_scattered_matrix[:, 1])
-    rounded_incident = plane_wave_field(
-        cancellation_point, cancellation_excitation.k_vec,
-        cancellation_excitation.E0, cancellation_excitation.pol)
-    rounded_combination = rounded_scattered + rounded_incident
-    @test abs(rounded_combination[1] - cancellation_reference[1]) >
-          10abs(cancellation_reference[1])
-
-    exact_work = DiffMoM._nearfield_exact_point_work(1, 1)
-    corrected = compute_total_field(
+    @test abs(cancellation_reference[1]) < 1e-15 * abs(cancellation_amplitude)
+    total = compute_total_field(
         cancellation_mesh, cancellation_rwg,
         ComplexF64[cancellation_current], cancellation_excitation,
         cancellation_point, 1.0;
-        eta0=1.0, quad_order=1, check_surface=false,
-        max_exact_work=exact_work)
-    @test corrected == cancellation_reference
-    @test compute_total_field(
-        cancellation_mesh, cancellation_rwg,
-        ComplexF64[cancellation_current], cancellation_excitation,
-        cancellation_point, 1.0;
-        eta0=1.0, quad_order=1, check_surface=false,
-        max_exact_work=exact_work - 1) == rounded_combination
+        eta0=1.0, quad_order=1, check_surface=false, max_exact_work=1)
+    @test abs(total[1] - cancellation_reference[1]) <= 4eps(cancellation_amplitude)
 end
 
 dip_total = make_dipole(Vec3(0.03, -0.02, 0.12),
@@ -5713,22 +5629,13 @@ excitation_component_reference = setprecision(BigFloat, 4352) do
     )
     ComplexF64(-inner_product)
 end
-@test DiffMoM._excitation_surface_term(
+# Terms that cancel leave the rounding error of their sum, here 2e16.
+@test abs(DiffMoM._excitation_surface_term(
     excitation_component_basis,
     excitation_component_field,
     0.5,
     1.0,
-) == excitation_component_reference
-
-excitation_reduction_terms = ComplexF64[1.0e16, 3.0, -1.0e16]
-excitation_reduction_reference = setprecision(BigFloat, 4352) do
-    ComplexF64(sum(Complex{BigFloat}.(excitation_reduction_terms)))
-end
-@test DiffMoM._excitation_surface_sum(
-    excitation_reduction_terms,
-    length(excitation_reduction_terms),
-    1,
-) == excitation_reduction_reference
+) - excitation_component_reference) <= 2eps(2.0e16)
 
 excitation_cancellation_mesh = TriMesh(
     Float64[
@@ -5774,7 +5681,7 @@ component_reference = setprecision(BigFloat, 4352) do
         BigFloat(triangle_area(excitation_cancellation_mesh, 1)) *
         inner_product)
 end
-@test component_actual == component_reference
+@test abs(component_actual - component_reference) <= 4eps(2.0e16)
 
 reduction_xi, reduction_weights = tri_quad_rule(3)
 reduction_points = tri_quad_points(
@@ -5813,7 +5720,7 @@ reduction_individual = [
     )
     for index in eachindex(reduction_points)
 ]
-@test reduction_individual == reduction_targets
+@test reduction_individual ≈ reduction_targets rtol=4eps(Float64)
 reduction_actual = assemble_excitation(
     excitation_cancellation_mesh,
     excitation_cancellation_rwg,
@@ -5833,7 +5740,7 @@ reduction_reference = setprecision(BigFloat, 4352) do
     ComplexF64(total)
 end
 @test reduction_reference == 2.333333333333335 + 0im
-@test reduction_actual == reduction_reference
+@test abs(reduction_actual - reduction_reference) <= 4eps(2.0e16)
 
 # Even when every exact per-sample term is below the ComplexF64 range, their
 # aggregate can round to a representable subnormal and must use the retained
@@ -6449,9 +6356,8 @@ end
     field_guard_pol,
 ) == field_guard_subnormal_reference
 
-# A finite phase rotation can cancel one complex field component while the
-# orthogonal component remains large.  Preserve the small component from the
-# exact Float64 inputs.
+# A phase rotation can cancel the real part of a field while its imaginary part remains
+# large. The field is then as accurate as its modulus allows.
 field_guard_cancellation_scale = 1.0e16
 field_guard_cancellation_amplitude = ComplexF64(
     field_guard_cancellation_scale,
@@ -6479,7 +6385,7 @@ end
     field_guard_cancellation_wavevector,
     field_guard_cancellation_amplitude,
     Vec3(1.0, 0.0, 0.0),
-) == field_guard_cancellation_reference
+) ≈ field_guard_cancellation_reference rtol=2eps(Float64) atol=0.0
 
 dipole_field_phase_c0 = inv(sqrt(DiffMoM._EPS0 * DiffMoM._MU0))
 dipole_field_phase_frequency = dipole_field_phase_c0 / (2π)
@@ -6518,7 +6424,7 @@ end
 @test DiffMoM.dipole_incident_field(
     dipole_field_phase_point,
     dipole_field_phase_source,
-) == dipole_field_phase_reference
+) ≈ dipole_field_phase_reference rtol=4eps(Float64) atol=0.0
 
 electric_dipole_field_phase_moment = CVec3(
     ComplexF64(1.0e16, 1.853416429104924e18),
@@ -6552,7 +6458,7 @@ end
 @test DiffMoM.dipole_incident_field(
     dipole_field_phase_point,
     electric_dipole_field_phase_source,
-) == electric_dipole_field_phase_reference
+) ≈ electric_dipole_field_phase_reference rtol=4eps(Float64) atol=0.0
 
 pattern_phase_cancellation_scale = 1.0e16
 pattern_phase_cancellation_value = ComplexF64(
@@ -6588,7 +6494,7 @@ end
 @test pattern_feed_field(
     pattern_phase_cancellation_point,
     pattern_phase_cancellation_feed,
-) == pattern_phase_cancellation_reference
+) ≈ pattern_phase_cancellation_reference rtol=2eps(Float64) atol=0.0
 
 pattern_farfield_phase_center = Vec3(0.0, 0.0, π / 4)
 pattern_farfield_phase_feed = make_pattern_feed(
@@ -7420,11 +7326,13 @@ multi_incident_cancellation = make_multi_excitation([
         kind=:electric_field,
     ) for value in multi_farfield_cancellation_values
 ])
-@test DiffMoM._incident_electric_field(
+# Sources that cancel leave the rounding error of their sum.
+multi_cancellation_error = eps(maximum(abs, multi_farfield_cancellation_values))
+@test norm(DiffMoM._incident_electric_field(
     multi_incident_cancellation,
     Vec3(1.0, 0.0, 0.0),
     k_exc,
-) == CVec3(1.0 + 0im, 0.0 + 0im, 0.0 + 0im)
+) - CVec3(1.0 + 0im, 0.0 + 0im, 0.0 + 0im)) <= multi_cancellation_error
 multi_incident_point = Vec3(0.0, 0.0, 1.0)
 multi_incident_reference = setprecision(BigFloat, 4672) do
     value = ComplexF64(BigFloat(multi_farfield_maximum) *
@@ -7485,11 +7393,11 @@ multi_rhs_cancellation = make_multi_excitation([
     make_delta_gap(1, value, 1.0)
     for value in multi_farfield_cancellation_values
 ])
-@test assemble_excitation(
+@test only(assemble_excitation(
     multi_rhs_mesh,
     multi_rhs_rwg,
     multi_rhs_cancellation,
-) == ComplexF64[-multi_rhs_rwg.len[1]]
+)) ≈ -multi_rhs_rwg.len[1] atol=2multi_cancellation_error
 @test_throws ArgumentError assemble_excitation(
     multi_rhs_mesh, multi_rhs_rwg, multi_rhs; max_exact_bytes=1)
 
@@ -11254,7 +11162,7 @@ po_large_amplitude = solve_po(
 @test all(isfinite, po_large_amplitude.E_ff)
 po_result = solve_po(po_mesh, po_freq, pw_down; grid=po_grid)
 po_work_bytes = DiffMoM._po_work_bytes(
-    ntriangles(po_mesh), length(po_grid.w))
+    ntriangles(po_mesh), nvertices(po_mesh), length(po_grid.w))
 po_capped = solve_po(
     po_mesh, po_freq, pw_down;
     grid=po_grid, max_work_bytes=po_work_bytes)
@@ -11279,56 +11187,25 @@ po_zero_current = solve_po(
 @test all(iszero, po_zero_current.J_s)
 @test all(iszero, po_zero_current.E_ff)
 
-# The moment-series transition is continuous and independent of cyclic face
-# order, including the high-precision geometry path.
-po_phase_vertices = (
-    Vec3(0.0, 0.0, 0.0),
-    Vec3(0.0, 0.2, 0.0),
-    Vec3(1.0, 5.0e-6, 0.0),
-)
-po_phase_area = 0.1
-po_phase_delta = Vec3(0.0, 1.0, 0.0)
-po_phase_reference = DiffMoM._phase_integral_analytical(
-    1.0, po_phase_delta, po_phase_vertices..., po_phase_area)
-@test DiffMoM._phase_integral_analytical(
-    1.0, po_phase_delta,
-    po_phase_vertices[3], po_phase_vertices[1], po_phase_vertices[2],
-    po_phase_area) == po_phase_reference
-for phase_argument in (0.249, 0.251)
-    phase_integral = DiffMoM._phase_integral_analytical(
-        1.0, Vec3(0.0, phase_argument, 0.0),
-        Vec3(1.0, 0.0, 0.0), Vec3(0.0, 1.0, 0.0),
-        Vec3(0.0, 0.0, 0.0), 0.5)
-    phase_oracle = setprecision(BigFloat, 512) do
-        argument = BigFloat(phase_argument)
-        ComplexF64(2 * (exp(im * argument) - 1 - im * argument) /
-                   (im * argument)^2 * BigFloat(0.5))
-    end
-    @test phase_integral ≈ phase_oracle rtol=8eps(Float64) atol=0.0
-end
-# The DD-small branch expands Dq-Dp with the opposite sign from its factored
-# exponential.  Compare it with the permutation-symmetric bivariate moment
-# series around the origin.
-po_dd_small_dp = 1.000001e-5
-po_dd_small_dq = 2.0e-5
-po_dd_small_integral = DiffMoM._phase_integral_analytical(
-    1.0, Vec3(po_dd_small_dq, po_dd_small_dp, 0.0),
-    Vec3(1.0, 0.0, 0.0), Vec3(0.0, 1.0, 0.0),
-    Vec3(0.0, 0.0, 0.0), 0.5)
-po_dd_small_reference = setprecision(BigFloat, 256) do
-    dp = BigFloat(po_dd_small_dp)
-    dq = BigFloat(po_dd_small_dq)
-    ComplexF64(sum(
-        (im * dp)^first_order * (im * dq)^second_order /
+# The mean of the phase factor over a triangle does not depend on the order of its
+# corners, and its series for nearly equal phases joins the closed form smoothly.
+po_phase_mean(phases...) = DiffMoM._triangle_phase_mean(phases..., cis.(phases ./ 2)...)
+# The same mean as twice the bivariate moment series, for phases 0, p and q
+po_phase_oracle(p, q) = setprecision(BigFloat, 256) do
+    ComplexF64(2 * sum(
+        (im * big(p))^first_order * (im * big(q))^second_order /
         factorial(big(first_order + second_order + 2))
-        for first_order in 0:20, second_order in 0:20))
+        for first_order in 0:40, second_order in 0:40))
 end
-@test po_dd_small_integral ≈
-      po_dd_small_reference rtol=2e-12 atol=0.0
+for (p, q) in ((0.2, 5.0e-6), (0.499, 0.0), (0.501, 0.0), (0.501, 0.25), (-0.3, 0.2),
+               (1.000001e-5, 2.0e-5), (2.7, 2.7), (3.1, 3.1 + 1e-9), (-1.4, 2.2), (0.0, 0.0))
+    reference = po_phase_oracle(p, q)
+    @test po_phase_mean(0.0, p, q) ≈ reference rtol=16eps(Float64) atol=0.0
+    @test po_phase_mean(q, 0.0, p) == po_phase_mean(0.0, p, q)
+end
 
-# The exact-direction path must form the transverse projection in the exact
-# domain. A tiny component of r̂ can disappear from the Float64 dot product,
-# yet become representable after multiplication by a large incident field.
+# A tiny component of r̂ would disappear from a dot product with the current direction,
+# but the double cross product keeps it, also for a large incident field.
 po_projection_side = ldexp(1.0, -100)
 po_projection_mesh = TriMesh(
     Float64[
@@ -11353,23 +11230,17 @@ po_projection_reference = setprecision(BigFloat, 512) do
         BigFloat(1.0), BigFloat(po_projection_side), BigFloat(0.0))
     vb = SVector{3,BigFloat}(BigFloat.(po_projection_polarization))
     projection = rb * dot(rb, vb) - vb
+    # The phase varies by less than 1e-29 over this triangle.
     area = BigFloat(po_projection_side)^2
     scale = Complex{BigFloat}(0, 1) * BigFloat(ldexp(1.0, 200)) /
             BigFloat(2π)
-    integral = DiffMoM._phase_integral_analytical_big_value(
-        BigFloat(1.0),
-        rb - SVector{3,BigFloat}(0, 0, -1),
-        Vec3(po_projection_side, 0.0, 0.0),
-        Vec3(0.0, 2po_projection_side, 0.0),
-        Vec3(0.0, 0.0, 0.0),
-        Float64(po_projection_side^2), 1e-5, 5)
-    ComplexF64(scale * projection[1] * integral)
+    ComplexF64(scale * projection[1] * area)
 end
 @test !iszero(po_projection_reference)
-@test po_projection_result.E_ff[1, 1] == po_projection_reference
+@test po_projection_result.E_ff[1, 1] ≈ po_projection_reference rtol=8eps(Float64)
 
-# Finite triangle contributions can cancel below their accumulated rounding
-# error even when every individual phase and product is ordinary-range.
+# Two triangles half a wavelength apart, each with a field of 0.005, cancel. The rounding
+# error of their sum remains.
 po_cancellation_mesh = TriMesh(
     Float64[
         0.0  0.1  0.0  0.5  0.6  0.5;
@@ -11395,8 +11266,8 @@ po_cancellation_reference = CVec3(
     1.2223683843719156e-18 - 1.4637279654833965e-18im,
     0.0 + 0.0im,
 )
-@test CVec3(po_cancellation_result.E_ff[:, 1]) ==
-      po_cancellation_reference
+@test norm(CVec3(po_cancellation_result.E_ff[:, 1]) -
+           po_cancellation_reference) < 16eps(0.005)
 
 # A stored unit direction generally has a norm a few ulps from one.  The PO
 # transverse projection must still preserve the exact null when the surface
@@ -11459,7 +11330,7 @@ po_translation_phase = setprecision(BigFloat, 4608) do
            (normalized_direction[1] + 1))))
 end
 @test po_translation_ratio ≈
-      po_translation_phase rtol=4eps(Float64) atol=0.0
+      po_translation_phase rtol=8eps(Float64) atol=0.0
 
 n_illum = count(po_result.illuminated)
 n_total = ntriangles(po_mesh)
@@ -11563,59 +11434,12 @@ for (azimuth, angle) in ((0.7, π - 0.7), (0.7, 0.0), (0.7, Float64(π)),
             sincos_azimuth_n=sincos(azimuth / 2.0))
     @test all(isfinite, DiffMoM._ptd_strip_integrals(face, 2.0, 1 - cos(angle)))
 end
-ptd_exact_cap_state = falses(
-    DiffMoM._MAX_PTD_EXACT_DIRECTION_VALUES ÷ 3 + 1)
-@test_throws ArgumentError DiffMoM._ptd_register_exact_direction!(
-    ptd_exact_cap_state, 1,
-    DiffMoM._MAX_PTD_EXACT_DIRECTION_VALUES ÷ 3)
-@test !ptd_exact_cap_state[1]
-ptd_exact_cap_state[1] = true
-@test DiffMoM._ptd_register_exact_direction!(
-    ptd_exact_cap_state, 1,
-    DiffMoM._MAX_PTD_EXACT_DIRECTION_VALUES ÷ 3) ==
-    DiffMoM._MAX_PTD_EXACT_DIRECTION_VALUES ÷ 3
-
-ptd_cancellation_tangent = Vec3(
-    0.7831050509661788,
-    0.43233094754335505,
-    0.447030682333465)
-ptd_cancellation_polarization = Vec3(
-    -0.5516272612069405,
-    0.15099132442827376,
-    0.8203102977780578)
-ptd_cancellation_direction = Vec3(
-    -0.28714777353235466,
-    0.8889834485206463,
-    -0.35672760534019654)
-ptd_cancellation_amplitude = 1.0e16
-ptd_ordinary_incident =
-    ptd_cancellation_polarization * ptd_cancellation_amplitude
-ptd_ordinary_tangent_electric = dot(
-    ptd_cancellation_tangent, ptd_ordinary_incident)
-ptd_exact_tangent_electric, ptd_exact_tangent_magnetic =
-    DiffMoM._ptd_incident_components_exact(
-        ptd_cancellation_amplitude,
-        ptd_cancellation_polarization,
-        ptd_cancellation_direction,
-        ptd_cancellation_tangent)
-@test ptd_ordinary_tangent_electric !=
-      Float64(ptd_exact_tangent_electric)
-ptd_checked_tangent_electric, ptd_checked_tangent_magnetic,
-ptd_incident_used_exact = DiffMoM._ptd_incident_components(
-    ptd_cancellation_amplitude,
-    ptd_cancellation_polarization,
-    ptd_cancellation_direction,
-    ptd_cancellation_tangent)
-@test !ptd_incident_used_exact
-@test ptd_checked_tangent_electric == Float64(ptd_exact_tangent_electric)
-@test ptd_checked_tangent_magnetic == Float64(ptd_exact_tangent_magnetic)
-
 ptd_mesh = make_rect_plate(0.2, 0.2, 1, 1)
 ptd_grid = make_sph_grid(4, 8)
 ptd_result = solve_ptd(
     ptd_mesh, po_freq, pw_down; grid=ptd_grid)
 ptd_required_bytes = DiffMoM._po_work_bytes(
-    ntriangles(ptd_mesh), length(ptd_grid.w)) +
+    ntriangles(ptd_mesh), nvertices(ptd_mesh), length(ptd_grid.w)) +
     DiffMoM._ptd_additional_work_bytes(
         length(ptd_result.edges), length(ptd_grid.w))
 ptd_capped = solve_ptd(
@@ -11631,8 +11455,7 @@ ptd_capped = solve_ptd(
 @test size(ptd_result.E_ff) == (3, length(ptd_grid.w))
 @test length(ptd_result.edges) == 4
 @test all(isfinite, ptd_result.E_ff)
-@test ptd_result.E_ff ≈
-      ptd_result.E_ff_po + ptd_result.E_ff_ptd rtol=1e-14
+@test ptd_result.E_ff == ptd_result.E_ff_po + ptd_result.E_ff_ptd
 
 # A rigid translation applies one incident and one outgoing phase to the PTD
 # edge field.  It must not apply the incident phase a second time, and both
@@ -11681,69 +11504,26 @@ ptd_scale_high = solve_ptd(
 @test ptd_scale_high.E_ff_ptd ≈
       32 .* ptd_scale_low.E_ff_ptd rtol=5e-14 atol=0.0
 
-# Finite edge contributions can nearly cancel even when every intermediate
-# value is ordinary-sized. Compare the ordinary-amplitude solve with an
-# independently triggered exact-product solve; both must retain the same
-# finite residual instead of a summation-order artifact.
-ptd_reduction_xyz = [
-    0.0  0.1  0.0  0.5  0.6  0.5;
-    0.0  0.0  0.1  0.0  0.0  0.1;
-    0.0  0.0  0.0  0.0  0.0  0.0
-]
+# All fields are proportional to the amplitude, to the last bit for a power of two. The
+# fields of the edges cancel in this direction, and a loss of digits would show.
 ptd_reduction_mesh = TriMesh(
-    ptd_reduction_xyz, reshape(Int[1, 2, 3, 4, 5, 6], 3, 2))
+    Float64[
+        0.0  0.1  0.0  0.5  0.6  0.5;
+        0.0  0.0  0.1  0.0  0.0  0.1;
+        0.0  0.0  0.0  0.0  0.0  0.0
+    ], reshape(Int[1, 2, 3, 4, 5, 6], 3, 2))
 ptd_reduction_grid = SphGrid(
     reshape(Float64[1, 0, 0], 3, 1), [π / 2], [0.0], [1.0])
-ptd_reduction_excitation = PlaneWaveExcitation(
-    Vec3(0.0, 0.0, -2π), 1.0, Vec3(0.0, 1.0, 0.0))
-ptd_reduction_result = solve_ptd(
-    ptd_reduction_mesh, 299792458.0, ptd_reduction_excitation;
-    grid=ptd_reduction_grid, c0=299792458.0, min_dihedral_deg=0.0)
-ptd_reduction_scale = ldexp(1.0, 200)
-ptd_reduction_exact = solve_ptd(
+ptd_reduction_field(amplitude) = solve_ptd(
     ptd_reduction_mesh, 299792458.0,
-    PlaneWaveExcitation(
-        ptd_reduction_excitation.k_vec, ptd_reduction_scale,
-        ptd_reduction_excitation.pol);
+    PlaneWaveExcitation(Vec3(0.0, 0.0, -2π), amplitude, Vec3(0.0, 1.0, 0.0));
     grid=ptd_reduction_grid, c0=299792458.0, min_dihedral_deg=0.0)
-@test ptd_reduction_result.E_ff_ptd[:, 1] ≈
-      ptd_reduction_exact.E_ff_ptd[:, 1] ./ ptd_reduction_scale rtol=16eps(Float64) atol=0.0
-
-# Independently rounded PO and PTD components can cancel below either
-# component's rounding error.  The combined result must retry the coupled
-# physical expression, including cancellation in only one Cartesian component.
-ptd_combined_side = 25.0
-ptd_combined_mesh = make_rect_plate(
-    ptd_combined_side, ptd_combined_side, 1, 1)
-ptd_combined_theta = 1.4849182016530602
-ptd_combined_phi = 1.5082849282606066
-ptd_combined_direction = Vec3(
-    sin(ptd_combined_theta) * cos(ptd_combined_phi),
-    sin(ptd_combined_theta) * sin(ptd_combined_phi),
-    cos(ptd_combined_theta))
-ptd_combined_grid = SphGrid(
-    reshape(collect(ptd_combined_direction), 3, 1),
-    [ptd_combined_theta], [ptd_combined_phi], [1.0])
-ptd_combined_excitation = PlaneWaveExcitation(
-    Vec3(0.1802592378547117, 0.0, -0.983619137251832),
-    1.0,
-    Vec3(0.0, -1.0, 0.0))
-ptd_combined_result = solve_ptd(
-    ptd_combined_mesh, 1.0, ptd_combined_excitation;
-    grid=ptd_combined_grid, c0=2π, min_dihedral_deg=0.0)
-ptd_combined_naive =
-    ptd_combined_result.E_ff_po + ptd_combined_result.E_ff_ptd
-ptd_combined_reference = DiffMoM._ptd_combined_direction_exact(
-    ptd_combined_mesh, ptd_combined_result.edges, ptd_combined_direction,
-    ptd_combined_result.k, ptd_combined_excitation.k_vec,
-    DiffMoM._validate_po_inputs(
-        ptd_combined_grid, 1.0, ptd_combined_excitation, 2π, 376.730313668)[4],
-    1.0, Vec3(ptd_combined_excitation.pol), 1)
-@test abs(ptd_combined_result.E_ff_po[2, 1]) > 1e-3
-@test abs(ptd_combined_naive[2, 1]) <
-      1e-10 * abs(ptd_combined_result.E_ff_po[2, 1])
-@test ptd_combined_naive[2, 1] != ptd_combined_reference[2]
-@test ptd_combined_result.E_ff[:, 1] == ptd_combined_reference
+for exponent in (-200, 200, 1000)
+    scaled = ptd_reduction_field(ldexp(1.0, exponent))
+    ordinary = ptd_reduction_field(1.0)
+    @test scaled.E_ff_ptd ./ ldexp(1.0, exponent) == ordinary.E_ff_ptd
+    @test scaled.E_ff_po ./ ldexp(1.0, exponent) == ordinary.E_ff_po
+end
 
 println("  PASS ✓")
 

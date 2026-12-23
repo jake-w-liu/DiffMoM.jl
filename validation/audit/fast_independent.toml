@@ -31,7 +31,7 @@ verification = "Source/control-flow review; root full_core MLFMA science, transp
 
 [[surface]]
 files = ["src/postprocessing/FarField.jl", "src/postprocessing/NearField.jl"]
-domain = "Traced exp(+iwt) phase signs, double-cross transverse radiation, peak-phasor weighting, mixed-potential near fields, singular subtraction, incident/scattered combination and exact retry."
+domain = "Traced exp(+iwt) phase signs, double-cross transverse radiation, peak-phasor weighting, mixed-potential near fields, singular subtraction, incident/scattered combination and exact retry after overflow."
 implementation = "Reviewed mesh/RWG pairing, spherical metadata consistency, supplied observation snapshot, supported excitation dispatch, on-surface rejection, empty/zero current paths and finite output checks."
 resources = "Reviewed output/work/interaction/exact retry ceilings; threaded far-field writes distinct columns and near-field writes distinct observation columns. Scoped BigFloat precision is task-local on supported Julia versions."
 performance = "Reviewed operation-local geometry/quadrature reuse and concrete captured prefactors; fresh root hotpath measurements and original near/far-field tests are required before a performance verdict."

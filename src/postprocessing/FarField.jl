@@ -27,8 +27,6 @@ function _radiation_vectors_work_bytes(
     total += BigInt(sizeof(Vec3)) * NΩ
     total += BigInt(sizeof(SVector{2,Float64}) + sizeof(Float64)) * Nq
     N = BigInt(output_bytes) ÷ (3 * sizeof(ComplexF64) * NΩ)
-    # One byte records whether each direction/basis entry needs exact retry.
-    total += N * NΩ
     # Lists of the basis functions on each triangle.
     total += sizeof(Int) * (Nt + 2N)
     total <= typemax(Int) ||
@@ -51,59 +49,25 @@ end
             (iszero(product) || abs(product) < floatmin(Float64)))
 end
 
-@inline function _farfield_vector_reduction_requires_exact(
-    value::CVec3,
-    real_magnitudes::Union{Vec3,MVector{3,Float64}},
-    imag_magnitudes::Union{Vec3,MVector{3,Float64}},
-    term_count::Int,
-)
-    scale = max(maximum(real_magnitudes), maximum(imag_magnitudes))
-    isfinite(scale) || return true
-    iszero(scale) && return false
-
-    value_norm_squared = 0.0
-    bound_norm_squared = 0.0
-    @inbounds for component in 1:3
-        value_real = real(value[component]) / scale
-        value_imag = imag(value[component]) / scale
-        bound_real = real_magnitudes[component] / scale
-        bound_imag = imag_magnitudes[component] / scale
-        value_norm_squared = muladd(
-            value_real, value_real, value_norm_squared)
-        value_norm_squared = muladd(
-            value_imag, value_imag, value_norm_squared)
-        bound_norm_squared = muladd(
-            bound_real, bound_real, bound_norm_squared)
-        bound_norm_squared = muladd(
-            bound_imag, bound_imag, bound_norm_squared)
-    end
-    error_factor = min(
-        1.0, 16eps(Float64) * Float64(max(term_count, 1)))
-    return sqrt(value_norm_squared) <=
-           error_factor * sqrt(bound_norm_squared)
-end
-
 @inline function _radiation_geometry_requires_exact(
         mesh::TriMesh, rwg::RWGData, grid::SphGrid,
         k::Number, eta0::Number)
     (_ieee_dense_extreme_factor(k, Float64) ||
      _ieee_dense_extreme_factor(eta0, Float64)) && return true
+    # Small coordinates beside larger ones do no harm. Rounding leaves them, for example
+    # when a structure is turned.
     maximum_coordinates = MVector{3,Float64}(0.0, 0.0, 0.0)
     @inbounds for vertex in axes(mesh.xyz, 2), component in 1:3
-        value = mesh.xyz[component, vertex]
-        _ieee_dense_extreme_factor(value, Float64) && return true
         maximum_coordinates[component] = max(
-            maximum_coordinates[component], abs(value))
+            maximum_coordinates[component], abs(mesh.xyz[component, vertex]))
     end
+    _ieee_dense_extreme_factor(maximum(maximum_coordinates), Float64) && return true
     @inbounds for values in (
             rwg.len, rwg.area_plus, rwg.area_minus,
             rwg.coeff_plus, rwg.coeff_minus)
         for value in values
             _ieee_dense_extreme_factor(value, Float64) && return true
         end
-    end
-    @inbounds for component in grid.rhat
-        _ieee_dense_extreme_factor(component, Float64) && return true
     end
     coordinate_bound = Vec3(maximum_coordinates)
     real_k = Float64(real(k))
@@ -307,9 +271,9 @@ function _validate_sph_grid(grid::SphGrid)
         0.0 <= θ <= π ||
             throw(ArgumentError(
                 "spherical grid theta must lie in [0, π]; direction $q has theta=$θ"))
-        0.0 <= ϕ < 2π ||
+        0.0 <= ϕ <= 2π ||
             throw(ArgumentError(
-                "spherical grid phi must lie in [0, 2π); direction $q has phi=$ϕ"))
+                "spherical grid phi must lie in [0, 2π]; direction $q has phi=$ϕ"))
         (isfinite(wq) && wq >= 0.0) ||
             throw(ArgumentError(
                 "spherical grid weights must be finite and nonnegative; weight $q is $wq"))
@@ -456,27 +420,11 @@ end
     return phase, offset
 end
 
-# Upper bound of ∫ |f_n| dS' and the vertices of both triangles of the function.
-@inline function _radiation_bound(mesh::TriMesh, rwg::RWGData, n::Int)
-    corners(t) = ntuple(index -> _mesh_vertex(mesh, mesh.tri[index, t]), 3)
-    reach(vertices, free) = maximum(ntuple(
-        index -> norm(vertices[index] - _mesh_vertex(mesh, free)), 3))
-    plus, minus = corners(rwg.tplus[n]), corners(rwg.tminus[n])
-    bound = rwg.len[n] / 2 * (
-        abs(rwg.coeff_plus[n]) * reach(plus, rwg.vplus_opp[n]) +
-        abs(rwg.coeff_minus[n]) * reach(minus, rwg.vminus_opp[n]))
-    return bound, (plus..., minus...)
-end
-
-# Turn the radiation integrals of function n into r̂ × (r̂ × integral), and mark the sums
-# that cancelled to rounding level (1) or overflowed (2).
+# Turn the radiation integrals of function n into r̂ × (r̂ × integral), and list the entries
+# that overflowed.
 @inline function _finish_radiation_vectors!(
-        G_mat::Matrix{ComplexF64}, exact_entries::Matrix{UInt8},
-        directions::UnitRange{Int}, n::Int,
-        mesh::TriMesh, rwg::RWGData, rhat_vec::Vector{Vec3},
-        k::ComplexF64, prefactor::ComplexF64, entry_term_count::Int)
-    magnitude, vertices = _radiation_bound(mesh, rwg, n)
-    magnitude *= abs(prefactor)
+        G_mat::Matrix{ComplexF64}, overflowed::Vector{Tuple{Int,Int}},
+        directions::UnitRange{Int}, n::Int, rhat_vec::Vector{Vec3})
     @inbounds for q_dir in directions
         rh = rhat_vec[q_dir]
         idx = 3 * (q_dir - 1)
@@ -485,14 +433,7 @@ end
         G_mat[idx + 1, n] = value[1]
         G_mat[idx + 2, n] = value[2]
         G_mat[idx + 3, n] = value[3]
-        bound = iszero(imag(k)) ? magnitude : magnitude * exp(
-            maximum(map(vertex -> -imag(k) * dot(rh, vertex), vertices)))
-        if !all(isfinite, value) ||
-           _farfield_vector_reduction_requires_exact(
-               value, Vec3(bound, 0, 0), zero(Vec3), entry_term_count)
-            exact_entries[q_dir, n] =
-                all(isfinite, value) && isfinite(bound) ? 1 : 2
-        end
+        all(isfinite, value) || push!(overflowed, (n, q_dir))
     end
     return nothing
 end
@@ -501,13 +442,12 @@ end
 # triangle and not on the basis function, so each of them is computed once. An RWG
 # function is affine on a triangle, and two moments of the phase give its integral.
 function _radiation_vector_block!(
-        G_mat::Matrix{ComplexF64}, exact_entries::Matrix{UInt8},
+        G_mat::Matrix{ComplexF64}, overflowed::Vector{Tuple{Int,Int}},
         moments::Vector{Tuple{ComplexF64,CVec3}}, directions::UnitRange{Int},
         first_side::Vector{Int}, next_side::Vector{Int},
         mesh::TriMesh, rwg::RWGData, rhat_vec::Vector{Vec3},
         quad_pts::Vector{Vector{Vec3}}, areas::Vector{Float64},
-        wq::Vector{Float64}, k::ComplexF64, prefactor::ComplexF64,
-        entry_term_count::Int)
+        wq::Vector{Float64}, k::ComplexF64, prefactor::ComplexF64)
     for t in eachindex(areas)
         corner = _mesh_vertex(mesh, mesh.tri[1, t])
         @inbounds for (slot, q_dir) in enumerate(directions)
@@ -532,8 +472,7 @@ function _radiation_vector_block!(
             end
             # The second of its two triangles completes a function.
             t == max(rwg.tplus[n], rwg.tminus[n]) && _finish_radiation_vectors!(
-                G_mat, exact_entries, directions, n, mesh, rwg, rhat_vec,
-                k, prefactor, entry_term_count)
+                G_mat, overflowed, directions, n, rhat_vec)
             side = next_side[side]
         end
     end
@@ -555,11 +494,10 @@ and all grid directions.
 `max_output_bytes` bounds the returned matrix. `max_work_bytes` bounds that
 matrix together with the workspaces, while `max_terms` bounds the number of
 basis/support/quadrature/direction terms.
-Entries of exceptional scale, and entries that cancel to rounding level, are
-summed in high precision. `max_exact_work` bounds this work, counted as
-quadrature terms times BigFloat precision. Beyond it, cancelled entries keep
-their double-precision value, for example a function that does not radiate along
-its own current. Entries that overflow raise an error.
+Entries that overflow in double precision, and geometries far outside its ordinary
+range, are summed in high precision. `max_exact_work` bounds this work, counted as
+quadrature terms times BigFloat precision. Entries whose terms cancel, for example
+along the current of a function, keep the rounding error of their sum.
 
 Returns G_mat of size (3*NΩ, N) such that
   G_mat[(3*(q-1)+1):(3*q), n] = g_n(r̂_q) ∈ C³
@@ -641,49 +579,31 @@ function radiation_vectors(
                 G_mat, n, rwg, rhat_vec, xi, areas, wq, k, eta0)
         end
     else
-        exact_entries = zeros(UInt8, NΩ, N)
-        entry_term_count = Base.checked_mul(2, Nq)
         first_side, next_side = _radiation_sides(rwg, Nt)
         # Each task writes only to the rows of its own directions.
         tasks = min(Threads.nthreads(), NΩ)
+        overflowed = [Tuple{Int,Int}[] for _ in 1:tasks]
         Threads.@threads for task in 1:tasks
             own = (task - 1) * NΩ ÷ tasks + 1:task * NΩ ÷ tasks
             moments = Vector{Tuple{ComplexF64,CVec3}}(
                 undef, _RADIATION_DIRECTION_BLOCK)
             for directions in Iterators.partition(own, _RADIATION_DIRECTION_BLOCK)
                 _radiation_vector_block!(
-                    G_mat, exact_entries, moments, directions,
+                    G_mat, overflowed[task], moments, directions,
                     first_side, next_side, mesh, rwg, rhat_vec, quad_pts,
-                    areas, wq, ComplexF64(k), ComplexF64(prefactor),
-                    entry_term_count)
+                    areas, wq, ComplexF64(k), ComplexF64(prefactor))
             end
         end
 
-        exact_entry_work = BigInt(entry_term_count) *
-                           _RADIATION_EXACT_PRECISION
-        exact_work_used = big(0)
-        for mark in (0x02, 0x01)
-            marked_entries = count(==(mark), exact_entries)
-            iszero(marked_entries) && continue
-            required_work = exact_work_used + marked_entries * exact_entry_work
-            if required_work > exact_limit
-                mark == 0x01 && continue
-                throw(ArgumentError(
-                    "exact radiation-vector retries require " *
-                    "$required_work precision-weighted terms, " *
-                    "exceeding max_exact_work=$exact_limit"))
-            end
-            exact_work_used = required_work
-            @inbounds for n in 1:N, q_dir in 1:NΩ
-                exact_entries[q_dir, n] == mark || continue
-                value = _radiation_vector_entry_exact(
-                    n, q_dir, rhat_vec[q_dir], rwg, xi, areas, wq,
-                    k, eta0)
-                idx = 3 * (q_dir - 1)
-                G_mat[idx + 1, n] = value[1]
-                G_mat[idx + 2, n] = value[2]
-                G_mat[idx + 3, n] = value[3]
-            end
+        entries = sort!(reduce(vcat, overflowed))
+        exact_work = BigInt(length(entries)) * 2 * Nq * _RADIATION_EXACT_PRECISION
+        exact_work <= exact_limit ||
+            throw(ArgumentError(
+                "exact radiation-vector retries require $exact_work " *
+                "precision-weighted terms, exceeding max_exact_work=$exact_limit"))
+        for (n, q_dir) in entries
+            G_mat[3q_dir-2:3q_dir, n] .= _radiation_vector_entry_exact(
+                n, q_dir, rhat_vec[q_dir], rwg, xi, areas, wq, k, eta0)
         end
     end
 
@@ -706,17 +626,29 @@ function compute_farfield(G_mat::Matrix{ComplexF64}, I_coeffs::Vector{ComplexF64
     length(I_coeffs) == size(G_mat, 2) ||
         throw(DimensionMismatch(
             "I_coeffs length $(length(I_coeffs)) != $(size(G_mat, 2))"))
-    all(isfinite, G_mat) ||
-        throw(ArgumentError(
-            "G_mat must contain only finite values"))
-    all(isfinite, I_coeffs) ||
-        throw(ArgumentError(
-            "I_coeffs must contain only finite values"))
 
-    E_flat = _finite_matrix_vector_product(
-        G_mat, I_coeffs, "far-field product") # (3*NΩ,)
-    E = reshape(E_flat, 3, NΩ)
-    return E
+    # Components that vanish by symmetry keep the rounding error of their sum. Values
+    # that are not finite show in the result. A tiny result may have lost products.
+    E_flat = G_mat * I_coeffs # (3*NΩ,)
+    if !all(isfinite, E_flat) || _largest_component(E_flat) < _TINY_RESULT
+        all(isfinite, G_mat) ||
+            throw(ArgumentError(
+                "G_mat must contain only finite values"))
+        all(isfinite, I_coeffs) ||
+            throw(ArgumentError(
+                "I_coeffs must contain only finite values"))
+        E_flat = _finite_matrix_vector_product(
+            G_mat, I_coeffs, "far-field product")
+    end
+    return reshape(E_flat, 3, NΩ)
+end
+
+# Component of a radiation vector along a transverse unit vector
+@inline function _transverse_component(direction::Vec3, value::CVec3)
+    component = dot(direction, value)
+    isfinite(component) && return component
+    return only(_finite_matrix_vector_product(
+        reshape(collect(direction), 1, 3), collect(value), "transverse far-field projection"))
 end
 
 """
@@ -741,27 +673,21 @@ function rcs_output_map(mesh::TriMesh, rwg::RWGData, grid::SphGrid, k;
     limit = _validated_resource_limit("max_work_bytes", max_work_bytes)
     other_bytes = _checked_payload_sum(
         "transverse output map", output_bytes,
-        _checked_array_payload_bytes(ComplexF64, 16))
+        _checked_array_payload_bytes(NTuple{2,Vec3}, looks))
     _enforce_payload_limit(other_bytes, limit, "transverse output map", "max_work_bytes")
     cartesian = radiation_vectors(
         mesh, rwg, grid, k; quad_order=quad_order, eta0=eta0,
         max_output_bytes=limit - other_bytes, max_work_bytes=limit - other_bytes,
         max_terms=max_terms, max_exact_work=max_exact_work)
     output = Matrix{ComplexF64}(undef, 2looks, rwg.nedges)
-    frame = Matrix{ComplexF64}(undef, 2, 3)
-    projected = Vector{ComplexF64}(undef, 2)
-    for look in 1:looks
-        _, theta_direction, phi_direction = _spherical_basis(grid.theta[look], grid.phi[look])
-        frame[1, :] .= theta_direction
-        frame[2, :] .= phi_direction
-        rows = (3look - 2):(3look)
-        for edge in 1:rwg.nedges
-            _finite_matrix_vector_product_status!(
-                projected, frame, view(cartesian, rows, edge),
-                "transverse far-field projection")
-            output[2look-1, edge] = projected[1]
-            output[2look, edge] = projected[2]
-        end
+    directions = map(grid.theta, grid.phi) do theta, phi
+        _, theta_direction, phi_direction = _spherical_basis(theta, phi)
+        Vec3(theta_direction), Vec3(phi_direction)
+    end
+    @inbounds for edge in 1:rwg.nedges, look in 1:looks
+        value = CVec3(cartesian[3look-2, edge], cartesian[3look-1, edge], cartesian[3look, edge])
+        output[2look-1, edge] = _transverse_component(directions[look][1], value)
+        output[2look, edge] = _transverse_component(directions[look][2], value)
     end
     return output
 end

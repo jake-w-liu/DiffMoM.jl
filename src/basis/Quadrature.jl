@@ -147,8 +147,6 @@ end
         first_weight, first,
         muladd(xi_first, second, product_third))
     if !isfinite(value) ||
-       (!iszero(absolute_sum) &&
-        abs(value) <= 64 * eps(Float64) * absolute_sum) ||
        (!iszero(value) && abs(value) < floatmin(Float64))
         return _triangle_affine_component_big(
             first, second, third, xi_first, xi_second)

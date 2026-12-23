@@ -81,6 +81,8 @@ end
 # guard margin. The ordinary BLAS/generic multiplication path is unchanged.
 const _IEEE_DENSE_PRODUCT_FALLBACK_PRECISION = 4352
 
+const _IEEENumber = Union{Float32,Float64,ComplexF32,ComplexF64}
+
 # A small scratch budget, not a mathematical bound on expansion length.
 # Crowded expansions use the existing exact MPFR row reduction instead.
 const _RESIDUAL_EXPANSION_SLOTS = 16
@@ -146,10 +148,12 @@ function _residual_expansion_total(parts, count)
     return total
 end
 
-function _true_residual_expansion_row(A, row, x, rhs_value, real_parts, imag_parts)
+# Add the products of one row to two expansions. Returns their lengths, and -1 for one
+# that does not fit.
+function _row_expansions!(real_parts, imag_parts, A, row, x)
     nr = 0
     ni = 0
-    for column in axes(A, 2)
+    @inbounds for column in axes(A, 2)
         matrix_value, vector_value = A[row, column], x[column]
         ar, ai = Float64(real(matrix_value)), Float64(imag(matrix_value))
         xr, xi = Float64(real(vector_value)), Float64(imag(vector_value))
@@ -157,8 +161,35 @@ function _true_residual_expansion_row(A, row, x, rhs_value, real_parts, imag_par
         nr = _residual_expansion_product!(real_parts, nr, ai, xi, -1.0)
         ni = _residual_expansion_product!(imag_parts, ni, ar, xi, 1.0)
         ni = _residual_expansion_product!(imag_parts, ni, ai, xr, 1.0)
-        (nr < 0 || ni < 0) && return nothing
+        (nr < 0 || ni < 0) && break
     end
+    return nr, ni
+end
+
+# Correctly rounded sum of an expansion, whose parts grow and do not overlap. If the
+# rounding error of the two largest parts is a tie, the sign of the next part decides.
+function _round_expansion(parts::Vector{Float64}, count::Int)
+    count == 0 && return 0.0
+    total = parts[count]
+    rest = 0.0
+    index = count - 1
+    while index > 0
+        previous, part = total, parts[index]
+        total = previous + part
+        rest = part - (total - previous)
+        index -= 1
+        iszero(rest) || break
+    end
+    if index > 0 && !iszero(rest) && signbit(rest) == signbit(parts[index])
+        doubled = 2rest
+        candidate = total + doubled
+        doubled == candidate - total && return candidate
+    end
+    return total
+end
+
+function _true_residual_expansion_row(A, row, x, rhs_value, real_parts, imag_parts)
+    nr, ni = _row_expansions!(real_parts, imag_parts, A, row, x)
     nr = _residual_expansion_add!(real_parts, nr, -Float64(real(rhs_value)))
     ni = _residual_expansion_add!(imag_parts, ni, -Float64(imag(rhs_value)))
     (nr < 0 || ni < 0) && return nothing
@@ -195,8 +226,6 @@ function _finite_matrix_columns(
     result = matrix * vectors
     real_vectors = abs.(real.(vectors))
     imag_vectors = abs.(imag.(vectors))
-    real_parts = Vector{Float64}(undef, _RESIDUAL_EXPANSION_SLOTS)
-    imag_parts = similar(real_parts)
     error_factor = _ieee_product_error_factor(Float64, 2, terms)
     tile_rows = max(1, min(rows, columns))
     for first_row in 1:tile_rows:rows
@@ -217,15 +246,8 @@ function _finite_matrix_columns(
                 _ieee_product_component_is_suspicious(
                     imag(value), 2imag_bound[local_row, column], error_factor)
             suspicious || continue
-            result[row, column] = setprecision(
-                    BigFloat, _IEEE_DENSE_PRODUCT_FALLBACK_PRECISION) do
-                exact = _true_residual_expansion_row(
-                    matrix, row, view(vectors, :, column), 0.0im,
-                    real_parts, imag_parts)
-                exact === nothing && (exact = _true_residual_ieee_row_bigfloat(
-                    matrix, row, view(vectors, :, column), 0.0im))
-                ComplexF64(exact)
-            end
+            result[row, column] = _exact_product_row(
+                matrix, row, view(vectors, :, column), ComplexF64, true, label)
         end
     end
     return _assert_finite_linear_array(result, label)
@@ -254,45 +276,6 @@ end
     # can combine into a representable result.
     return _ieee_dense_extreme_component(real(value), R) ||
            _ieee_dense_extreme_component(imag(value), R)
-end
-
-function _ieee_dense_product_requires_fallback(
-        matrix::AbstractMatrix,
-        vector::AbstractVector,
-        ::Type{R}) where {R<:Union{Float32,Float64}}
-    @inbounds for value in matrix
-        _ieee_dense_extreme_factor(value, R) && return true
-    end
-    @inbounds for value in vector
-        _ieee_dense_extreme_factor(value, R) && return true
-    end
-    return false
-end
-
-function _ieee_dense_product_requires_fallback(
-        matrix::SparseArrays.AbstractSparseMatrixCSC,
-        vector::AbstractVector,
-        ::Type{R}) where {R<:Union{Float32,Float64}}
-    @inbounds for value in nonzeros(matrix)
-        _ieee_dense_extreme_factor(value, R) && return true
-    end
-    @inbounds for value in vector
-        _ieee_dense_extreme_factor(value, R) && return true
-    end
-    return false
-end
-
-function _ieee_dense_product_requires_fallback(
-        matrix::LocalMassMatrix,
-        vector::AbstractVector,
-        ::Type{R}) where {R<:Union{Float32,Float64}}
-    @inbounds for value in matrix.vals
-        _ieee_dense_extreme_factor(value, R) && return true
-    end
-    @inbounds for value in vector
-        _ieee_dense_extreme_factor(value, R) && return true
-    end
-    return false
 end
 
 @inline function _ieee_product_error_factor(
@@ -390,271 +373,195 @@ function _ieee_dense_row_exact_reduction(
            real_operations_were_exact, imag_operations_were_exact
 end
 
-function _ieee_product_result_requires_fallback(
-        matrix::AbstractMatrix,
-        vector::AbstractVector,
-        result::AbstractVector,
-        ::Type{R}) where {R<:Union{Float32,Float64}}
-    @inbounds for value in vector
-        _ieee_dense_extreme_factor(value, R) && return true
-    end
-    complex_result = eltype(result) <: Complex
-    terms_per_column = complex_result ? 2 : 1
-    error_factor = _ieee_product_error_factor(
-        R, terms_per_column, size(matrix, 2))
-    @inbounds for row in axes(matrix, 1)
-        real_magnitude = zero(R)
-        imag_magnitude = zero(R)
-        for column in axes(matrix, 2)
-            matrix_value = matrix[row, column]
-            _ieee_dense_extreme_factor(matrix_value, R) && return true
-            vector_value = vector[column]
-            matrix_real = R(real(matrix_value))
-            vector_real = R(real(vector_value))
-            if complex_result
-                matrix_imag = R(imag(matrix_value))
-                vector_imag = R(imag(vector_value))
-                real_magnitude += abs(matrix_real * vector_real) +
-                                  abs(matrix_imag * vector_imag)
-                imag_magnitude += abs(matrix_real * vector_imag) +
-                                  abs(matrix_imag * vector_real)
-            else
-                real_magnitude += abs(matrix_real * vector_real)
-            end
-        end
-        result_value = result[row]
-        real_is_suspicious = _ieee_product_component_is_suspicious(
-            real(result_value), real_magnitude, error_factor)
-        imag_is_suspicious = complex_result &&
-            _ieee_product_component_is_suspicious(
-                imag(result_value), imag_magnitude, error_factor)
-        if real_is_suspicious || imag_is_suspicious
-            sequential_real, sequential_imag,
-            real_operations_were_exact, imag_operations_were_exact =
-                _ieee_dense_row_exact_reduction(
-                    matrix, vector, row, R, complex_result)
-            # Exact products plus exact TwoSum-certified additions prove the
-            # sequential value is the mathematical reduction.  This keeps
-            # exact structural cancellation on the allocation-free path.
-            real_is_suspicious &&
-                !(real_operations_were_exact &&
-                  R(real(result_value)) == sequential_real) && return true
-            imag_is_suspicious &&
-                !(imag_operations_were_exact &&
-                  R(imag(result_value)) == sequential_imag) && return true
+# Rows that are checked together. The sizes of their sums then stay on the stack.
+const _PRODUCT_ROW_BLOCK = 64
+
+# Products below this size may have lost digits to underflow.
+@inline _smallest_safe_product(::Type{Float64}) = ldexp(1.0, -900)
+@inline _smallest_safe_product(::Type{Float32}) = ldexp(1.0f0, -100)
+
+# Smallest nonzero real or imaginary part, and Inf without one
+function _smallest_component(values::AbstractArray, ::Type{R}) where {R<:AbstractFloat}
+    smallest = R(Inf)
+    @inbounds for value in values
+        for component in (abs(R(real(value))), abs(R(imag(value))))
+            smallest = ifelse(0 < component < smallest, component, smallest)
         end
     end
-    return false
+    return smallest
 end
 
-function _ieee_product_result_requires_fallback(
-        matrix::SparseArrays.AbstractSparseMatrixCSC,
-        vector::AbstractVector,
-        result::AbstractVector,
-        ::Type{R}) where {R<:Union{Float32,Float64}}
-    @inbounds for value in vector
-        _ieee_dense_extreme_factor(value, R) && return true
-    end
-    complex_result = eltype(result) <: Complex
-    real_magnitudes = zeros(R, length(result))
-    imag_magnitudes = complex_result ? zeros(R, length(result)) : real_magnitudes
-    rows = rowvals(matrix)
-    values = nonzeros(matrix)
+# The sums of |a x| for the real and imaginary parts of `count` rows after `offset`.
+# Returns whether the matrix has nonzero parts below `least_factor`.
+@inline function _product_row_sizes!(
+        real_sizes::MVector{_PRODUCT_ROW_BLOCK,R}, imag_sizes::MVector{_PRODUCT_ROW_BLOCK,R},
+        matrix::AbstractMatrix, vector::AbstractVector,
+        offset::Int, count::Int, least_factor::R) where {R}
+    fill!(real_sizes, zero(R))
+    fill!(imag_sizes, zero(R))
+    tiny = false
     @inbounds for column in axes(matrix, 2)
-        vector_value = vector[column]
-        vector_real = R(real(vector_value))
-        vector_imag = complex_result ? R(imag(vector_value)) : zero(R)
+        vector_real = abs(R(real(vector[column])))
+        vector_imag = abs(R(imag(vector[column])))
+        @simd for slot in 1:count
+            value = matrix[offset + slot, column]
+            matrix_real, matrix_imag = abs(R(real(value))), abs(R(imag(value)))
+            real_sizes[slot] += matrix_real * vector_real + matrix_imag * vector_imag
+            imag_sizes[slot] += matrix_real * vector_imag + matrix_imag * vector_real
+            tiny |= (0 < matrix_real < least_factor) | (0 < matrix_imag < least_factor)
+        end
+    end
+    return tiny
+end
+
+# Whether products of a row were lost to underflow and its result is so small that they
+# matter. Lost products beside larger ones do not.
+function _product_row_underflows(
+        matrix::AbstractMatrix, row::Int, vector::AbstractVector, value::T) where {T}
+    R = real(T)
+    result_size = T <: Complex ? min(abs(real(value)), abs(imag(value))) : abs(value)
+    result_size < _smallest_safe_product(R) || return false
+    limit = _smallest_safe_product(R)
+    lost(first, second) = !iszero(first) && !iszero(second) && abs(first * second) < limit
+    return any(axes(matrix, 2)) do column
+        @inbounds matrix_value, vector_value = matrix[row, column], vector[column]
+        matrix_real, matrix_imag = R(real(matrix_value)), R(imag(matrix_value))
+        vector_real, vector_imag = R(real(vector_value)), R(imag(vector_value))
+        lost(matrix_real, vector_real) || lost(matrix_imag, vector_imag) ||
+            lost(matrix_real, vector_imag) || lost(matrix_imag, vector_real)
+    end
+end
+
+# Correctly rounded sum of the products of one row. `in_range` promises that no product
+# underflows and no partial sum overflows. `number` is the row for the error message.
+@noinline function _exact_product_row(
+        matrix::AbstractMatrix, row::Int, vector::AbstractVector, ::Type{T},
+        in_range::Bool, label::AbstractString, number::Int=row) where {T<:_IEEENumber}
+    if in_range
+        real_sum, imag_sum, real_exact, imag_exact = _ieee_dense_row_exact_reduction(
+            matrix, vector, row, real(T), T <: Complex, Val(true))
+        real_exact && imag_exact &&
+            return T <: Complex ? T(real_sum, imag_sum) : T(real_sum)
+        if real(T) === Float64
+            real_parts = Vector{Float64}(undef, _RESIDUAL_EXPANSION_SLOTS)
+            imag_parts = Vector{Float64}(undef, _RESIDUAL_EXPANSION_SLOTS)
+            nr, ni = _row_expansions!(real_parts, imag_parts, matrix, row, vector)
+            if nr >= 0 && ni >= 0
+                real_sum = _round_expansion(real_parts, nr)
+                return T <: Complex ? T(real_sum, _round_expansion(imag_parts, ni)) : real_sum
+            end
+        end
+    end
+    exact = setprecision(BigFloat, _IEEE_DENSE_PRODUCT_FALLBACK_PRECISION) do
+        _true_residual_ieee_row_bigfloat(matrix, row, vector, zero(T))
+    end
+    value = T <: Complex ? T(exact) : T(real(exact))
+    isfinite(value) ||
+        throw(OverflowError(
+            "$label is outside the representable $T range at index $number"))
+    return value
+end
+
+# Repeat a row with more digits if its terms cancel to rounding level, or if its products
+# leave the range of the type. Returns its value and whether the ordinary one was not
+# enough.
+@inline function _checked_product_row(
+        value::T, real_size::R, imag_size::R, underflows::Bool, error_factor::R,
+        matrix::AbstractMatrix, row::Int, vector::AbstractVector,
+        label::AbstractString, number::Int=row) where {T,R}
+    underflows ||
+        _ieee_product_component_is_suspicious(real(value), real_size, error_factor) ||
+        (T <: Complex &&
+         _ieee_product_component_is_suspicious(imag(value), imag_size, error_factor)) ||
+        return value, false
+    in_range = !underflows && real_size < floatmax(R) / 4 && imag_size < floatmax(R) / 4
+    exact = _exact_product_row(matrix, row, vector, T, in_range, label, number)
+    return exact, !in_range || exact != value
+end
+
+"""
+    _repair_product!(result, matrix, vector, label)
+
+Check the rows of `result = matrix * vector`, and repeat those with more digits whose
+terms cancel to rounding level or whose products leave the range of the type. A tiny
+term beside larger ones does not matter. Returns whether the ordinary product was not
+enough.
+"""
+function _repair_product!(
+        result::AbstractVector{T}, matrix::AbstractMatrix, vector::AbstractVector,
+        label::AbstractString) where {T<:_IEEENumber}
+    R = real(T)
+    error_factor = _ieee_product_error_factor(R, T <: Complex ? 2 : 1, size(matrix, 2))
+    least_factor = _smallest_safe_product(R) / _smallest_component(vector, R)
+    real_sizes = zero(MVector{_PRODUCT_ROW_BLOCK,R})
+    imag_sizes = zero(MVector{_PRODUCT_ROW_BLOCK,R})
+    repaired = false
+    for offset in 0:_PRODUCT_ROW_BLOCK:size(matrix, 1) - 1
+        count = min(_PRODUCT_ROW_BLOCK, size(matrix, 1) - offset)
+        tiny = _product_row_sizes!(
+            real_sizes, imag_sizes, matrix, vector, offset, count, least_factor)
+        @inbounds for slot in 1:count
+            row = offset + slot
+            value = result[row]
+            underflows = tiny && _product_row_underflows(matrix, row, vector, value)
+            result[row], changed = _checked_product_row(
+                value, real_sizes[slot], imag_sizes[slot], underflows, error_factor,
+                matrix, row, vector, label)
+            repaired |= changed
+        end
+    end
+    return repaired
+end
+
+function _repair_product!(
+        result::AbstractVector{T}, matrix::SparseArrays.AbstractSparseMatrixCSC,
+        vector::AbstractVector, label::AbstractString) where {T<:_IEEENumber}
+    R = real(T)
+    error_factor = _ieee_product_error_factor(R, T <: Complex ? 2 : 1, size(matrix, 2))
+    least_factor = _smallest_safe_product(R) / _smallest_component(vector, R)
+    real_sizes, imag_sizes = zeros(R, length(result)), zeros(R, length(result))
+    tiny = falses(length(result))
+    rows, values = rowvals(matrix), nonzeros(matrix)
+    @inbounds for column in axes(matrix, 2)
+        vector_real = abs(R(real(vector[column])))
+        vector_imag = abs(R(imag(vector[column])))
         for position in nzrange(matrix, column)
-            matrix_value = values[position]
-            _ieee_dense_extreme_factor(matrix_value, R) && return true
-            row = rows[position]
-            matrix_real = R(real(matrix_value))
-            if complex_result
-                matrix_imag = R(imag(matrix_value))
-                real_magnitudes[row] += abs(matrix_real * vector_real) +
-                                        abs(matrix_imag * vector_imag)
-                imag_magnitudes[row] += abs(matrix_real * vector_imag) +
-                                        abs(matrix_imag * vector_real)
-            else
-                real_magnitudes[row] += abs(matrix_real * vector_real)
-            end
+            row, value = rows[position], values[position]
+            matrix_real, matrix_imag = abs(R(real(value))), abs(R(imag(value)))
+            real_sizes[row] += matrix_real * vector_real + matrix_imag * vector_imag
+            imag_sizes[row] += matrix_real * vector_imag + matrix_imag * vector_real
+            tiny[row] |= (0 < matrix_real < least_factor) | (0 < matrix_imag < least_factor)
         end
     end
-    terms_per_column = complex_result ? 2 : 1
-    error_factor = _ieee_product_error_factor(
-        R, terms_per_column, size(matrix, 2))
-    @inbounds for row in eachindex(result)
-        result_value = result[row]
-        _ieee_product_component_is_suspicious(
-            real(result_value), real_magnitudes[row], error_factor) &&
-            return true
-        complex_result &&
+    repaired = false
+    by_row = nothing
+    for row in eachindex(result)
+        value = result[row]
+        tiny[row] ||
             _ieee_product_component_is_suspicious(
-                imag(result_value), imag_magnitudes[row], error_factor) &&
-            return true
+                real(value), real_sizes[row], error_factor) ||
+            (T <: Complex && _ieee_product_component_is_suspicious(
+                imag(value), imag_sizes[row], error_factor)) || continue
+        # The columns of the transposed matrix are the rows.
+        by_row === nothing && (by_row = copy(transpose(matrix)))
+        positions = nzrange(by_row, row)
+        entries = reshape(nonzeros(by_row)[positions], 1, :)
+        factors = vector[rowvals(by_row)[positions]]
+        result[row], changed = _checked_product_row(
+            value, real_sizes[row], imag_sizes[row],
+            _product_row_underflows(entries, 1, factors, value), error_factor,
+            entries, 1, factors, label, row)
+        repaired |= changed
     end
+    return repaired
+end
+
+# Products with these matrices check their rows themselves.
+function _repair_product!(
+        result::AbstractVector{<:_IEEENumber}, ::LocalMassMatrix, ::AbstractVector,
+        label::AbstractString)
+    _assert_finite_linear_vector(result, label)
     return false
-end
-
-function _ieee_product_result_requires_fallback(
-        matrix::LocalMassMatrix,
-        vector::AbstractVector,
-        result::AbstractVector,
-        ::Type{R}) where {R<:Union{Float32,Float64}}
-    @inbounds for value in vector
-        _ieee_dense_extreme_factor(value, R) && return true
-    end
-    complex_result = eltype(result) <: Complex
-    real_magnitudes = zeros(R, length(result))
-    imag_magnitudes = complex_result ? zeros(R, length(result)) : real_magnitudes
-    @inbounds for position in eachindex(matrix.vals)
-        matrix_value = matrix.vals[position]
-        _ieee_dense_extreme_factor(matrix_value, R) && return true
-        vector_value = vector[matrix.cols[position]]
-        row = matrix.rows[position]
-        matrix_real = R(real(matrix_value))
-        vector_real = R(real(vector_value))
-        if complex_result
-            matrix_imag = R(imag(matrix_value))
-            vector_imag = R(imag(vector_value))
-            real_magnitudes[row] += abs(matrix_real * vector_real) +
-                                    abs(matrix_imag * vector_imag)
-            imag_magnitudes[row] += abs(matrix_real * vector_imag) +
-                                    abs(matrix_imag * vector_real)
-        else
-            real_magnitudes[row] += abs(matrix_real * vector_real)
-        end
-    end
-    terms_per_column = complex_result ? 2 : 1
-    error_factor = _ieee_product_error_factor(
-        R, terms_per_column, size(matrix, 2))
-    @inbounds for row in eachindex(result)
-        result_value = result[row]
-        _ieee_product_component_is_suspicious(
-            real(result_value), real_magnitudes[row], error_factor) &&
-            return true
-        complex_result &&
-            _ieee_product_component_is_suspicious(
-                imag(result_value), imag_magnitudes[row], error_factor) &&
-            return true
-    end
-    return false
-end
-
-@noinline function _matrix_vector_product_bigfloat!(
-    result::AbstractVector{T},
-    matrix::AbstractMatrix{<:Number},
-    vector::AbstractVector{<:Number},
-    label::AbstractString,
-) where {T<:Number}
-    return setprecision(
-            BigFloat, _IEEE_DENSE_PRODUCT_FALLBACK_PRECISION) do
-        if T <: Real
-            @inbounds for row in axes(matrix, 1)
-                total = zero(BigFloat)
-                for column in axes(matrix, 2)
-                    total += BigFloat(matrix[row, column]) *
-                             BigFloat(vector[column])
-                end
-                converted = convert(T, total)
-                isfinite(converted) ||
-                    throw(OverflowError(
-                        "$label is outside the representable $T range at index $row"))
-                result[row] = converted
-            end
-        else
-            @inbounds for row in axes(matrix, 1)
-                total_real = zero(BigFloat)
-                total_imag = zero(BigFloat)
-                for column in axes(matrix, 2)
-                    matrix_value = matrix[row, column]
-                    vector_value = vector[column]
-                    matrix_real = BigFloat(real(matrix_value))
-                    matrix_imag = BigFloat(imag(matrix_value))
-                    vector_real = BigFloat(real(vector_value))
-                    vector_imag = BigFloat(imag(vector_value))
-                    total_real += matrix_real * vector_real -
-                                  matrix_imag * vector_imag
-                    total_imag += matrix_real * vector_imag +
-                                  matrix_imag * vector_real
-                end
-                converted = convert(
-                    T, Complex{BigFloat}(total_real, total_imag))
-                isfinite(converted) ||
-                    throw(OverflowError(
-                        "$label is outside the representable $T range at index $row"))
-                result[row] = converted
-            end
-        end
-        return result
-    end
-end
-
-@noinline function _matrix_vector_product_bigfloat!(
-    result::AbstractVector{T},
-    matrix::SparseArrays.AbstractSparseMatrixCSC{<:Number},
-    vector::AbstractVector{<:Number},
-    label::AbstractString,
-) where {T<:Number}
-    # CSC storage is column-oriented.  The exceptional path transposes once
-    # so each exact row reduction remains O(nnz) overall without retaining a
-    # BigFloat accumulator for every output row.
-    row_matrix = copy(transpose(matrix))
-    columns = rowvals(row_matrix)
-    values = nonzeros(row_matrix)
-    return setprecision(
-            BigFloat, _IEEE_DENSE_PRODUCT_FALLBACK_PRECISION) do
-        if T <: Real
-            @inbounds for row in axes(matrix, 1)
-                total = zero(BigFloat)
-                for position in nzrange(row_matrix, row)
-                    column = columns[position]
-                    total += BigFloat(values[position]) *
-                             BigFloat(vector[column])
-                end
-                converted = convert(T, total)
-                isfinite(converted) ||
-                    throw(OverflowError(
-                        "$label is outside the representable $T range at index $row"))
-                result[row] = converted
-            end
-        else
-            @inbounds for row in axes(matrix, 1)
-                total_real = zero(BigFloat)
-                total_imag = zero(BigFloat)
-                for position in nzrange(row_matrix, row)
-                    column = columns[position]
-                    matrix_value = values[position]
-                    vector_value = vector[column]
-                    matrix_real = BigFloat(real(matrix_value))
-                    matrix_imag = BigFloat(imag(matrix_value))
-                    vector_real = BigFloat(real(vector_value))
-                    vector_imag = BigFloat(imag(vector_value))
-                    total_real += matrix_real * vector_real -
-                                  matrix_imag * vector_imag
-                    total_imag += matrix_real * vector_imag +
-                                  matrix_imag * vector_real
-                end
-                converted = convert(
-                    T, Complex{BigFloat}(total_real, total_imag))
-                isfinite(converted) ||
-                    throw(OverflowError(
-                        "$label is outside the representable $T range at index $row"))
-                result[row] = converted
-            end
-        end
-        return result
-    end
-end
-
-@noinline function _matrix_vector_product_bigfloat!(
-    result::AbstractVector{T},
-    matrix::LocalMassMatrix,
-    vector::AbstractVector{<:Number},
-    ::AbstractString,
-) where {T<:Number}
-    return _local_mass_mul_bigfloat!(
-        result, matrix, vector, one(T), zero(T), false)
 end
 
 function _finite_matrix_vector_product(
@@ -663,25 +570,9 @@ function _finite_matrix_vector_product(
     label::AbstractString,
 )
     result = matrix * vector
-    scalar_type = eltype(result)
-    if scalar_type <:
-       Union{Float32,Float64,ComplexF32,ComplexF64}
-        real_type = typeof(real(zero(scalar_type)))
-        if _ieee_product_result_requires_fallback(
-                matrix, vector, result, real_type)
-            return _matrix_vector_product_bigfloat!(
-                result, matrix, vector, label)
-        end
-    end
-    @inbounds for index in eachindex(result)
-        if !isfinite(result[index])
-            scalar_type <:
-                Union{Float32,Float64,ComplexF32,ComplexF64} ||
-                return _assert_finite_linear_vector(result, label)
-            return _matrix_vector_product_bigfloat!(
-                result, matrix, vector, label)
-        end
-    end
+    eltype(result) <: _IEEENumber ||
+        return _assert_finite_linear_vector(result, label)
+    _repair_product!(result, matrix, vector, label)
     return result
 end
 
@@ -692,24 +583,8 @@ function _finite_matrix_vector_product_status!(
     label::AbstractString,
 ) where {T<:Number}
     mul!(result, matrix, vector)
-    if T <: Union{Float32,Float64,ComplexF32,ComplexF64}
-        real_type = typeof(real(zero(T)))
-        if _ieee_product_result_requires_fallback(
-                matrix, vector, result, real_type)
-            _matrix_vector_product_bigfloat!(
-                result, matrix, vector, label)
-            return true
-        end
-    end
-    @inbounds for index in eachindex(result)
-        if !isfinite(result[index])
-            T <: Union{Float32,Float64,ComplexF32,ComplexF64} ||
-                _assert_finite_linear_vector(result, label)
-            _matrix_vector_product_bigfloat!(
-                result, matrix, vector, label)
-            return true
-        end
-    end
+    T <: _IEEENumber && return _repair_product!(result, matrix, vector, label)
+    _assert_finite_linear_vector(result, label)
     return false
 end
 
@@ -783,7 +658,7 @@ function _factor_equilibrated_ieee_matrix(
         matrix::AbstractMatrix{<:Number},
         ::Type{T},
         label::AbstractString) where {
-        T<:Union{Float32,Float64,ComplexF32,ComplexF64}}
+        T<:_IEEENumber}
     N = size(matrix, 1)
     size(matrix, 2) == N ||
         throw(DimensionMismatch(
@@ -1284,7 +1159,7 @@ function _direct_backward_error(
         solution::AbstractVecOrMat,
         rhs::AbstractVecOrMat,
         ::Type{T}) where {
-        T<:Union{Float32,Float64,ComplexF32,ComplexF64}}
+        T<:_IEEENumber}
     rhs_count = size(rhs, 2)
     _direct_check_uses_tiles(size(rhs, 1), rhs_count) &&
         return _direct_tiled_error(matrix, solution, rhs, T)
@@ -1396,7 +1271,7 @@ function _checked_exact_dense_solve_work_bytes(
         ieee_vector_count::Int,
         additional_payloads::Integer...;
         label::AbstractString) where {
-            T<:Union{Float32,Float64,ComplexF32,ComplexF64}}
+            T<:_IEEENumber}
     system_size >= 0 ||
         throw(ArgumentError("$label system size must be nonnegative"))
     ieee_matrix_count >= 0 && integer_vector_count >= 0 &&
@@ -1450,7 +1325,7 @@ end
         matrix::AbstractMatrix{<:Number},
         ::Type{T},
         label::AbstractString) where {
-        T<:Union{Float32,Float64,ComplexF32,ComplexF64}}
+        T<:_IEEENumber}
     _validate_bigfloat_plan_size(length(matrix), 0, label)
     return setprecision(
             BigFloat, _IEEE_DENSE_PRODUCT_FALLBACK_PRECISION) do
@@ -1535,7 +1410,7 @@ end
         rhs::Union{AbstractVector{<:Number},AbstractMatrix{<:Number}},
         ::Type{T},
         label::AbstractString) where {
-        T<:Union{Float32,Float64,ComplexF32,ComplexF64}}
+        T<:_IEEENumber}
     plan = _factor_bigfloat_ieee_matrix(matrix, T, label)
     return _solve_bigfloat_plan(plan, rhs, label)
 end
@@ -1548,7 +1423,7 @@ end
     ;
     exact_fallback_check=nothing,
 ) where {T<:Number}
-    T <: Union{Float32,Float64,ComplexF32,ComplexF64} ||
+    T <: _IEEENumber ||
         throw(ArgumentError(
             "$label equilibration requires an IEEE Float32/Float64 system."))
     real_type = typeof(real(zero(T)))
@@ -1606,7 +1481,7 @@ function _factor_dense_linear_system(
         exact_fallback_check=nothing) where {T<:Number}
     real_type = typeof(real(zero(T)))
     use_ieee_scaling = real_type <: Union{Float32,Float64} &&
-                       T <: Union{Float32,Float64,ComplexF32,ComplexF64}
+                       T <: _IEEENumber
     raw_factor = try
         lu(matrix)
     catch err
@@ -1643,7 +1518,7 @@ function _solve_factored_linear_system(
     real_type = typeof(real(zero(scalar_type)))
     use_ieee_scaling = real_type <: Union{Float32,Float64} &&
                        scalar_type <:
-                           Union{Float32,Float64,ComplexF32,ComplexF64}
+                           _IEEENumber
 
     solve_factorization = _direct_factorization_backend(factorization)
     solution = try
@@ -1806,7 +1681,7 @@ function _solve_factored_linear_system!(
     real_type = typeof(real(zero(scalar_type)))
     use_ieee_scaling = real_type <: Union{Float32,Float64} &&
                        scalar_type <:
-                           Union{Float32,Float64,ComplexF32,ComplexF64}
+                           _IEEENumber
     if solution !== nothing && _linear_array_is_finite(solution)
         if !use_ieee_scaling
             return solution

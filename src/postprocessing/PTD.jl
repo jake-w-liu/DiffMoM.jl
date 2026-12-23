@@ -72,20 +72,15 @@ struct PTDResult
     k::Float64
 end
 
-const _PTD_EXACT_PRECISION = 8704
-const _MAX_PTD_EXACT_DIRECTION_VALUES = 12_288
 const _DEFAULT_MAX_PTD_WORK_BYTES = 512 * 1024 * 1024
-const _PTD_COMBINED_CANCELLATION_THRESHOLD = sqrt(eps(Float64))
+# Real numbers of a lit edge that all observation directions share
+const _PTD_NUMBERS_PER_EDGE = 40
 
 function _ptd_additional_work_bytes(edge_count::Int, direction_count::Int)
-    total = BigInt(sizeof(DiffractionEdge)) * edge_count
-    # PTD-only and combined far fields, cached observation directions, and
-    # componentwise reduction magnitudes used to detect finite cancellation.
-    total += BigInt(
-        6 * sizeof(ComplexF64) + sizeof(Vec3) + 6 * sizeof(Float64)) *
-        direction_count
-    # One bit records whether a direction needs an exact retry.
-    total += cld(BigInt(direction_count), 8)
+    total = BigInt(sizeof(DiffractionEdge) + _PTD_NUMBERS_PER_EDGE * sizeof(Float64)) *
+        edge_count
+    # Far fields of the edges alone and together with physical optics
+    total += BigInt(6 * sizeof(ComplexF64)) * direction_count
     total <= typemax(Int) ||
         throw(ArgumentError("PTD raw-workspace estimate overflows Int"))
     return Int(total)
@@ -93,13 +88,14 @@ end
 
 function _preflight_ptd_work(
         Nt::Int,
+        Nv::Int,
         edge_count::Int,
         direction_count::Int,
         max_work_bytes::Integer)
     limit = _validated_resource_limit("max_work_bytes", max_work_bytes)
     required = try
         Base.Checked.checked_add(
-            _po_work_bytes(Nt, direction_count),
+            _po_work_bytes(Nt, Nv, direction_count),
             _ptd_additional_work_bytes(edge_count, direction_count))
     catch err
         err isa OverflowError || rethrow()
@@ -110,159 +106,6 @@ function _preflight_ptd_work(
             "PO+PTD output and workspace requires $required raw bytes, " *
             "exceeding max_work_bytes=$limit"))
     return required, limit
-end
-
-@inline function _ptd_register_exact_direction!(
-        exact_directions::BitVector,
-        direction::Int,
-        current_count::Int)
-    exact_directions[direction] && return current_count
-    next_count = Base.checked_add(current_count, 1)
-    next_count <= _MAX_PTD_EXACT_DIRECTION_VALUES ÷ 3 ||
-        throw(ArgumentError(
-            "solve_ptd exact-direction accumulation exceeds the " *
-            "$_MAX_PTD_EXACT_DIRECTION_VALUES-value resource limit"))
-    exact_directions[direction] = true
-    return next_count
-end
-
-@noinline function _ptd_incident_components_exact(
-    amplitude::Float64,
-    polarization::Vec3,
-    incident_direction::Vec3,
-    tangent::Vec3,
-)
-    return setprecision(BigFloat, _PTD_EXACT_PRECISION) do
-        incident = ntuple(component ->
-            BigFloat(amplitude) * BigFloat(polarization[component]), 3)
-        tangent_electric = sum(
-            BigFloat(tangent[component]) * incident[component]
-            for component in 1:3)
-        magnetic = (
-            BigFloat(incident_direction[2]) * incident[3] -
-                BigFloat(incident_direction[3]) * incident[2],
-            BigFloat(incident_direction[3]) * incident[1] -
-                BigFloat(incident_direction[1]) * incident[3],
-            BigFloat(incident_direction[1]) * incident[2] -
-                BigFloat(incident_direction[2]) * incident[1],
-        )
-        tangent_magnetic = sum(
-            BigFloat(tangent[component]) * magnetic[component]
-            for component in 1:3)
-        return tangent_electric, tangent_magnetic
-    end
-end
-
-@inline function _ptd_incident_components_require_exact(
-    amplitude::Float64,
-    polarization::Vec3,
-    incident_direction::Vec3,
-    tangent::Vec3,
-    tangent_electric::Float64,
-    tangent_magnetic::Float64,
-)
-    amplitude_magnitude = abs(amplitude)
-    electric_magnitude = 0.0
-    @inbounds for component in 1:3
-        electric_magnitude += amplitude_magnitude *
-                              abs(tangent[component] *
-                                  polarization[component])
-    end
-
-    magnetic_magnitude = amplitude_magnitude * (
-        abs(tangent[1] * incident_direction[2] * polarization[3]) +
-        abs(tangent[1] * incident_direction[3] * polarization[2]) +
-        abs(tangent[2] * incident_direction[3] * polarization[1]) +
-        abs(tangent[2] * incident_direction[1] * polarization[3]) +
-        abs(tangent[3] * incident_direction[1] * polarization[2]) +
-        abs(tangent[3] * incident_direction[2] * polarization[1]))
-    electric_error = _ieee_product_error_factor(Float64, 3, 3)
-    magnetic_error = _ieee_product_error_factor(Float64, 4, 6)
-    return _ieee_product_component_is_suspicious(
-               tangent_electric, electric_magnitude, electric_error) ||
-           _ieee_product_component_is_suspicious(
-               tangent_magnetic, magnetic_magnitude, magnetic_error)
-end
-
-@inline function _ptd_incident_components(
-    amplitude::Float64,
-    polarization::Vec3,
-    incident_direction::Vec3,
-    tangent::Vec3,
-)
-    needs_exact = _ieee_dense_extreme_factor(amplitude, Float64)
-    @inbounds for component in 1:3
-        needs_exact |=
-            _ieee_dense_extreme_factor(polarization[component], Float64) ||
-            _ieee_dense_extreme_factor(
-                incident_direction[component], Float64) ||
-            _ieee_dense_extreme_factor(tangent[component], Float64)
-    end
-    needs_exact && return (
-        _ptd_incident_components_exact(
-            amplitude, polarization, incident_direction, tangent)...,
-        true,
-    )
-
-    incident_amplitude = polarization * amplitude
-    all(isfinite, incident_amplitude) || return (
-        _ptd_incident_components_exact(
-            amplitude, polarization, incident_direction, tangent)...,
-        true,
-    )
-    tangent_electric = dot(tangent, incident_amplitude)
-    tangent_magnetic = dot(
-        tangent, cross(incident_direction, incident_amplitude))
-    if _ptd_incident_components_require_exact(
-            amplitude, polarization, incident_direction, tangent,
-            tangent_electric, tangent_magnetic)
-        # An edge across the field. The products below lose nothing more, so the
-        # directions need no exact evaluation.
-        electric, magnetic = _ptd_incident_components_exact(
-            amplitude, polarization, incident_direction, tangent)
-        return Float64(electric), Float64(magnetic), false
-    end
-    return tangent_electric, tangent_magnetic, false
-end
-
-@inline function _ptd_edge_sinc_value(
-    k::Float64,
-    q_edge::Float64,
-    length::Float64,
-)
-    argument = (k * q_edge) * (length / 2.0)
-    if isfinite(argument)
-        return abs(argument) > 1e-15 ? sin(argument) / argument : 1.0
-    end
-    return setprecision(BigFloat, 4352) do
-        exact_argument = BigFloat(k) * BigFloat(q_edge) *
-                         BigFloat(length) / 2
-        converted = Float64(sin(exact_argument) / exact_argument)
-        isfinite(converted) ||
-            throw(OverflowError(
-                "PTD edge sinc factor is outside the Float64 range"))
-        converted
-    end
-end
-
-@inline function _ptd_accumulate_exact_contribution!(
-    totals::Vector{Complex{BigFloat}},
-    electric::Vec3,
-    magnetic::Vec3,
-    tE::Real,
-    tH::Real,
-    length::Float64,
-    sinc_value::Float64,
-    phase::ComplexF64,
-)
-    common = BigFloat(_PTD_PREFACTOR) * BigFloat(length) *
-             BigFloat(sinc_value) * Complex{BigFloat}(phase)
-    @inbounds for component in 1:3
-        totals[component] += common * (
-            BigFloat(tE) * BigFloat(electric[component]) +
-            BigFloat(tH) * BigFloat(magnetic[component]))
-    end
-    return nothing
 end
 
 # ═══════════════════════════════════════════════════════════════════
@@ -536,121 +379,20 @@ comes from `_ptd_edge_incidence`.
     return electric, magnetic
 end
 
-function _ptd_direction_big(
-    edges::Vector{DiffractionEdge},
-    supplied_r_hat::Vec3,
-    k::Float64,
-    k_vec::Vec3,
-    k_hat::Vec3,
-    amplitude::Float64,
-    polarization::Vec3,
-)
-    totals = zeros(Complex{BigFloat}, 3)
-    r_hat = _validated_farfield_direction(supplied_r_hat)
-
+# Far field of all prepared edges in one direction, for unit amplitude and in the units
+# of `_body_frame`
+function _ptd_direction_sum(edges::Vector, k::Float64, k_hat::Vec3, r_hat::Vec3)
+    delta_k = r_hat - k_hat
+    total = zero(CVec3)
     for edge in edges
-        any(_ptd_lit_faces(edge, k_hat)) || continue
-        tangent = edge.tangent
-        norm(cross(tangent, k_hat)) > 1e-4 || continue
-
-        tangent_electric, tangent_magnetic, _ =
-            _ptd_incident_components(
-                amplitude, polarization, k_hat, tangent)
-        incident_center_phase = _source_directional_phase(
-            k, k_vec, k_hat, edge.center, -1.0,
-            "PTD incident edge phase")
-        electric, magnetic = _ptd_edge_vectors(
-            _ptd_edge_incidence(edge, k_hat), r_hat)
-
-        q_edge = dot(r_hat - k_hat, tangent)
-        sinc_value = _ptd_edge_sinc_value(k, q_edge, edge.length)
-        outgoing_center_phase = _source_directional_phase(
-            k, supplied_r_hat, r_hat, edge.center, 1.0,
-            "PTD scattered edge phase")
-
-        _ptd_accumulate_exact_contribution!(
-            totals, electric, magnetic,
-            tangent_electric, tangent_magnetic,
-            edge.length, sinc_value,
-            outgoing_center_phase * incident_center_phase)
+        electric, magnetic = _ptd_edge_vectors(edge.incidence, r_hat)
+        # The phase varies along the edge.
+        half_turn = k * dot(delta_k, edge.incidence.tangent) * edge.length / 2
+        mean = abs(half_turn) > 1e-15 ? sin(half_turn) / half_turn : 1.0
+        total += (edge.length * mean * cis(k * dot(delta_k, edge.center))) *
+            (edge.tangent_electric * electric + edge.tangent_magnetic * magnetic)
     end
-    return totals
-end
-
-@noinline function _ptd_direction_exact(
-    edges::Vector{DiffractionEdge},
-    supplied_r_hat::Vec3,
-    k::Float64,
-    k_vec::Vec3,
-    k_hat::Vec3,
-    amplitude::Float64,
-    polarization::Vec3,
-    direction::Int,
-)
-    return setprecision(BigFloat, _PTD_EXACT_PRECISION) do
-        totals = _ptd_direction_big(
-            edges, supplied_r_hat, k, k_vec, k_hat,
-            amplitude, polarization)
-        converted = ntuple(3) do component
-            value = ComplexF64(totals[component])
-            isfinite(value) ||
-                throw(OverflowError(
-                    "PTD far field is outside the ComplexF64 range at " *
-                    "direction $direction"))
-            value
-        end
-        return CVec3(converted)
-    end
-end
-
-@inline function _ptd_combined_requires_exact(
-        combined::CVec3, po_value::CVec3, ptd_value::CVec3)
-    @inbounds for component in 1:3
-        total_component = combined[component]
-        po_component = po_value[component]
-        ptd_component = ptd_value[component]
-        if !(isfinite(total_component) && isfinite(po_component) &&
-             isfinite(ptd_component))
-            return true
-        end
-        magnitude = abs(po_component) + abs(ptd_component)
-        isfinite(magnitude) || return true
-        if !iszero(magnitude) &&
-           abs(total_component) <=
-               _PTD_COMBINED_CANCELLATION_THRESHOLD * magnitude
-            return true
-        end
-    end
-    return false
-end
-
-@noinline function _ptd_combined_direction_exact(
-        mesh::TriMesh,
-        edges::Vector{DiffractionEdge},
-        supplied_r_hat::Vec3,
-        k::Float64,
-        k_vec::Vec3,
-        k_hat::Vec3,
-        amplitude::Float64,
-        polarization::Vec3,
-        direction::Int)
-    return setprecision(BigFloat, _PTD_EXACT_PRECISION) do
-        po_totals = _po_farfield_direction_mesh_big(
-            mesh, k, amplitude, supplied_r_hat,
-            k_vec, k_hat, polarization)
-        ptd_totals = _ptd_direction_big(
-            edges, supplied_r_hat, k, k_vec, k_hat,
-            amplitude, polarization)
-        return CVec3(ntuple(component -> begin
-            converted = ComplexF64(
-                po_totals[component] + ptd_totals[component])
-            isfinite(converted) ||
-                throw(OverflowError(
-                    "combined PO+PTD far field is outside the " *
-                    "ComplexF64 range at direction $direction"))
-            converted
-        end, 3))
-    end
+    return _PTD_PREFACTOR * total
 end
 
 # ═══════════════════════════════════════════════════════════════════
@@ -716,7 +458,7 @@ function solve_ptd(mesh::TriMesh, freq_hz::Real, excitation::PlaneWaveExcitation
             "If the body is convex there, turn its normals outward."))
 
     _, work_limit = _preflight_ptd_work(
-        ntriangles(mesh), length(edges), length(grid.w), max_work_bytes)
+        ntriangles(mesh), nvertices(mesh), length(edges), length(grid.w), max_work_bytes)
 
     # ── Phase 1: PO solution ──
     po = solve_po(
@@ -738,184 +480,37 @@ function solve_ptd(mesh::TriMesh, freq_hz::Real, excitation::PlaneWaveExcitation
     #      [t̂·Eⁱ v_E + t̂·(k̂×Eⁱ) v_H],   q = (r̂ - k̂)·t̂
     #
     # for edges of length L and center c, with the vectors v_E and v_H of
-    # `_ptd_edge_vectors`.
+    # `_ptd_edge_vectors`. As in `solve_po`, lengths are relative to the body, and the
+    # phase of its center is a factor of its own.
+    center, shift = _body_frame(mesh)
+    body_k = _body_wavenumber(k, shift)
+    magnetic_pol = cross(k_hat, pol)
+    lit_edges = [
+        (; center=ldexp.(edge.center - center, -shift), length=ldexp(edge.length, -shift),
+         incidence=_ptd_edge_incidence(edge, k_hat),
+         tangent_electric=dot(edge.tangent, pol),
+         tangent_magnetic=dot(edge.tangent, magnetic_pol))
+        for edge in edges
+        if any(_ptd_lit_faces(edge, k_hat)) && norm(cross(edge.tangent, k_hat)) > 1e-4]
+    incident_phase = _source_directional_phase(
+        k, k_vec, k_hat, center, -1.0, "PTD incident phase")
 
     E_ff_ptd = zeros(ComplexF64, 3, NΩ)
-    # Six componentwise absolute sums bound the forward error of the three
-    # complex reductions. A bit marks directions that must be recomputed from
-    # the first edge so an exact retry never inherits a rounded prefix.
-    reduction_magnitudes = zeros(Float64, 6, NΩ)
-    exact_directions = falses(NΩ)
-    exact_direction_count = 0
-
-    # Precompute direction Vec3s once (avoids a column-slice allocation per direction).
-    rhat_vec = Vector{Vec3}(undef, NΩ)
-    @inbounds for q in 1:NΩ
-        rhat_vec[q] = Vec3(grid.rhat[1, q], grid.rhat[2, q], grid.rhat[3, q])
-    end
-
-    # Edge-dependent incident quantities are invariant across observation
-    # directions. Keeping the edge loop outermost avoids recomputing them NΩ
-    # times without allocating an O(number-of-edges) workspace.
-    for edge in edges
-        any(_ptd_lit_faces(edge, k_hat)) || continue
-        ê = edge.tangent
-        L = edge.length
-        Q₀ = edge.center
-        norm(cross(ê, k_hat)) > 1e-4 || continue
-
-        # The edge-line phase below already contains the incident propagation
-        # term.  Keep these coefficients as the unphased incident amplitudes
-        # so translating the edge does not apply that phase twice.
-        # The exact path reads them again, so the loop can keep one number type.
-        exact_tE, exact_tH, incident_requires_exact =
-            _ptd_incident_components(E0, pol, k_hat, ê)
-        tE, tH = Float64(exact_tE), Float64(exact_tH)
-        incident_center_phase = _source_directional_phase(
-            k, k_vec, k_hat, Q₀, -1.0, "PTD incident edge phase")
-        incidence = _ptd_edge_incidence(edge, k_hat)
-
-        for q in 1:NΩ
-            exact_directions[q] && continue
-            supplied_r_hat = rhat_vec[q]
-            r_hat = _validated_farfield_direction(supplied_r_hat)
-            electric, magnetic = _ptd_edge_vectors(incidence, r_hat)
-
-            # ── Edge line integral (sinc × phase) ──
-            delta_k = r_hat - k_hat
-            q_edge = dot(delta_k, ê)
-            sinc_val = _ptd_edge_sinc_value(k, q_edge, L)
-            outgoing_center_phase = _source_directional_phase(
-                k, supplied_r_hat, r_hat, Q₀, 1.0,
-                "PTD scattered edge phase")
-            phase = outgoing_center_phase * incident_center_phase
-
-            # Treat the complete edge contribution as one product.  Forming
-            # the field coefficient before multiplying by a tiny edge length
-            # can overflow even when the physical contribution is finite.
-            needs_exact = incident_requires_exact
-            @inbounds for factor in (
-                real(tE), imag(tE), real(tH), imag(tH),
-                L, sinc_val, real(phase), imag(phase),
-            )
-                needs_exact |= _ieee_dense_extreme_factor(factor, Float64)
-            end
-            if needs_exact
-                exact_direction_count = _ptd_register_exact_direction!(
-                    exact_directions, q, exact_direction_count)
-                continue
-            end
-
-            common = _PTD_PREFACTOR * L * sinc_val * phase
-            E_vec = common * (tE * electric + tH * magnetic)
-            if !all(isfinite, E_vec)
-                exact_direction_count = _ptd_register_exact_direction!(
-                    exact_directions, q, exact_direction_count)
-                continue
-            end
-
-            magnitudes_are_finite = true
-            @inbounds for component in 1:3
-                real_index = component
-                imag_index = component + 3
-                reduction_magnitudes[real_index, q] +=
-                    abs(real(E_vec[component]))
-                reduction_magnitudes[imag_index, q] +=
-                    abs(imag(E_vec[component]))
-                magnitudes_are_finite &=
-                    isfinite(reduction_magnitudes[real_index, q]) &&
-                    isfinite(reduction_magnitudes[imag_index, q])
-            end
-            updated = CVec3(
-                E_ff_ptd[1, q] + E_vec[1],
-                E_ff_ptd[2, q] + E_vec[2],
-                E_ff_ptd[3, q] + E_vec[3],
-            )
-            if !magnitudes_are_finite || !all(isfinite, updated)
-                exact_direction_count = _ptd_register_exact_direction!(
-                    exact_directions, q, exact_direction_count)
-                continue
-            end
-            E_ff_ptd[1, q] = updated[1]
-            E_ff_ptd[2, q] = updated[2]
-            E_ff_ptd[3, q] = updated[3]
+    _divide_directions(NΩ, 4 * length(lit_edges)) do directions
+        for q in directions
+            supplied = Vec3(grid.rhat[1, q], grid.rhat[2, q], grid.rhat[3, q])
+            r_hat = _validated_farfield_direction(supplied)
+            center_phase = incident_phase * _source_directional_phase(
+                k, supplied, r_hat, center, 1.0, "PTD scattered phase")
+            E_ff_ptd[1, q], E_ff_ptd[2, q], E_ff_ptd[3, q] = _scaled_field(
+                center_phase * _ptd_direction_sum(lit_edges, body_k, k_hat, r_hat), E0, shift)
         end
     end
+    E_ff = po.E_ff + E_ff_ptd
+    all(isfinite, E_ff) ||
+        throw(OverflowError("PO+PTD far field is outside the ComplexF64 range"))
 
-    # Retry only reductions whose aggregate vector can be dominated by the
-    # accumulated Float64 forward-error bound. Componentwise classification
-    # would unnecessarily retry physically transverse fields with a zero
-    # Cartesian component.
-    @inbounds for q in 1:NΩ
-        exact_directions[q] && continue
-        real_magnitudes = MVector{3,Float64}(
-            reduction_magnitudes[1, q],
-            reduction_magnitudes[2, q],
-            reduction_magnitudes[3, q])
-        imag_magnitudes = MVector{3,Float64}(
-            reduction_magnitudes[4, q],
-            reduction_magnitudes[5, q],
-            reduction_magnitudes[6, q])
-        value = CVec3(
-            E_ff_ptd[1, q], E_ff_ptd[2, q], E_ff_ptd[3, q])
-        if _farfield_vector_reduction_requires_exact(
-                value, real_magnitudes, imag_magnitudes, length(edges))
-            exact_direction_count = _ptd_register_exact_direction!(
-                exact_directions, q, exact_direction_count)
-        end
-    end
-
-    @inbounds for direction in 1:NΩ
-        exact_directions[direction] || continue
-        exact_value = _ptd_direction_exact(
-            edges, rhat_vec[direction], k, k_vec, k_hat,
-            E0, pol, direction)
-        E_ff_ptd[1, direction] = exact_value[1]
-        E_ff_ptd[2, direction] = exact_value[2]
-        E_ff_ptd[3, direction] = exact_value[3]
-    end
-    all(isfinite, E_ff_ptd) ||
-        throw(OverflowError("PTD far field contains non-finite values"))
-
-    # ── Phase 3: Combine PO + PTD ──
-    # Recompute the complete physical expression when independently rounded
-    # PO and edge fields nearly cancel.  Adding their stored Float64 values
-    # cannot recover a residual below either component's rounding error.
-    fill!(exact_directions, false)
-    exact_direction_count = 0
-    E_ff_combined = Matrix{ComplexF64}(undef, 3, NΩ)
-    @inbounds for direction in 1:NΩ
-        po_value = CVec3(
-            po.E_ff[1, direction],
-            po.E_ff[2, direction],
-            po.E_ff[3, direction])
-        ptd_value = CVec3(
-            E_ff_ptd[1, direction],
-            E_ff_ptd[2, direction],
-            E_ff_ptd[3, direction])
-        combined = po_value + ptd_value
-        E_ff_combined[1, direction] = combined[1]
-        E_ff_combined[2, direction] = combined[2]
-        E_ff_combined[3, direction] = combined[3]
-        if _ptd_combined_requires_exact(combined, po_value, ptd_value)
-            exact_direction_count = _ptd_register_exact_direction!(
-                exact_directions, direction, exact_direction_count)
-        end
-    end
-
-    @inbounds for direction in 1:NΩ
-        exact_directions[direction] || continue
-        exact_value = _ptd_combined_direction_exact(
-            mesh, edges, rhat_vec[direction], k, k_vec, k_hat,
-            E0, pol, direction)
-        E_ff_combined[1, direction] = exact_value[1]
-        E_ff_combined[2, direction] = exact_value[2]
-        E_ff_combined[3, direction] = exact_value[3]
-    end
-    all(isfinite, E_ff_combined) ||
-        throw(OverflowError("combined PO+PTD far field is non-finite"))
-
-    return PTDResult(E_ff_combined, po.E_ff, E_ff_ptd,
+    return PTDResult(E_ff, po.E_ff, E_ff_ptd,
                      po.J_s, po.illuminated, edges,
                      grid, po.freq_hz, k)
 end

@@ -236,6 +236,7 @@ const FULL_REFERENCE_AFTER_CORE = [
     "test_real_arguments.jl",
     "test_file_text.jl",
     "test_operator_columns.jl",
+    "test_symmetric_bodies.jl",
     "test_mesh_plot_aspect.jl",
     "test_planar_selector_scattering_roundoff.jl",
     "test_planar_terminal_current_ranges.jl",

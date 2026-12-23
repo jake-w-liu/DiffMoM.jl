@@ -75,61 +75,6 @@ function _sonnet_endpoint_combined_zs(p,polygons,ids,stack,freq,variables)
 end
 
 
-# Subtract existing physical sheets from a generated endpoint footprint.
-# Vertical slabs use the same exact orientation/intersection primitives as
-# the conformal sheet arrangement, retaining genuine polygon coordinates.
-function _sonnet_endpoint_difference(vertices,level,occupied,max_bytes)
-    edges=Tuple{NTuple{2,Float64},NTuple{2,Float64}}[]
-    ne=BigInt(length(vertices))+sum((BigInt(length(q.vertices)) for q in occupied if q.level==level);init=BigInt(0))
-    _planar_conformal_arrangement_budget(ne,2ne,0,0,0,max_bytes)
-    for k in eachindex(vertices)
-        push!(edges,(Tuple(vertices[k]),Tuple(vertices[mod1(k+1,length(vertices))])))
-    end
-    for q in occupied
-        q.level==level || continue
-        for k in eachindex(q.vertices)
-            push!(edges,(Tuple(q.vertices[k]),Tuple(q.vertices[mod1(k+1,length(q.vertices))])))
-        end
-    end
-    xmin,xmax=extrema(v[1] for v in vertices)
-    cuts=Float64[xmin,xmax]
-    intersections=Dict{Tuple{Int,Float64},Float64}()
-    for (a,b) in edges
-        xmin<a[1]<xmax && push!(cuts,a[1])
-        xmin<b[1]<xmax && push!(cuts,b[1])
-    end
-    for i in eachindex(edges),j in i+1:length(edges)
-        point=_planar_conformal_cross_point(edges[i]...,edges[j]...)
-        point===nothing && continue
-        x,y=point;xmin<x<xmax || continue
-        _planar_conformal_arrangement_budget(ne,length(cuts)+2length(intersections)+5,0,0,0,max_bytes)
-        push!(cuts,x);intersections[(i,x)]=y;intersections[(j,x)]=y
-    end
-    edge_y(e,x)=get(intersections,(e,x)) do
-        _planar_conformal_line_y(edges[e]...,x)
-    end
-    sort!(unique!(cuts));parts=Vector{Vector{_P2}}()
-    for slab in 1:length(cuts)-1
-        xl,xr=cuts[slab],cuts[slab+1];mid=xl+(xr-xl)/2
-        xl<mid<xr || throw(ArgumentError("native endpoint subtraction is below Float64 resolution"))
-        active=[e for (e,(a,b)) in enumerate(edges) if min(a[1],b[1])<mid<max(a[1],b[1])]
-        sort!(active;by=e->edge_y(e,mid))
-        for k in 1:length(active)-1
-            lo,hi=active[k],active[k+1];yl,yu=edge_y(lo,mid),edge_y(hi,mid)
-            yl<yu || continue
-            point=_P2(mid,yl+(yu-yl)/2)
-            _p2_point_in_poly(point,vertices,0.) || continue
-            any(q->q.level==level && _p2_point_in_poly(point,q.vertices,0.),occupied) && continue
-            points=_P2[_P2(xl,edge_y(lo,xl)),_P2(xr,edge_y(lo,xr)),
-                _P2(xr,edge_y(hi,xr)),_P2(xl,edge_y(hi,xl))]
-            unique!(points);length(points)>=3 || continue
-            _planar_conformal_arrangement_budget(ne,length(cuts)+2length(intersections),length(parts)+1,4(length(parts)+1),0,max_bytes)
-            push!(parts,points)
-        end
-    end
-    parts
-end
-
 function _sonnet_endpoint_rectangle_payload(mask)
     # Each run owns a distinct cell, so this counter cannot exceed the
     # already stored array length. Widen only checked byte arithmetic.

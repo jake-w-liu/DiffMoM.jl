@@ -921,12 +921,6 @@ function _sonnet_cup_standard_payload(std,ports)
         _checked_array_payload_bytes(ComplexF64,8,k+ports,k+1))
 end
 
-function _sonnet_math_real(value,quantity)
-    value isa Complex && !iszero(imag(value)) &&
-        throw(ArgumentError("native $quantity requires real arguments"))
-    return _circuit_stored_real(real(value),"native $quantity")
-end
-
 function _sonnet_math_signed_magnitude(value,quantity)
     # The installed engine compares/remainders complex operands through
     # their magnitudes with a negative sign exactly when real(value)<0.

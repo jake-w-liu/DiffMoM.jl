@@ -52,7 +52,6 @@
 @inline _is_vol_elem(e::Int) = e < 0 && rem(e, 3) == 0
 @inline _vol_elem(layer::Int) = -3 * layer
 @inline _vol_elem_layer(e::Int) = -e ÷ 3
-@inline _is_inlayer_elem(e::Int) = e < 0   # via or volume element
 
 # element id for basis p (vol kinds index `vols`, via kinds index
 # `vias`, brick kinds index `bricks`, sheets index `sheets`)
@@ -115,16 +114,6 @@ end
     iu = zup * sS + zc * sC
     return (zdn * (zup * p2 + zc * p4) +
             zc * (zup * p1 + zc * p2 - iu)) / x
-end
-
-# zdn||zup with the same Inf handling as planar_modal_voltage
-@inline function _vol_parallel(zdn::T, zup::T) where {T<:Number}
-    dinf, uinf = _planarisinf(zdn), _planarisinf(zup)
-    dinf && uinf && return T(Inf)
-    dinf && return zup
-    uinf && return zdn
-    den = zdn + zup
-    return iszero(den) ? T(Inf) : zdn * zup / den
 end
 
 # ---------------- per-mode volume-layer state ----------------
