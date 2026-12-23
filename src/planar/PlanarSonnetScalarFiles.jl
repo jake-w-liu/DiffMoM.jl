@@ -188,7 +188,7 @@ function _sonnet_scalar_parent_records(source::SonnetScalarSource,records)
     isvalid(String,source.bytes) || throw(ArgumentError("native scalar parent must be valid UTF-8"))
     next=1
     for (line,text) in enumerate(eachline(IOBuffer(source.bytes;read=true,write=false)))
-        tokens=_sonnet_tokens(text);isempty(tokens) && continue
+        tokens=_sonnet_tokens(_file_text(text));isempty(tokens) && continue
         next<=length(records) && records[next].line==line && records[next].tokens==tokens ||
             throw(ArgumentError("native scalar parsed parent records do not match the captured SON source"))
         next+=1

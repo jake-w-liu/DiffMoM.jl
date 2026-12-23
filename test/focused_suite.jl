@@ -15,6 +15,7 @@ include("test_mesh_files.jl")
 include("test_mesh_edge_lengths.jl")
 include("test_workflow_method_choice.jl")
 include("test_real_arguments.jl")
+include("test_file_text.jl")
 include("test_planar_csv_identity.jl")
 include("test_focused_native_io.jl")
 

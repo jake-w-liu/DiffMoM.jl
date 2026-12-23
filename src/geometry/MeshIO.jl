@@ -987,8 +987,8 @@ function _parse_msh_format_line(line::AbstractString, path::AbstractString)
         _required_ascii_field(line, position, "MSH format line", path)
 
     version = parse(Float64, version_field)
-    file_type = parse(Int, file_type_field)
-    data_size = parse(Int, data_size_field)
+    file_type = _file_integer(file_type_field)
+    data_size = _file_integer(data_size_field)
     isfinite(version) && version > 0 ||
         error("Invalid MSH version $version in $path.")
     file_type == 0 ||
@@ -1016,7 +1016,7 @@ function _parse_msh_int(line::AbstractString, path::AbstractString,
                         context::AbstractString)
     value_field, _ = _required_ascii_field(
         line, firstindex(line), context, path)
-    return parse(Int, value_field)
+    return _file_integer(value_field)
 end
 
 function _parse_msh_int4(line::AbstractString, path::AbstractString,
@@ -1031,10 +1031,10 @@ function _parse_msh_int4(line::AbstractString, path::AbstractString,
     field4, _ = _required_ascii_field(
         line, position, context, path)
     return (
-        parse(Int, field1),
-        parse(Int, field2),
-        parse(Int, field3),
-        parse(Int, field4),
+        _file_integer(field1),
+        _file_integer(field2),
+        _file_integer(field3),
+        _file_integer(field4),
     )
 end
 
@@ -1055,7 +1055,7 @@ function _parse_msh_v2_node(line::AbstractString, path::AbstractString)
     )
     isfinite(coord[1]) && isfinite(coord[2]) && isfinite(coord[3]) ||
         error("MSH node coordinates must be finite in $path: $line")
-    return parse(Int, tag_field), coord
+    return _file_integer(tag_field), coord
 end
 
 # Codes of all surface elements in Gmsh except the triangle with three nodes
@@ -1077,10 +1077,10 @@ function _parse_msh_v2_element(line::AbstractString, path::AbstractString)
     ntags_field, position =
         _required_ascii_field(line, position, "MSH v2 element", path)
 
-    element_tag = parse(Int, element_tag_field)
+    element_tag = _file_integer(element_tag_field)
     element_tag > 0 || error("MSH element tags must be positive in $path.")
-    element_type = parse(Int, type_field)
-    ntags = parse(Int, ntags_field)
+    element_type = _file_integer(type_field)
+    ntags = _file_integer(ntags_field)
     ntags >= 0 || error("Negative MSH v2 element tag count in $path: $line")
     for _ in 1:ntags
         _, position = _required_ascii_field(
@@ -1095,7 +1095,7 @@ function _parse_msh_v2_element(line::AbstractString, path::AbstractString)
     n3_field, _ =
         _required_ascii_field(line, position, "MSH v2 triangle", path)
     return element_type,
-           (parse(Int, n1_field), parse(Int, n2_field), parse(Int, n3_field))
+           (_file_integer(n1_field), _file_integer(n2_field), _file_integer(n3_field))
 end
 
 function _read_msh_v2(
@@ -1190,7 +1190,7 @@ function _read_msh_integer_block(io::IO, path::AbstractString, count::Int,
             iszero(first) && break
             length(values) < count ||
                 error("Too many integer values while reading $context in $path.")
-            push!(values, parse(Int, SubString(line, first, last)))
+            push!(values, _file_integer(SubString(line, first, last)))
             position = next_position
         end
     end
@@ -1220,7 +1220,7 @@ function _parse_msh_v4_element(line::AbstractString, path::AbstractString,
     position = firstindex(line)
     tag_field, position =
         _required_ascii_field(line, position, "MSH v4 element", path)
-    element_tag = parse(Int, tag_field)
+    element_tag = _file_integer(tag_field)
     is_triangle || return element_tag, nothing
 
     n1_field, position =
@@ -1230,9 +1230,9 @@ function _parse_msh_v4_element(line::AbstractString, path::AbstractString,
     n3_field, _ =
         _required_ascii_field(line, position, "MSH v4 triangle", path)
     return element_tag, (
-        parse(Int, n1_field),
-        parse(Int, n2_field),
-        parse(Int, n3_field),
+        _file_integer(n1_field),
+        _file_integer(n2_field),
+        _file_integer(n3_field),
     )
 end
 

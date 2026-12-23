@@ -277,10 +277,10 @@ end
 
 function _dxf_pairs(path,max_bytes)
     filesize(path)<=max_bytes || throw(ArgumentError("DXF file exceeds max_bytes"))
-    lines=readlines(path)
+    lines=map(_file_text,readlines(path))
     while !isempty(lines) && all(isspace,lines[end]); pop!(lines); end
     iseven(length(lines)) || throw(ArgumentError("truncated ASCII DXF code/value pair"))
-    pairs=[(parse(Int,strip(lines[i])),strip(lines[i+1])) for i in 1:2:length(lines)]
+    pairs=[(_file_integer(strip(lines[i])),strip(lines[i+1])) for i in 1:2:length(lines)]
     return filter!(p->p[1]!=999,pairs) # comments
 end
 function _dxf_entities(pairs)
@@ -361,7 +361,7 @@ function read_dxf(path::AbstractString;unit_m=nothing,curve_tolerance=nothing,ci
         throw(ArgumentError("invalid layout limits"))
     pairs=_dxf_pairs(path,max_bytes)
     ui=findfirst(p->p==(9,"\$INSUNITS"),pairs)
-    declared=ui===nothing ? 0 : parse(Int,pairs[ui+1][2])
+    declared=ui===nothing || ui==lastindex(pairs) ? 0 : _file_integer(pairs[ui+1][2])
     unit=unit_m===nothing ? get(Dict(1=>.0254,2=>.3048,4=>1e-3,5=>1e-2,6=>1.,
         8=>25.4e-9,9=>25.4e-6,13=>1e-6,14=>1e-1),declared,NaN) : Float64(unit_m)
     isfinite(unit) && unit>0 || throw(ArgumentError("DXF requires a positive explicit unit_m for unitless/unsupported units"))
@@ -386,7 +386,7 @@ function read_dxf(path::AbstractString;unit_m=nothing,curve_tolerance=nothing,ci
         _dxf_number(row,38,0.)==0 && _dxf_number(row,30,0.)==0 || throw(ArgumentError("nonzero DXF elevation"))
         if kind=="LWPOLYLINE" || kind=="POLYLINE"
             points=Vector{Vector{Float64}}(); bulges=Float64[]
-            closed=parse(Int,_dxf_field(row,70,"0"))&1!=0
+            closed=_file_integer(_dxf_field(row,70,"0"))&1!=0
             constant=_dxf_number(row,43,0.)*unit
             if kind=="LWPOLYLINE"
                 for (code,value) in row
@@ -400,9 +400,9 @@ function read_dxf(path::AbstractString;unit_m=nothing,curve_tolerance=nothing,ci
                         throw(ArgumentError("variable-width DXF polyline requires a varying-width path adapter"))
                     end
                 end
-                parse(Int,_dxf_field(row,90,string(length(points))))==length(points) || throw(ArgumentError("DXF vertex-count mismatch"))
+                _file_integer(_dxf_field(row,90,string(length(points))))==length(points) || throw(ArgumentError("DXF vertex-count mismatch"))
             else
-                flags=parse(Int,_dxf_field(row,70,"0")); flags&0x58==0 || throw(ArgumentError("3D/polyface DXF polyline requires a 3D adapter"))
+                flags=_file_integer(_dxf_field(row,70,"0")); flags&0x58==0 || throw(ArgumentError("3D/polyface DXF polyline requires a 3D adapter"))
                 # Legacy POLYLINE defaults are group codes 40/41; VERTEX
                 # widths inherit them when absent (Autodesk DXF reference).
                 start_width=_dxf_number(row,40,0.)*unit
@@ -413,7 +413,7 @@ function read_dxf(path::AbstractString;unit_m=nothing,curve_tolerance=nothing,ci
                 while i<=length(entities) && entities[i][1][2]=="VERTEX"
                     v=entities[i]
                     # The control points of a spline lie beside the curve.
-                    if parse(Int,_dxf_field(v,70,"0"))&16!=0
+                    if _file_integer(_dxf_field(v,70,"0"))&16!=0
                         i+=1; continue
                     end
                     _dxf_number(v,30)==0 || throw(ArgumentError("nonplanar DXF vertex"))

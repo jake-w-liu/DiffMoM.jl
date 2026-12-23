@@ -1679,7 +1679,7 @@ end
     index_last >= first ||
         error("Invalid OBJ face token at $path:$line_number: $line")
 
-    raw_index = parse(Int, SubString(line, first, index_last))
+    raw_index = _file_integer(SubString(line, first, index_last))
     raw_index != 0 ||
         error("OBJ vertex index zero is invalid at $path:$line_number: $line")
     index = if raw_index > 0

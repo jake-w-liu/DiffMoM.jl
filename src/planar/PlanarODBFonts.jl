@@ -82,7 +82,7 @@ function _odb_text_record(line)
     m=match(r"^T\s+(.*?)\s+'(.*)'\s+([01])(;.*)?$",line)
     m===nothing && throw(ArgumentError("invalid quoted ODB text record"))
     h=split(m[1]);length(h) in (8,9) || throw(ArgumentError("invalid ODB text fields"))
-    orient=parse(Int,h[5]);0<=orient<=9 || throw(ArgumentError("invalid ODB text orientation"))
+    orient=_file_integer(h[5]);0<=orient<=9 || throw(ArgumentError("invalid ODB text orientation"))
     dynamic=orient>=8;length(h)==(dynamic ? 9 : 8) || throw(ArgumentError("invalid ODB text angle field"))
     sizes=_odb_font_number.(h[(dynamic ? 7 : 6):end])
     sizes[1]>0 && sizes[2]>0 && sizes[3]>=0 || throw(ArgumentError("invalid ODB text dimensions"))
@@ -90,7 +90,7 @@ function _odb_text_record(line)
     return (;x=_odb_font_number(h[1]),y=_odb_font_number(h[2]),font=String(h[3]),
         positive=h[4]=="P",orientation=orient,angle=dynamic ? _odb_font_number(h[6]) : 0.,
         xsize=sizes[1],ysize=sizes[2],width_factor=sizes[3],text=String(m[2]),
-        version=parse(Int,m[3]),suffix=something(m[4],""))
+        version=_file_integer(m[3]),suffix=something(m[4],""))
 end
 function _odb_dynamic_text(text,context,max_bytes)
     occursin(raw"$$",text) || return text
@@ -225,7 +225,7 @@ function _odb_barcode_record(line)
     m=match(r"^B\s+(.*?)\s+'(.*)'\s*(;.*)?$",line)
     m===nothing && throw(ArgumentError("invalid quoted ODB barcode record"))
     h=split(m[1]);length(h) in (14,15) || throw(ArgumentError("invalid ODB barcode fields"))
-    orient=parse(Int,h[6]);0<=orient<=9 || throw(ArgumentError("invalid ODB barcode orientation"))
+    orient=_file_integer(h[6]);0<=orient<=9 || throw(ArgumentError("invalid ODB barcode orientation"))
     dynamic=orient>=8;length(h)==(dynamic ? 15 : 14) || throw(ArgumentError("invalid ODB barcode angle field"))
     h[5] in ("P","N") || throw(ArgumentError("invalid ODB barcode polarity"))
     String(h[3])=="UPC39" || throw(ArgumentError("unsupported ODB barcode symbology $(h[3])"))

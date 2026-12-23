@@ -197,7 +197,7 @@ function _odb_attributes(parts,names,texts)
         end
         i==1 || throw(ArgumentError("unexpected ODB feature suffix"))
         for field in split(part,',')
-            p=split(field,'=';limit=2);index=parse(Int,p[1])
+            p=split(field,'=';limit=2);index=_file_integer(p[1])
             haskey(names,index) || throw(ArgumentError("undefined ODB feature attribute"))
             value=length(p)==1 ? "true" : String(p[2])
             # Retain exact encoded value and text lookup independently:
@@ -384,7 +384,7 @@ function read_odb_features(path::AbstractString;layer::AbstractString=basename(d
                     metadata["ID"]=[line[4:end]];continue
                 elseif line[1] in ('\$','@','&')
                     p=split(line;limit=2);length(p)==2 || throw(ArgumentError("invalid ODB lookup record"))
-                    index=parse(Int,p[1][2:end]);index>=0 || throw(ArgumentError("negative ODB lookup index"))
+                    index=_file_integer(p[1][2:end]);index>=0 || throw(ArgumentError("negative ODB lookup index"))
                     if line[1]=='\$'
                         # Unused definitions remain live in the lookup table.
                         # Reserve its entry before a possible user callback,
@@ -420,7 +420,7 @@ function read_odb_features(path::AbstractString;layer::AbstractString=basename(d
                 p=record===nothing ? (bcode===nothing ? split(parts[1]) : ["B"]) : ["T"];kind=p[1]
                 attributes=_odb_attributes(parts[2:end],names,texts)
                 if kind=="F"
-                    length(p)==2 || throw(ArgumentError("invalid ODB feature count"));declared=parse(Int,p[2])
+                    length(p)==2 || throw(ArgumentError("invalid ODB feature count"));declared=_file_integer(p[2])
                     declared>=0 || throw(ArgumentError("negative ODB feature count"));continue
                 elseif kind=="S"
                     !surface && length(p)==3 || throw(ArgumentError("invalid/nested ODB surface"))
@@ -470,7 +470,7 @@ function read_odb_features(path::AbstractString;layer::AbstractString=basename(d
                 elseif kind=="P"
                     !surface && length(p)>=7 || throw(ArgumentError("invalid ODB pad"))
                     p[4]=="-1" && throw(ArgumentError("ODB dimensional pad resize is not implemented"))
-                    shape=get_symbol(parse(Int,p[4]));orientation=parse(Int,p[7]);expected=orientation>=8 ? 8 : 7
+                    shape=get_symbol(_file_integer(p[4]));orientation=_file_integer(p[7]);expected=orientation>=8 ? 8 : 7
                     length(p)==expected || throw(ArgumentError("invalid ODB pad orientation fields"))
                     angle=expected==8 ? scalar(p[8]) : 0.;attributes["dcode"]=[dcode(p[6])]
                     merge!(attributes,_odb_symbol_properties(shape))
@@ -510,7 +510,7 @@ function read_odb_features(path::AbstractString;layer::AbstractString=basename(d
                 elseif kind in ("L","A")
                     !surface && length(p)==(kind=="L" ? 8 : 11) || throw(ArgumentError("invalid ODB stroke"))
                     a,b=point(p[2],p[3]),point(p[4],p[5]);index=kind=="L" ? 6 : 8
-                    shape=get_symbol(parse(Int,p[index]));attributes["dcode"]=[dcode(p[index+2])]
+                    shape=get_symbol(_file_integer(p[index]));attributes["dcode"]=[dcode(p[index+2])]
                     stroke=if shape isa _ArtworkCircle
                         all(isfinite,(shape.center...,shape.radius)) && shape.radius>=0 ||
                             throw(ArgumentError("invalid ODB circle aperture geometry"))
@@ -565,7 +565,7 @@ function _odb_structured(path;max_bytes=_default_max_dense_payload_bytes())
     parameters=Dict{String,String}();blocks=Dict{String,Vector{Dict{String,String}}}();current=nothing
     open(path,"r") do io
         for raw in eachline(io)
-            line=strip(raw);isempty(line) || startswith(line,'#') || begin
+            line=strip(_file_text(raw));isempty(line) || startswith(line,'#') || begin
                 if endswith(line,'{')
                     payload=_checked_payload_sum("ODB structured records",payload,256,2ncodeunits(line))
                     _enforce_payload_limit(payload,limit,"ODB structured records","max_bytes")
@@ -803,7 +803,7 @@ function read_odb(path::AbstractString;step=nothing,layers=nothing,
                 get(repeat,"FLIP","NO") in ("YES","NO") || throw(ArgumentError("invalid ODB step FLIP"))
                 get(repeat,"MIRROR","NO") in ("YES","NO") || throw(ArgumentError("invalid ODB step mirror"))
                 flip=get(repeat,"FLIP","NO")=="YES"
-                nx,ny=parse(Int,get(repeat,"NX","1")),parse(Int,get(repeat,"NY","1"))
+                nx,ny=_file_integer(get(repeat,"NX","1")),_file_integer(get(repeat,"NY","1"))
                 nx>0 && ny>0 || throw(ArgumentError("nonpositive ODB repeat count"))
                 x,y=parse(Float64,get(repeat,"X","0"))*unit,parse(Float64,get(repeat,"Y","0"))*unit
                 dx,dy=parse(Float64,get(repeat,"DX","0"))*unit,parse(Float64,get(repeat,"DY","0"))*unit

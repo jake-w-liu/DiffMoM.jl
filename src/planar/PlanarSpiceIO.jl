@@ -305,7 +305,7 @@ function planar_read_spice(path::AbstractString;root=dirname(abspath(path)),max_
             open(full) do io
                 for (line,raw) in enumerate(eachline(io))
                     ncodeunits(raw)<=max_line_bytes || throw(ArgumentError("SPICE line exceeds limit"))
-                    s=strip(raw);(isempty(s)||startswith(s,'*')) && continue
+                    s=strip(_file_text(raw));(isempty(s)||startswith(s,'*')) && continue
                     if startswith(s,'+')
                         isempty(pending) && throw(ArgumentError("orphan SPICE continuation"))
                         ncodeunits(pending)+ncodeunits(s)<=max_line_bytes || throw(ArgumentError("SPICE continued line exceeds limit"))

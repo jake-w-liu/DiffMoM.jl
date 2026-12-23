@@ -489,7 +489,7 @@ function _stf_table(node,budget;strict=true)
         end
         names=[rowname,_stf_attr(node,"col_name")]
     elseif node.name=="lookup_vector"
-        size=parse(Int,_stf_attr(node,"size"))
+        size=_file_integer(_stf_attr(node,"size"))
         0<size<=budget || throw(ArgumentError("STF vector size budget exceeded"))
         rows=_stf_children(node,"vector")
         length(rows)<=budget÷size || throw(ArgumentError("STF vector storage budget exceeded"))
@@ -572,7 +572,7 @@ function _stf_static_rows(t,variables)
         for key in ("sidewall_thickness","topwall_thickness","bottomwall_thickness")
             iszero(sonnet_technology_value(t,_stf_attr(node,key,"0");quantity=:length,variables)) || throw(ArgumentError("STF dielectric wall geometry is unsupported"))
         end
-        parse(Int,_stf_attr(node,"zpart","0"))==0 || throw(ArgumentError("STF z-partition mapping is unsupported"))
+        _file_integer(_stf_attr(node,"zpart","0"))==0 || throw(ArgumentError("STF z-partition mapping is unsupported"))
         d=sonnet_technology_value(t,_stf_attr(node,"thickness");quantity=:length,variables)
         d>0 || throw(ArgumentError("STF dielectric thickness must be positive"))
         mat=sonnet_technology_material(t,_stf_attr(node,"dielectric");variables)
@@ -992,7 +992,7 @@ function _stf_metal_index!(metals,generated,row)
     idx=get(generated,row,nothing)
     idx===nothing || return idx
     idx=length(metals)
-    used=Set(parse(Int,m[2]) for m in metals if tryparse(Int,m[2])!==nothing)
+    used=Set(_file_integer(m[2]) for m in metals if tryparse(Int,m[2])!==nothing)
     id=idx;id in used && (id=maximum(used;init=idx)+1)
     push!(metals,[row[1],string(id),row[2:end]...])
     generated[row]=idx
@@ -1118,7 +1118,7 @@ function sonnet_materialize_project(linked::SonnetLinkedProject;
     records=SonnetRecord[];geo=_sonnet_section(linked.records,"GEO",linked.source)
     boxindex=findfirst(r->uppercase(r.tokens[1])=="BOX",geo)
     boxindex!==nothing || throw(ArgumentError("linked SON project lacks BOX"))
-    oldcount=parse(Int,geo[boxindex].tokens[2])+1
+    oldcount=_file_integer(geo[boxindex].tokens[2])+1
     # Linked BOX0 has no inline layers. If serialized inline layers are
     # present, recognize only numeric seven-field dielectric rows.
     skip=Set{Int}()

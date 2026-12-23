@@ -31,7 +31,7 @@ function _sonnet_raster_mask_workspace(p,grid;surfaces::Bool=true)
             0<=poly.level<layers || throw(ArgumentError("sheet level $(poly.level) outside native stack"))
             push!(levels,poly.level)
         elseif poly.kind===:via
-            target=poly.target=="GND" ? layers-1 : poly.target=="TOP" ? -1 : parse(Int,poly.target)
+            target=poly.target=="GND" ? layers-1 : poly.target=="TOP" ? -1 : _file_integer(poly.target)
             lo,hi=minmax(poly.level,target)
             -1<=lo<hi<=layers-1 || throw(ArgumentError("via $(poly.id) target outside stack"))
             spans+=hi-lo
@@ -82,7 +82,7 @@ function _sonnet_raster_port_workspace(p,grid,masks,polygons)
         if poly.kind===:via
             # The POR1 kind token is descriptive — the via path is chosen
             # by the referenced polygon, not the token (Lite-verified).
-            target=poly.target=="GND" ? layers-1 : poly.target=="TOP" ? -1 : parse(Int,poly.target)
+            target=poly.target=="GND" ? layers-1 : poly.target=="TOP" ? -1 : _file_integer(poly.target)
             raw+=BigInt(abs(poly.level-target))*count(masks[poly.id])
         else
             raw+=1

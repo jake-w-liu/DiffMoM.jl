@@ -130,7 +130,7 @@ function _sonnet_symmetric_geometry(p::SonnetProject,freq,variables)
     row===nothing && return p
     refuse(text)=_sonnet_error(p.source,p.records[row].line,"symmetry is on (SYM), but "*text)
     center=sonnet_variable_value(p,p.box[3];variables=variables,freq=freq)*p.length_scale/2
-    tol=_SONNET_EDGE_TOLERANCE*4center/parse(Int,p.box[5])
+    tol=_SONNET_EDGE_TOLERANCE*4center/_file_integer(p.box[5])
 
     # A polygon whose mirror image is in the project stays as it is. The second
     # flag is the number of the polygon.

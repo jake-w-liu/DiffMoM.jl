@@ -262,15 +262,15 @@ subckt = "_1nH_oct_inductor"
 nodes = ["input", "output", "gnd"] # native formal pins: 1, 4, REF
 ```
 
-`planar_read_spectre` accepts the retained export grammar: a
-`simulator lang=spectre` header, named `subckt`/`ends` definitions,
-literal scalar R/L/C and `mutual_inductor` records. Names are case
+`planar_read_spectre` reads a subset of Spectre: the header
+`simulator lang=spectre`, `subckt`/`ends` definitions, linear elements and
+sources, parameters, expressions and nested instances. Its
+[docstring](../api/planar.md) lists all of them. Names are case
 sensitive; SI `M` is mega and `m` milli. Native formal node `REF` and
 `gnd` remain ordinary nodes, while literal `0` is global ground.
 Project `nodes` selects each formal pin's physical circuit connection.
-Includes, parameters, expressions, nested Spectre instances and other
-device/analysis records reject with source diagnostics. This bounded
-export subset does not claim arbitrary Spectre or vendor compatibility.
+Includes, nonlinear devices and analyses are errors that name the line.
+This subset does not claim arbitrary Spectre or vendor compatibility.
 
 The standalone APIs are `planar_read_spice`, `planar_read_spectre`, `planar_spice_model`,
 `circuit_add_spice!` and `planar_spice_sparams`. Parsing, expansion and

@@ -318,10 +318,10 @@ function _sonnet_component_pin(p,record,problem,variables,freq;termw="FEED")
     t=record.tokens
     length(t)==7 || _sonnet_error(p.source,record.line,"SMDP requires level,x,y,orientation,terminal,pin")
     val(s)=sonnet_variable_value(p,s;variables=variables,freq=freq)
-    native_level=parse(Int,t[2]);x,y=val(t[3])*p.length_scale,val(t[4])*p.length_scale
+    native_level=_file_integer(t[2]);x,y=val(t[3])*p.length_scale,val(t[4])*p.length_scale
     orient=t[5];orient in ("L","R","T","B") || _sonnet_error(p.source,record.line,
         "SMD terminal orientation must be L/R/T/B")
-    number,pin=parse(Int,t[6]),parse(Int,t[7])
+    number,pin=_file_integer(t[6]),_file_integer(t[7])
     # Terminal zero is the documented grounded-pin rule: the component port
     # is solved normally and shorted afterward. Pin indices are component
     # terminals and must be positive sequential (Lite intake-verified).

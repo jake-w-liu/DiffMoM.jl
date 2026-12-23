@@ -134,7 +134,7 @@ function _sonnet_files_linear_project!(projects::_SonnetLinearProjects,path,np,d
                 count!==nothing && count>0 && count<=projects.max_nodes && length(t)==count+4 && t[end-1]=="R" ||
                     _sonnet_error(p.source,row.line,"linear project DEF requires literal ports, name and R reference")
                 for token in t[2:count+1];terminal(token,row);end
-                external=parse.(Int,t[2:count+1])
+                external=_file_integer.(t[2:count+1])
                 all(>(0),external) && length(unique(external))==count ||
                     _sonnet_error(p.source,row.line,"linear project DEF ports must be distinct positive nodes")
                 reference=_sonnet_circuit_literal(p,row,t[end]);reference>0 ||

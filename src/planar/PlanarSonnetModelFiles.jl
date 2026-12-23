@@ -255,7 +255,7 @@ function _sonnet_sproj_bindings(p,kind)
 end
 
 function _sonnet_files_pin_preflight(p,f,grid,variables)
-    counts=grid===nothing ? (parse(Int,p.box[4])÷2,parse(Int,p.box[5])÷2) : grid
+    counts=grid===nothing ? (_file_integer(p.box[4])÷2,_file_integer(p.box[5])÷2) : grid
     a=sonnet_variable_value(p,p.box[2];variables,freq=f)*p.length_scale
     b=sonnet_variable_value(p,p.box[3];variables,freq=f)*p.length_scale
     isfinite(a) && isfinite(b) && a>0 && b>0 || throw(ArgumentError("native component box must be finite and positive"))
@@ -264,7 +264,7 @@ function _sonnet_files_pin_preflight(p,f,grid,variables)
     for component in p.components
         for record in component
             uppercase(first(record.tokens))=="SMDP" || continue
-            t=record.tokens;level=parse(Int,t[2]);axis=t[5] in ("L","R")
+            t=record.tokens;level=_file_integer(t[2]);axis=t[5] in ("L","R")
             x=sonnet_variable_value(p,t[3];variables,freq=f)*p.length_scale
             y=sonnet_variable_value(p,t[4];variables,freq=f)*p.length_scale
             all(isfinite,(x,y)) && 0<=x<=a && 0<=y<=b || _sonnet_error(p.source,record.line,"model pin lies outside the finite box")

@@ -318,7 +318,8 @@ function load_planar_project(path::AbstractString;ascent::Bool=false,
         max_bytes::Integer=_default_max_dense_payload_bytes())
     isfile(path) || throw(ArgumentError("planar project not found: $path"))
     _enforce_payload_limit(filesize(path),max_bytes,"planar project input","max_bytes")
-    data=TOML.parsefile(path)
+    data=TOML.tryparse(_file_text(read(path,String)))
+    data isa TOML.ParserError && throw(ArgumentError("$path: "*sprint(showerror,data)))
     ascent && (data["stackup"]["order"]="ascent")
     return planar_project_from_dict(data;source=abspath(path))
 end

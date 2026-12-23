@@ -211,7 +211,7 @@ function sonnet_conformal_layout(project::SonnetProject;freq::Real=1e9,
     nvia=BigInt(0);nvpoly=0;nbar=0
     for poly in p.polygons
         poly.kind===:via || continue
-        target=poly.target=="GND" ? L-1 : poly.target=="TOP" ? -1 : parse(Int,poly.target)
+        target=poly.target=="GND" ? L-1 : poly.target=="TOP" ? -1 : _file_integer(poly.target)
         nvia+=abs(BigInt(poly.level)-target);nvpoly+=1
         "BAR" in poly.flags && (nbar+=1)
     end
@@ -230,7 +230,7 @@ function sonnet_conformal_layout(project::SonnetProject;freq::Real=1e9,
     # Reserve geometry storage before copying any near-wall vertices.
     # Wall ownership uses source BOX counts rather than triangle/bulk sizes.
     p=_sonnet_raster_wall_project(p,stack.a,stack.b,
-        parse(Int,p.box[4])÷2,parse(Int,p.box[5])÷2)
+        _file_integer(p.box[4])÷2,_file_integer(p.box[5])÷2)
     polygons=PlanarPolygon[];metals=Dict{String,Any}("pec"=>0.)
     contacts=PlanarConformalPort[];cp=PlanarConformalPort[];bp=PlanarPort[]
     vias=ViaLevel[];sigma=Float64[];via_group=Dict{Tuple{Int,Float64},Int}();via_indices=Dict{Tuple{Int,Int},Int}();masks=Dict{Int,BitMatrix}();open_via_polygons=Set{Int}()
@@ -250,7 +250,7 @@ function sonnet_conformal_layout(project::SonnetProject;freq::Real=1e9,
             end
             add_sheet("native_$(poly.id)",L-1-poly.level,poly.vertices,metal)
         else
-            target=poly.target=="GND" ? L-1 : poly.target=="TOP" ? -1 : parse(Int,poly.target)
+            target=poly.target=="GND" ? L-1 : poly.target=="TOP" ? -1 : _file_integer(poly.target)
             lo,hi=minmax(poly.level,target);-1<=lo<hi<=L-1 || throw(ArgumentError("native via target lies outside the stack"))
             footprint=sheet_level(0,gr.nx,gr.ny);rasterize_poly!(footprint,gr,poly.vertices[1,:],poly.vertices[2,:])
             any(footprint.mask) || throw(ArgumentError("native via footprint vanished at its declared bulk grid"))
@@ -326,7 +326,7 @@ function sonnet_conformal_layout(project::SonnetProject;freq::Real=1e9,
     for poly in p.polygons
         poly.id in open_via_polygons && continue
         _sonnet_via_endpoints(p,poly) || continue
-        target=poly.target=="GND" ? L-1 : poly.target=="TOP" ? -1 : parse(Int,poly.target)
+        target=poly.target=="GND" ? L-1 : poly.target=="TOP" ? -1 : _file_integer(poly.target)
         endpoints=count(l->!(l in (-1,L-1)),(poly.level,target))
         iszero(endpoints) && continue
         covers="COVERS" in poly.flags
@@ -398,7 +398,7 @@ function sonnet_conformal_layout(project::SonnetProject;freq::Real=1e9,
             # A grounded via port shorts its terminals: the column conducts
             # exactly like a portless via, which the layout already builds.
             ps.number==0 && continue
-            target=poly.target=="GND" ? L-1 : poly.target=="TOP" ? -1 : parse(Int,poly.target)
+            target=poly.target=="GND" ? L-1 : poly.target=="TOP" ? -1 : _file_integer(poly.target)
             # Token descriptive on via polygons too — Lite types every port
             # on a via polygon "Standard" regardless of termination depth.
             lo,hi=minmax(poly.level,target);layers=(L-hi):(L-lo-1);height=sum(real(stack.layers[l].thickness) for l in layers)
@@ -413,7 +413,7 @@ function sonnet_conformal_layout(project::SonnetProject;freq::Real=1e9,
         poly.kind===:sheet || throw(ArgumentError("native sheet port must reference a sheet polygon"))
         v=poly.vertices;n=_sonnet_polygon_edge_count(v);i,j=_sonnet_port_edge_indices(v,ps.edge)
         _sonnet_box_port_edge_inside(v,ps.edge,stack.a,stack.b,
-            parse(Int,p.box[4])÷2,parse(Int,p.box[5])÷2) ||
+            _file_integer(p.box[4])÷2,_file_integer(p.box[5])÷2) ||
             throw(ArgumentError("native box-port edge is partially or entirely outside the box"))
         a=(v[1,i],v[2,i]);b=(v[1,j],v[2,j]);level=L-1-poly.level
         wall=a[1]==b[1]==0. ? :west : a[1]==b[1]==stack.a ? :east :

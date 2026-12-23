@@ -30,7 +30,7 @@ function _gerber_expression(source,variables)
         result=if node isa Real && !(node isa Bool)
             Float64(node)
         elseif node isa Symbol && occursin(r"^v[1-9]\d*$",String(node))
-            get(variables,parse(Int,String(node)[2:end]),0.)
+            get(variables,_file_integer(String(node)[2:end]),0.)
         elseif node isa Expr && node.head==:call && node.args[1] in (:+,:-,:*,:/)
             op=node.args[1];args=node.args[2:end]
             !isempty(args) && (op in (:+,:*) || length(args)<=2) || throw(ArgumentError("invalid Gerber macro arithmetic"))
@@ -62,9 +62,9 @@ function _gerber_macro(lines,parameters,unit)
         occursin(r"^0(?:\s|,|$)",line) && continue
         assignment=match(r"^\$([1-9]\d*)=(.*)$",line)
         if assignment!==nothing
-            variables[parse(Int,assignment[1])]=_gerber_expression(assignment[2],variables);continue
+            variables[_file_integer(assignment[1])]=_gerber_expression(assignment[2],variables);continue
         end
-        fields=split(line,',');code=parse(Int,fields[1]);p=[_gerber_expression(f,variables) for f in fields[2:end]]
+        fields=split(line,',');code=_file_integer(fields[1]);p=[_gerber_expression(f,variables) for f in fields[2:end]]
         rotation=0.;dark=true;shape::_ArtworkShape=_ArtworkEmpty()
         if code==1
             length(p) in (4,5) || throw(ArgumentError("invalid Gerber circle primitive"))
@@ -226,7 +226,7 @@ function read_gerber(path::AbstractString;layer::AbstractString=splitext(basenam
     limit=_validated_resource_limit("max_bytes",max_bytes);input=filesize(path)
     input_payload=_checked_array_payload_bytes(UInt8,3,input)
     _enforce_payload_limit(input_payload,limit,"Gerber input","max_bytes")
-    data=open(path,"r") do io;read(io,String);end
+    data=_file_text(read(path,String))
     objects=PlanarArtworkObject[];contexts=Any[];counted=IdDict{Any,Nothing}()
     macros=Dict{String,Vector{String}}();apertures=Dict{Int,Tuple{_ArtworkShape,Symbol}}()
     apertureattrs=Dict{Int,Dict{String,Vector{String}}}()
@@ -301,7 +301,7 @@ function read_gerber(path::AbstractString;layer::AbstractString=splitext(basenam
             elseif startswith(command,"FS")
                 m=match(r"^FS([LT])([AI])X([1-6])([0-9])Y([1-6])([0-9])$",command)
                 m!==nothing || throw(ArgumentError("invalid Gerber format statement"))
-                xdigits=(parse(Int,m[3]),parse(Int,m[4]));ydigits=(parse(Int,m[5]),parse(Int,m[6]))
+                xdigits=(_file_integer(m[3]),_file_integer(m[4]));ydigits=(_file_integer(m[5]),_file_integer(m[6]))
                 zero=m[1]=="L" ? :leading : :trailing;incremental=m[2]=="I"
             elseif command in ("MOMM","MOIN","G70","G71")
                 newunit=command in ("MOMM","G71") ? 1e-3 : .0254
@@ -310,7 +310,7 @@ function read_gerber(path::AbstractString;layer::AbstractString=splitext(basenam
                 unit>0 || throw(ArgumentError("Gerber aperture before unit declaration"))
                 m=match(r"^ADD?(\d+)([^,]+)(?:,(.*))?$",command)
                 m!==nothing || throw(ArgumentError("invalid Gerber aperture definition"))
-                id=parse(Int,m[1]);id>=10 && !haskey(apertures,id) || throw(ArgumentError("invalid/redefined Gerber aperture number"))
+                id=_file_integer(m[1]);id>=10 && !haskey(apertures,id) || throw(ArgumentError("invalid/redefined Gerber aperture number"))
                 p=m[3]===nothing ? Float64[] : parse.(Float64,split(m[3],r"[xX]"))
                 all(isfinite,p) || throw(ArgumentError("nonfinite Gerber aperture parameter"))
                 apertures[id]=_gerber_aperture(String(m[2]),p,macros,unit)
@@ -354,7 +354,7 @@ function read_gerber(path::AbstractString;layer::AbstractString=splitext(basenam
                     close_context(:ab)
                 else
                     m=match(r"^ABD(\d+)$",command);m!==nothing || throw(ArgumentError("invalid aperture block"))
-                    id=parse(Int,m[1]);id>=10 || throw(ArgumentError("invalid aperture block number"))
+                    id=_file_integer(m[1]);id>=10 || throw(ArgumentError("invalid aperture block number"))
                     push!(contexts,(kind=:ab,id=id,objects=PlanarArtworkObject[],attributes=deepcopy(apattrs)))
                 end
             elseif startswith(command,"SR")
@@ -365,7 +365,7 @@ function read_gerber(path::AbstractString;layer::AbstractString=splitext(basenam
                     any(c->c.kind==:ab,contexts) && throw(ArgumentError("Gerber repeat cannot appear inside an aperture block"))
                     m=match(r"^SRX(\d+)Y(\d+)I([+\-\d.eE]+)J([+\-\d.eE]+)$",command)
                     m!==nothing && unit>0 || throw(ArgumentError("invalid Gerber repeat"))
-                    nx,ny=parse(Int,m[1]),parse(Int,m[2]);nx>0 && ny>0 || throw(ArgumentError("nonpositive repeat count"))
+                    nx,ny=_file_integer(m[1]),_file_integer(m[2]);nx>0 && ny>0 || throw(ArgumentError("nonpositive repeat count"))
                     dx,dy=parse(Float64,m[3])*unit,parse(Float64,m[4])*unit
                     all(isfinite,(dx,dy)) || throw(ArgumentError("nonfinite Gerber repeat step"))
                     # Deprecated forms: a new repeat ends the open one, and a
@@ -418,11 +418,11 @@ function read_gerber(path::AbstractString;layer::AbstractString=splitext(basenam
                 for m in fields
                     tag=only(m[1]);value=m[2]
                     if tag=='G'
-                        g=parse(Int,value)
+                        g=_file_integer(value)
                         g in (1,2,3,54,55) || throw(ArgumentError("unsupported Gerber G code $g"))
                         g in (1,2,3) && (mode=g)
                     elseif tag=='D'
-                        d=parse(Int,value)
+                        d=_file_integer(value)
                         if d>=10
                             haskey(apertures,d) || throw(ArgumentError("undefined Gerber aperture D$d"));selected=d
                         else

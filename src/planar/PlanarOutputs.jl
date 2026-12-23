@@ -87,7 +87,7 @@ function planar_read_sparam_csv(path::AbstractString;z0=nothing,
     reference_values,port_order=open(path,"r") do io
     refs=nothing;columns=nothing;declared=nothing
     for (line_no,line) in enumerate(eachline(io))
-        text=strip(line);isempty(text) && continue
+        text=strip(_file_text(line));isempty(text) && continue
         if startswith(text,"#")
             if startswith(text,"# port_names=")
                 isnothing(declared) || throw(ArgumentError("duplicate CSV port declaration"))

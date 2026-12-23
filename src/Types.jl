@@ -201,6 +201,20 @@ _float64(x::Real) = Float64(x)
 _float64(x::AbstractVector{<:Real}) = convert(Vector{Float64}, x)
 _float64(::Nothing) = nothing
 
+# Text of a file or of one of its lines, without a byte-order mark. Other programs write
+# signs such as ° and µ in Latin-1, where every byte is a character.
+function _file_text(text::String)
+    isvalid(text) || return String(map(Char, codeunits(text)))
+    return startswith(text, '\ufeff') ? String(chop(text; head=1, tail=0)) : text
+end
+
+# An integer of a file. `parse` ends in an OverflowError if it has too many digits.
+function _file_integer(text::AbstractString)
+    value = tryparse(Int, text)
+    value === nothing && throw(ArgumentError("invalid integer $(repr(first(text, 40)))"))
+    return value
+end
+
 function _validated_resource_limit(
         name::AbstractString, value::Integer)
     limit = try

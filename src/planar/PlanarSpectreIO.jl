@@ -154,6 +154,16 @@ function _spectre_component(card,fields,names,definitions)
     _spice_failure(card,"unsupported Spectre record; only linear primitives, controlled sources, DC sources, tline, instances and parameters are ingested")
 end
 
+# The part of a line in front of the comment, which begins with two slashes
+function _spectre_uncommented(text::String)
+    quoted=false
+    for i in eachindex(text)
+        quoted=xor(quoted,text[i]=='"')
+        !quoted && startswith(SubString(text,i),"//") && return SubString(text,1,prevind(text,i))
+    end
+    return SubString(text)
+end
+
 """Read the bounded, explicit Spectre subset used by Sonnet's readable
 linear RLC/IME exports. Returns [`PlanarSpiceLibrary`](@ref) with
 `dialect=:spectre`, original operative records, source lines and SHA256.
@@ -176,8 +186,8 @@ file-backed `nport file=` Touchstone databanks, ideal
 scope. `nport` attaches its file's signal terminals to the common
 reference and interpolates inside sampled coverage only. Parenthesized node
 lists are optional; component labels must start with their R/L/C class,
-as in the retained native exports. Full-line semicolon comments are
-accepted. Unambiguous SI scales may have ignored unit suffixes; mixed
+as in the retained native exports. A comment follows `//`, or fills a line that
+begins with `*` or `;`. Unambiguous SI scales may have ignored unit suffixes; mixed
 exponent/scale tokens reject. Values may be literals, parameter names
 or `{...}` expressions resolved in the local parameter context. Includes,
 vendor/nonlinear `model=` devices, transient source types and analysis
@@ -201,8 +211,8 @@ function planar_read_spectre(path::AbstractString;root=dirname(abspath(path)),
     open(source) do io
         for (line,raw) in enumerate(eachline(io))
             ncodeunits(raw)<=max_line_bytes || _spice_failure(_SpiceCard(source,line,"",String[]),"Spectre line exceeds max_line_bytes")
-            text=strip(line==1 ? replace(raw,'\ufeff'=>"") : raw)
-            (isempty(text)||startswith(text,';')) && continue
+            text=strip(_spectre_uncommented(_file_text(raw)))
+            (isempty(text)||first(text) in (';','*')) && continue
             (occursin(';',text)||occursin('$',text)) &&
                 _spice_failure(_SpiceCard(source,line,String(text),String[]),"inline SPICE-style comments are unsupported in this Spectre subset")
             b.records+=1;b.records<=max_records || _spice_failure(_SpiceCard(source,line,"",String[]),"Spectre record count exceeds max_records")

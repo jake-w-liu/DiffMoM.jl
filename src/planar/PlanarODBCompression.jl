@@ -121,6 +121,9 @@ function _with_odb_entity(callback,path,limit)
                     stream=GzipDecompressorStream(input)
                     try
                         _odb_copy_bounded(stream,output,limit)
+                    catch err
+                        err isa Union{ArgumentError,InterruptException} && rethrow()
+                        throw(ArgumentError("cannot read compressed file $entity: "*sprint(showerror,err)))
                     finally
                         close(stream)
                     end

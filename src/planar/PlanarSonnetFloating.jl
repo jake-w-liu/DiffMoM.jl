@@ -303,7 +303,7 @@ function sonnet_floating_model(p::SonnetProject,freq::Real;grid=nothing,
             pin=_sonnet_component_pin(p,record,problem,variables,freq;
                 termw=get(termw.widths,something(tryparse(Int,get(record.tokens,7,"")),0),
                     termw.default))
-            push!(pins,merge(pin,(signed_number=parse(Int,record.tokens[6]),z0=50.)))
+            push!(pins,merge(pin,(signed_number=_file_integer(record.tokens[6]),z0=50.)))
         end
         sort!(pins;by=pin->pin.pin)
         [pin.pin for pin in pins]==collect(1:length(pins)) && !isempty(pins) ||

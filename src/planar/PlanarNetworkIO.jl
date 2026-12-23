@@ -651,14 +651,14 @@ function _touchstone_mixed_transforms(order,n,refs)
     for (r,item) in enumerate(order)
         m=match(r"^([SDC])(\d+)(?:,(\d+))?$",uppercase(item))
         m===nothing && throw(ArgumentError("invalid Touchstone mixed-mode entry $item"))
-        kind=m.captures[1]; i=parse(Int,m.captures[2])
+        kind=m.captures[1]; i=_file_integer(m.captures[2])
         1<=i<=n || throw(ArgumentError("mixed-mode port outside network"))
         if kind=="S"
             m.captures[3]===nothing || throw(ArgumentError("single-ended mode cannot have a pair"))
             U[r,i]=P[r,i]=Q[r,i]=1.
         else
             m.captures[3]===nothing && throw(ArgumentError("differential/common mode needs a pair"))
-            j=parse(Int,m.captures[3])
+            j=_file_integer(m.captures[3])
             1<=j<=n && j!=i && refs[i]==refs[j] || throw(ArgumentError(
                 "mixed-mode pair requires distinct in-range ports with equal references"))
             sign=kind=="D" ? -1. : 1.
@@ -693,7 +693,7 @@ function planar_read_touchstone(path::AbstractString;nports::Union{Nothing,Integ
         max_bytes::Integer=_default_max_dense_payload_bytes())
     isfile(path) || throw(ArgumentError("network file not found: $path"))
     suffix=match(r"\.s(\d+)p$"i,path)
-    n=nports===nothing ? (suffix===nothing ? 0 : parse(Int,suffix.captures[1])) : Int(nports)
+    n=nports===nothing ? (suffix===nothing ? 0 : _file_integer(suffix.captures[1])) : Int(nports)
     nports===nothing || n>0 || throw(ArgumentError("nports must be positive"))
     _touchstone_minimum_workspace(n,max_bytes)
     version=1.; scale,kind,format,options=_touchstone_options("";max_bytes)
@@ -702,7 +702,7 @@ function planar_read_touchstone(path::AbstractString;nports::Union{Nothing,Integ
     state=:header; seen=Set{String}(); option_seen=false; ended=false
     termination_kind=nothing;termination_values=Float64[];termination_continued=false
     open(path,"r") do io
-    lines=Iterators.flatten(eachsplit(row,'\r') for row in eachline(io))
+    lines=Iterators.flatten(eachsplit(_file_text(row),'\r') for row in eachline(io))
     for (line_no,line) in enumerate(lines)
         text=strip(first(split(line,'!';limit=2)))
         state==:information && uppercase(text)!="[END INFORMATION]" && continue
@@ -755,13 +755,13 @@ function planar_read_touchstone(path::AbstractString;nports::Union{Nothing,Integ
                 version=_network_float(value)
                 state=:header
             elseif key=="NUMBER OF PORTS"
-                count=parse(Int,value); count>0 || throw(ArgumentError("invalid port count"))
+                count=_file_integer(value); count>0 || throw(ArgumentError("invalid port count"))
                 n in (0,count) || throw(ArgumentError("Touchstone port count disagrees with filename/nports"))
                 n=count;_touchstone_minimum_workspace(n,max_bytes);state=:header
             elseif key=="NUMBER OF FREQUENCIES"
-                nf=parse(Int,value); nf>0 || throw(ArgumentError("invalid frequency count")); state=:header
+                nf=_file_integer(value); nf>0 || throw(ArgumentError("invalid frequency count")); state=:header
             elseif key=="NUMBER OF NOISE FREQUENCIES"
-                nnf=parse(Int,value); nnf>0 || throw(ArgumentError("invalid noise count")); state=:header
+                nnf=_file_integer(value); nnf>0 || throw(ArgumentError("invalid noise count")); state=:header
             elseif key=="REFERENCE"
                 _touchstone_append_numbers!(refs,value,length(payload)+length(noise)+length(termination_values)+length(options),max_bytes)
                 state=:reference

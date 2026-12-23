@@ -808,7 +808,7 @@ function _sonnet_geometry_project(p::SonnetProject,freq::Real,variables=Dict{Str
             parsed=tryparse(Float64,p.box[parameter.axis+1])
             boxdir=(parsed===nothing ? sonnet_variable_value(p,
                 p.box[parameter.axis+1];variables,freq=frequency) : parsed)*p.length_scale
-            cell=boxdir/(parse(Int,p.box[parameter.axis+3])÷2)
+            cell=boxdir/(_file_integer(p.box[parameter.axis+3])÷2)
             amount=abs(delta);sense=sign(delta)*parameter.direction
             r=parameter.explicit_moving_references
             quantum=min(cell,boxdir/32);step=boxdir/64
@@ -895,7 +895,7 @@ function _sonnet_geometry_project(p::SonnetProject,freq::Real,variables=Dict{Str
     boxa*=p.length_scale;boxb*=p.length_scale
     all(isfinite,(boxa,boxb)) && boxa>0 && boxb>0 ||
         throw(ArgumentError("GEOVAR box dimensions must preserve positive finite SI values"))
-    halfcounts=(parse(Int,p.box[4]),parse(Int,p.box[5]))
+    halfcounts=(_file_integer(p.box[4]),_file_integer(p.box[5]))
     all(n->n>0 && iseven(n),halfcounts) ||
         throw(ArgumentError("native BOX half-cell counts must be positive even integers"))
     native_nx=halfcounts[1]÷2;native_ny=halfcounts[2]÷2
@@ -955,7 +955,7 @@ function _sonnet_geovar_validate_components(p,polygons,original;variables,freq)
         for record in component
             t=record.tokens
             if _sonnet_ieq(t[1],"SMDP") && length(t)>=4
-                level=parse(Int,t[2])
+                level=_file_integer(t[2])
                 x=sonnet_variable_value(p,t[3];variables,freq=freq)*p.length_scale
                 y=sonnet_variable_value(p,t[4];variables,freq=freq)*p.length_scale
                 orient=length(t)>=5 ? t[5] : ""

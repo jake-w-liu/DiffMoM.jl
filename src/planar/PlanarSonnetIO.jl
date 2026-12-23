@@ -222,7 +222,7 @@ function read_sonnet_project(path::AbstractString)
     records=SonnetRecord[]
     open(source,"r") do io
         for (line,text) in enumerate(eachline(io))
-            tokens=_sonnet_tokens(text)
+            tokens=_sonnet_tokens(_file_text(text))
             isempty(tokens) || push!(records,SonnetRecord(line,tokens))
         end
     end
@@ -257,10 +257,10 @@ function _sonnet_read_records(source::String,records::Vector{SonnetRecord})
         definitions=filter(r->occursin(r"^DEF\d+P$",r.tokens[1]),circuit)
         isempty(definitions) && _sonnet_error(source,0,"netlist requires a DEF<n>P definition")
         for r in definitions
-            np=parse(Int,match(r"^DEF(\d+)P$",r.tokens[1])[1])
+            np=_file_integer(match(r"^DEF(\d+)P$",r.tokens[1])[1])
             length(r.tokens)==np+4 && r.tokens[np+3]=="R" ||
                 _sonnet_error(source,r.line,"invalid network definition")
-            parse.(Int,r.tokens[2:np+1])
+            _file_integer.(r.tokens[2:np+1])
             parse(Float64,r.tokens[end])>0 || _sonnet_error(source,r.line,"invalid network reference impedance")
         end
         return SonnetNetlistProject(source,units,fs,circuit,records)
@@ -272,7 +272,7 @@ function _sonnet_read_records(source::String,records::Vector{SonnetRecord})
     bi===nothing && _sonnet_error(source,0,"missing BOX")
     box=geo[bi].tokens[2:end]
     length(box)>=5 || _sonnet_error(source,geo[bi].line,"invalid BOX")
-    nl=parse(Int,box[1])+1
+    nl=_file_integer(box[1])+1
     nl>0 && bi+nl<=length(geo) || _sonnet_error(source,geo[bi].line,"invalid layer count")
     layers=[copy(geo[bi+i].tokens) for i in 1:nl]
     # Six tokens also close the record natively: either six numeric fields
@@ -292,7 +292,7 @@ function _sonnet_read_records(source::String,records::Vector{SonnetRecord})
     end
     ni=findfirst(r->uppercase(r.tokens[1])=="NUM",geo)
     ni===nothing && _sonnet_error(source,0,"missing polygon NUM")
-    np=parse(Int,geo[ni].tokens[2]); np>=0 || _sonnet_error(source,geo[ni].line,"negative NUM")
+    np=_file_integer(geo[ni].tokens[2]); np>=0 || _sonnet_error(source,geo[ni].line,"negative NUM")
     polygons=SonnetPolygon[]; i=ni+1
     for _ in 1:np
         i<=length(geo) || _sonnet_error(source,0,"NUM exceeds polygon records")
@@ -307,7 +307,7 @@ function _sonnet_read_records(source::String,records::Vector{SonnetRecord})
         i<=length(geo) || _sonnet_error(source,0,"polygon marker lacks its header")
         header=geo[i]; t=header.tokens; i+=1
         length(t)>=5 || _sonnet_error(source,header.line,"incomplete polygon header")
-        level,nv,mat=parse.(Int,t[1:3]); id=parse(Int,t[5])
+        level,nv,mat=_file_integer.(t[1:3]); id=_file_integer(t[5])
         nv>=3 || _sonnet_error(source,header.line,"polygon requires >=3 vertices")
         endpoint=findnext(r->length(r.tokens)==1 && uppercase(r.tokens[1])=="END",geo,i)
         endpoint!==nothing || _sonnet_error(source,header.line,"unterminated polygon")
@@ -377,10 +377,10 @@ function _sonnet_read_records(source::String,records::Vector{SonnetRecord})
             pi=findfirst(x->uppercase(x.tokens[1])=="POLY",pr)
             pi===nothing && _sonnet_error(source,r.line,"port lacks POLY")
             pi+2<=length(pr) || _sonnet_error(source,r.line,"port lacks edge/electrical data")
-            polygon=parse(Int,pr[pi].tokens[2]); edge=parse(Int,pr[pi+1].tokens[1])
+            polygon=_file_integer(pr[pi].tokens[2]); edge=_file_integer(pr[pi+1].tokens[1])
             values=pr[pi+2].tokens
             length(values)>=7 || _sonnet_error(source,r.line,"incomplete port values")
-            number=parse(Int,values[1])
+            number=_file_integer(values[1])
             haskey(ids,polygon) || _sonnet_error(source,r.line,"unknown port polygon $polygon")
             0<=edge<_sonnet_polygon_edge_count(ids[polygon].vertices) || _sonnet_error(source,r.line,"invalid port edge")
             length(r.tokens)>=2 || _sonnet_error(source,r.line,"POR1 requires a port type token")
@@ -458,8 +458,8 @@ function _sonnet_drp_record(geo,i,source,ni)
         "DRP1 LINK requires a POLY <id> 1 continuation")
     (length(vt)==1 && tryparse(Int,vt[1])!==nothing) ||
         _sonnet_error(source,geo[i+2].line,"DRP1 LINK requires a vertex index record")
-    return (edge=edge,mode=:link,arg=NaN,link=(polygon=parse(Int,lt[2]),
-        vertex=parse(Int,vt[1])),record=r),3
+    return (edge=edge,mode=:link,arg=NaN,link=(polygon=_file_integer(lt[2]),
+        vertex=_file_integer(vt[1])),record=r),3
 end
 
 """All `DRP1` reference-plane declarations in the pre-NUM geometry records;
@@ -611,7 +611,7 @@ function _sonnet_cup_port_on_wall(p::SonnetProject,ps,polygons;
     # within half a native box cell onto the boundary
     # (_sonnet_raster_wall_project); reproduce the same snap here so the
     # de-embed gate and the port loop agree.
-    nx,ny=parse(Int,p.box[4])÷2,parse(Int,p.box[5])÷2
+    nx,ny=_file_integer(p.box[4])÷2,_file_integer(p.box[5])÷2
     snap(value,extent,count)=begin
         cell=(value/extent)*count
         -.5001<cell<.5001 ? 0. : count-.5001<cell<count+.5001 ? extent : value
@@ -1181,7 +1181,7 @@ function sonnet_planar_circuit(p::SonnetNetlistProject;project_response=nothing,
         if m===nothing
             push!(pending,record); continue
         end
-        np=parse(Int,m[1]); external=parse.(Int,t[2:np+1]); name=t[np+2]
+        np=_file_integer(m[1]); external=_file_integer.(t[2:np+1]); name=t[np+2]
         haskey(definitions,name) && throw(ArgumentError("duplicate native network definition $name"))
         # All element node numbers precede the first noninteger token.
         nodes=copy(external)
@@ -1201,7 +1201,7 @@ function sonnet_planar_circuit(p::SonnetNetlistProject;project_response=nothing,
             q=row.tokens; kind=q[1]
             if kind in ("RES","CAP","IND")
                 length(q)==4 || _sonnet_error(p.source,row.line,"invalid native lumped branch")
-                a,b=(nodemap[parse(Int,token)] for token in q[2:3])
+                a,b=(nodemap[_file_integer(token)] for token in q[2:3])
                 parameter=split(q[4],'=';limit=2)
                 expected=kind=="RES" ? "R" : kind=="CAP" ? "C" : "L"
                 length(parameter)==2 && parameter[1]==expected ||
@@ -1215,9 +1215,9 @@ function sonnet_planar_circuit(p::SonnetNetlistProject;project_response=nothing,
                     kind=="CAP" ? circuit_add_rlc!(circuit,a,b;c=stored) :
                     circuit_add_rlc!(circuit,a,b;l=stored)
             elseif occursin(r"^S\d+P$",kind)
-                localports=parse(Int,match(r"^S(\d+)P$",kind)[1])
+                localports=_file_integer(match(r"^S(\d+)P$",kind)[1])
                 length(q)==localports+2 || _sonnet_error(p.source,row.line,"invalid native data block")
-                terminals=[nodemap[parse(Int,token)] for token in q[2:localports+1]]
+                terminals=[nodemap[_file_integer(token)] for token in q[2:localports+1]]
                 path=abspath(joinpath(dirname(p.source),q[end]))
                 response,z0=_network_response===nothing ? _sonnet_touchstone_response(path,localports) :
                     _network_response(path,localports)
@@ -1227,11 +1227,11 @@ function sonnet_planar_circuit(p::SonnetNetlistProject;project_response=nothing,
                 fileindex=findfirst(token->endswith(lowercase(token),".son"),q)
                 fileindex===nothing && _sonnet_error(p.source,row.line,"PRJ lacks a .son file")
                 fileindex+2<=length(q) || _sonnet_error(p.source,row.line,"PRJ lacks port count/reference data")
-                count=parse(Int,q[fileindex+1])
+                count=_file_integer(q[fileindex+1])
                 count>0 && fileindex-2 in (count,count+1) ||
                     _sonnet_error(p.source,row.line,"PRJ requires its declared pins and an optional common-return node")
-                reference=fileindex-2==count+1 ? nodemap[parse(Int,q[fileindex-1])] : 0
-                terminals=[(nodemap[parse(Int,token)],reference) for token in q[2:count+1]]
+                reference=fileindex-2==count+1 ? nodemap[_file_integer(q[fileindex-1])] : 0
+                terminals=[(nodemap[_file_integer(token)],reference) for token in q[2:count+1]]
                 path=abspath(joinpath(dirname(p.source),q[fileindex]))
                 callback=let path=path,provider=project_response
                     f->provider(path,f)
@@ -1240,7 +1240,7 @@ function sonnet_planar_circuit(p::SonnetNetlistProject;project_response=nothing,
             elseif haskey(definitions,kind)
                 child=definitions[kind]
                 length(q)==length(child.ports)+1 || _sonnet_error(p.source,row.line,"subnetwork terminal count mismatch")
-                terminals=[nodemap[parse(Int,token)] for token in q[2:end]]
+                terminals=[nodemap[_file_integer(token)] for token in q[2:end]]
                 callback=let child=child,provider=_definition_response
                     f->provider===nothing ? solve_planar_circuit(child,f).s : provider(child,f)
                 end
@@ -1954,7 +1954,7 @@ function _sonnet_array_sigma(p,poly,grid,stack,mask,freq,vars)
     xmin,xmax=extrema(@view vertices[1,:]);ymin,ymax=extrema(@view vertices[2,:])
     width=xmax-xmin;breadth=ymax-ymin
     layers=length(stack.layers)
-    target=poly.target=="GND" ? layers-1 : poly.target=="TOP" ? -1 : parse(Int,poly.target)
+    target=poly.target=="GND" ? layers-1 : poly.target=="TOP" ? -1 : _file_integer(poly.target)
     lo,hi=minmax(poly.level,target)
     height=sum(real(stack.layers[layers-lev].thickness) for lev in lo+1:hi)
     mesh_area=count(mask)*grid.dx*grid.dy
@@ -2024,7 +2024,7 @@ function _sonnet_volume_sigma(p,poly,grid,stack,mask,freq,vars)
     xmin,xmax=extrema(@view vertices[1,:]);ymin,ymax=extrema(@view vertices[2,:])
     width=xmax-xmin;breadth=ymax-ymin
     layers=length(stack.layers)
-    target=poly.target=="GND" ? layers-1 : poly.target=="TOP" ? -1 : parse(Int,poly.target)
+    target=poly.target=="GND" ? layers-1 : poly.target=="TOP" ? -1 : _file_integer(poly.target)
     lo,hi=minmax(poly.level,target)
     height=sum(real(stack.layers[layers-lev].thickness) for lev in lo+1:hi)
     mesh_area=count(mask)*grid.dx*grid.dy
@@ -2165,7 +2165,7 @@ end
 
 function _sonnet_via_endpoint_height(p,poly,stack)
     layers=length(stack.layers)
-    target=poly.target=="GND" ? layers-1 : poly.target=="TOP" ? -1 : parse(Int,poly.target)
+    target=poly.target=="GND" ? layers-1 : poly.target=="TOP" ? -1 : _file_integer(poly.target)
     lo,hi=minmax(poly.level,target)
     height=sum(real(stack.layers[layers-level].thickness) for level in lo+1:hi)
     isfinite(height) && height>0 || throw(ArgumentError("native via endpoint needs a positive representable physical height"))
@@ -2326,7 +2326,7 @@ function _sonnet_via_sigma(p,poly,grid,stack,mask,freq,vars)
     end
     iszero(resistance) && return Inf
     L=length(stack.layers)
-    target=poly.target=="GND" ? L-1 : poly.target=="TOP" ? -1 : parse(Int,poly.target)
+    target=poly.target=="GND" ? L-1 : poly.target=="TOP" ? -1 : _file_integer(poly.target)
     lo,hi=minmax(poly.level,target)
     height=sum(real(stack.layers[L-lev].thickness) for lev in lo+1:hi)
     area_mesh=count(mask)*grid.dx*grid.dy
@@ -2479,10 +2479,10 @@ function _sonnet_thick_geometry(p::SonnetProject,freq,variables;
         end
         if q.kind==:via
             z_other=q.target=="GND" ? boundaries[1] :
-                q.target=="TOP" ? boundaries[end] : zlevel(parse(Int,q.target))
+                q.target=="TOP" ? boundaries[end] : zlevel(_file_integer(q.target))
             q.target in ("GND","TOP") ||
                 (target=string(newlevel(_sonnet_via_endpoint_plane(p,q,endpoints,
-                    z_other,zlevel(q.level),parse(Int,q.target)))))
+                    z_other,zlevel(q.level),_file_integer(q.target)))))
             level=newlevel(_sonnet_via_endpoint_plane(p,q,endpoints,
                 zlevel(q.level),z_other,q.level))
         end
@@ -2517,7 +2517,7 @@ function _sonnet_thick_geometry(p::SonnetProject,freq,variables;
         records=SonnetRecord[]
         for record in component
             tokens=copy(record.tokens)
-            uppercase(tokens[1])=="SMDP" && (tokens[2]=string(levelmap[parse(Int,tokens[2])]))
+            uppercase(tokens[1])=="SMDP" && (tokens[2]=string(levelmap[_file_integer(tokens[2])]))
             push!(records,SonnetRecord(record.line,tokens))
         end
         push!(components,records)
@@ -2737,7 +2737,7 @@ function _sonnet_stack_geometry(p::SonnetProject,freq::Real,grid,variables;
     val(t)=sonnet_variable_value(geometry,t;variables=variables,freq=freq)
     ls=geometry.length_scale
     a,b=val(geometry.box[2])*ls,val(geometry.box[3])*ls
-    halfcounts=(parse(Int,geometry.box[4]),parse(Int,geometry.box[5]))
+    halfcounts=(_file_integer(geometry.box[4]),_file_integer(geometry.box[5]))
     all(n->n>0 && iseven(n),halfcounts) ||
         throw(ArgumentError("native BOX half-cell counts must be positive even integers"))
     nx,ny=grid===nothing ? (halfcounts[1]÷2,halfcounts[2]÷2) : grid
@@ -2836,7 +2836,7 @@ function sonnet_planar_problem(p::SonnetProject;freq::Real=1e9,grid=nothing,
     ls=p.length_scale
     gr=physical.grid;st=physical.stack;layers=st.layers
     a,b=gr.a,gr.b;nx,ny=gr.nx,gr.ny
-    native_nx=parse(Int,p.box[4])÷2;native_ny=parse(Int,p.box[5])÷2
+    native_nx=_file_integer(p.box[4])÷2;native_ny=_file_integer(p.box[5])÷2
     p=_sonnet_raster_wall_project(p,a,b,native_nx,native_ny)
     L=length(layers)
     brick_materials=Dict{String,Vector{String}}(); brick_techlayers=Dict{String,NamedTuple{(:material,:level),Tuple{String,Int}}}()
@@ -2941,7 +2941,7 @@ function sonnet_planar_problem(p::SonnetProject;freq::Real=1e9,grid=nothing,
             bricks[bi].mask .|= tmp.mask
             masks[poly.id]=copy(tmp.mask)
         else
-            target=poly.target=="GND" ? L-1 : poly.target=="TOP" ? -1 : parse(Int,poly.target)
+            target=poly.target=="GND" ? L-1 : poly.target=="TOP" ? -1 : _file_integer(poly.target)
             lo,hi=minmax(poly.level,target)
             -1<=lo<hi<=L-1 || throw(ArgumentError("via $(poly.id) target outside stack"))
             tmp=sheet_level(0,nx,ny)
@@ -3032,7 +3032,7 @@ function sonnet_planar_problem(p::SonnetProject;freq::Real=1e9,grid=nothing,
     for poly in p.polygons
         poly.id in open_via_polygons && continue
         _sonnet_via_endpoints(p,poly) || continue
-        target=poly.target=="GND" ? L-1 : poly.target=="TOP" ? -1 : parse(Int,poly.target)
+        target=poly.target=="GND" ? L-1 : poly.target=="TOP" ? -1 : _file_integer(poly.target)
         endpoint=masks[poly.id]
         if "COVERS" in poly.flags
             footprint=sheet_level(0,nx,ny)
@@ -3116,7 +3116,7 @@ function sonnet_planar_problem(p::SonnetProject;freq::Real=1e9,grid=nothing,
             # (Lite-verified: VIA/STD/XYZ on a via terminating at an
             # interior level produce identical "Standard port" output), so
             # no cover-termination gate applies.
-            target=poly.target=="GND" ? L-1 : poly.target=="TOP" ? -1 : parse(Int,poly.target)
+            target=poly.target=="GND" ? L-1 : poly.target=="TOP" ? -1 : _file_integer(poly.target)
             lo,hi=minmax(poly.level,target)
             path_layers=[L-lev for lev in lo+1:hi]
             height=sum(real(st.layers[layer].thickness) for layer in path_layers)
