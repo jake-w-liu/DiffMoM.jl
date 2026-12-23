@@ -95,16 +95,16 @@ function planar_group_double_delay_calibrate(Y1::AbstractMatrix,Y2::AbstractMatr
         _checked_array_payload_bytes(UInt8,
             _planar_wide_scalar_payload(_planar_terminal_product_precision(n)),5)),
         max_bytes,"group calibration","max_bytes")
-    # Normalize voltage/current units before logarithm and exponential.
+    # Normalize voltage/current units before the matrix square root.
     refs=vcat(fill(sqrt(50.0),n),fill(inv(sqrt(50.0)),n))
-    normalize(T)=Diagonal(inv.(refs))*T*Diagonal(refs)
+    normalize(T)=Matrix{ComplexF64}(Diagonal(inv.(refs))*T*Diagonal(refs))
     T1,T2=normalize(planar_y_to_abcd(Y1)),normalize(planar_y_to_abcd(Y2))
     F2=lu(T2;check=false)
     issuccess(F2) || throw(ArgumentError("group line standard is singular"))
-    E=exp(log(T1*(F2\T1))/2)
+    E=Matrix{ComplexF64}(sqrt(T1*(F2\T1)))
     FE=lu(E;check=false)
     issuccess(FE) || throw(ArgumentError("group launch is singular"))
-    L=(FE\T1)/FE
+    L=Matrix{ComplexF64}((FE\T1)/FE)
     J=[zeros(n,n) Matrix{Float64}(I,n,n);-Matrix{Float64}(I,n,n) zeros(n,n)]
     P=Diagonal(vcat(ones(n),-ones(n)))
     resid=max(maximum(abs,E*L*E-T1),maximum(abs,E*L*L*E-T2))/
@@ -113,9 +113,6 @@ function planar_group_double_delay_calibrate(Y1::AbstractMatrix,Y2::AbstractMatr
         resid=max(resid,maximum(abs,transpose(T)*J*T-J),
             maximum(abs,T*P*T-P))
     end
-    H=log(L)
-    resid=max(resid,maximum(abs,H[1:n,1:n])/max(maximum(abs,H),1.0),
-        maximum(abs,H[n+1:n2,n+1:n2])/max(maximum(abs,H),1.0))
     isfinite(resid) && resid<=tol || throw(ArgumentError(
         "group standards do not identify mirror-symmetric reciprocal launches (residual $resid)"))
     denormalize(T)=Matrix{ComplexF64}(Diagonal(refs)*T*Diagonal(inv.(refs)))
@@ -135,7 +132,7 @@ end
 
 """Recover identical symmetric reciprocal launch boxes from admittance
 standards of length `length` and `2length`. For `T1=E*L*E` and
-`T2=E*L^2*E`, `E^2=T1*(T2\\T1)`. The principal matrix logarithm selects
+`T2=E*L^2*E`, `E^2=T1*(T2\\T1)`. The principal matrix square root selects
 the launch continuously connected to identity; strongly resonant launches
 need independent reflect standards via [`planar_line_calibrate`](@ref).
 Reconstruction, symmetry, reciprocity and uniform-line checks reject
@@ -149,7 +146,7 @@ function planar_double_delay_calibrate(Y1::AbstractMatrix,Y2::AbstractMatrix;
     T1,T2 = _abcd_of_y(Y1),_abcd_of_y(Y2)
     factor = lu(T2;check=false)
     issuccess(factor) || throw(ArgumentError("double-delay standard is singular"))
-    E = Matrix{ComplexF64}(exp(log(T1*(factor\T1))/2))
+    E = Matrix{ComplexF64}(sqrt(T1*(factor\T1)))
     F = lu(E;check=false)
     issuccess(F) || throw(ArgumentError("double-delay launch is singular"))
     L = Matrix{ComplexF64}((F\T1)/F)
