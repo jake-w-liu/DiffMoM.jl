@@ -40,5 +40,7 @@ end
     operator=planar_ufft_operator(prob,1e9;kw...)
     x=ComplexF64[sin(p)+im*cos(p) for p in 1:size(operator,1)]
     @test operator*x≈modal*x rtol=2e-12
+    @test repr("text/plain",operator)=="$(length(x))×$(length(x)) PlanarUFFTOperator"
+    @test occursin(repr(operator),repr("text/plain",solve_planar_ufft(prob,1e9;kw...)))
 end
 end

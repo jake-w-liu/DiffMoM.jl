@@ -47,6 +47,17 @@ nonpublic_qualified_accesses = Set(
 @test nonpublic_qualified_accesses == setdiff(Set(_NONPUBLIC_QUALIFIED_ACCESS_ALLOWLIST),
     VERSION >= v"1.14-" ? _PUBLIC_SINCE_JULIA_1_14 : ())
 @test Docs.undocumented_names(DiffMoM) == [:DiffMoM]
+# The prompt displays the elements of a matrix. An operator without them needs a display
+# of its own, also as a part of a result.
+operator_types = filter(
+    type -> type isa Union{DataType,UnionAll} && type <: AbstractMatrix &&
+        parentmodule(type) === DiffMoM,
+    [getglobal(DiffMoM, name) for name in names(DiffMoM; all=true) if isdefined(DiffMoM, name)])
+@test length(operator_types) > 20
+@test isempty(filter(operator_types) do type
+    all(parentmodule(which(signature...)) !== DiffMoM
+        for signature in ((show, (IO, type)), (getindex, (type, Int, Int))))
+end)
 # A docstring belongs to the definition right below it. A helper that is written
 # between the two takes the text away from the public function.
 misplaced_docstrings = [
