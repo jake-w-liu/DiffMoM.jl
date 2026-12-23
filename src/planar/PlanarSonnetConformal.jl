@@ -505,3 +505,5 @@ function solve_sonnet_conformal(project::SonnetProject,freq::Real;raw::Bool=fals
     SonnetPlanarResult(retained_project,result,model.labels,y,planar_y_to_s(y,model.z0),voltage_transfer,model.z0,model.scalar_files)
 end
 solve_sonnet_conformal(path::AbstractString,freq::Real;kw...)=solve_sonnet_conformal(read_sonnet_project(path),freq;kw...)
+solve_sonnet_conformal(p::SonnetNetlistProject,::Real;kw...)=throw(ArgumentError(
+    "$(p.source) is a circuit project without geometry; use solve_sonnet_project"))

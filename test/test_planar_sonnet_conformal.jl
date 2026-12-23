@@ -203,3 +203,11 @@ end
     @test abs(rs.y[1,1])>100abs(ro.y[1,1])
     @test_throws ArgumentError PlanarConformalProblem(stack,mesh,[port];sidewalls=WALL_PMC,wall_contacts=[contact])
 end
+
+@testset "circuit projects have no geometry for triangles" begin
+    mktempdir() do directory
+        path=joinpath(directory,"circuit.son")
+        write(path,"FTYP SONNETPRJ 19\nDIM\nFREQ HZ\nRES OH\nCAP PF\nIND NH\nLNG MM\nEND DIM\nCKT\nRES 1 0 R=50\nDEF1P 1 main R 50\nEND CKT\n")
+        @test_throws "use solve_sonnet_project" solve_sonnet_conformal(path,1e9;edge_size=1e-4,interior_size=1e-4)
+    end
+end
