@@ -265,7 +265,7 @@ linear in mesh size rather than allocating an `N_t × N_t` pair matrix.
 | Operation | Syntax | Cost | Description |
 |-----------|--------|------|-------------|
 | Single entry | `A[i, j]` or `efie_entry(A, i, j)` | O(Nq^2) | Compute one EFIE entry on the fly. |
-| Matrix-vector product | `A * x`, `mul!(y, A, x)`, or `mul!(y, A, x, alpha, beta)` | O(N^2 * Nq^2) | Full alias-safe matvec with BLAS `alpha*A*x + beta*y` semantics. It evaluates each pair of triangles once and allocates no memory. |
+| Matrix-vector product | `A * x`, `mul!(y, A, x)`, or `mul!(y, A, x, alpha, beta)` | O(N^2 * Nq^2) | Full alias-safe matvec with BLAS `alpha*A*x + beta*y` semantics. It evaluates each pair of triangles once. Meshes of more than 200 triangles use all threads of Julia, and the result does not depend on their number. |
 | Adjoint | `A'` or `adjoint(A)` | Free | Returns `MatrixFreeEFIEAdjointOperator`. |
 | Adjoint matvec | `A' * x` or either `mul!` form | O(N^2 * Nq^2) | Alias-safe adjoint matvec for sensitivity solves. |
 

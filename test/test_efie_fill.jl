@@ -10,6 +10,11 @@ box(a, b, c) = TriMesh(
     [1 1 5 5 1 1 2 2 3 3 4 4; 3 4 6 7 2 6 3 7 4 8 1 5; 2 3 7 8 6 5 7 6 8 7 5 8])
 
 const plate = make_rect_plate(0.4, 0.4, 3, 3)
+# Four plates meet at the z axis.
+const junction = TriMesh([0 0 0.3 0.3 -0.3 -0.3 0 0 0 0;
+                          0 0 0 0 0 0 0.3 0.3 -0.3 -0.3;
+                          0 0.3 0 0.3 0 0.3 0 0.3 0 0.3],
+                         [1 1 1 1 1 1 1 1; 3 4 6 5 7 8 10 9; 4 2 2 6 8 2 2 10])
 # Pairs of triangles that coincide, share an edge or a vertex, or lie in one plane are on
 # every plate. The other meshes add the pairs named here.
 const cases = [
@@ -20,11 +25,7 @@ const cases = [
         shifted(make_rect_plate(0.05, 0.05, 3, 3), [0.1, 0.03, 0.004])), 2pi),
     "a closed box in a lossy medium" => (box(0.3, 0.2, 0.4), 2pi * (1 - 0.1im)),
     "a wave that decays within a triangle" => (box(0.3, 0.2, 0.4), 2pi * (1 - 2im)),
-    # Four plates meet at the z axis.
-    "a junction" => (TriMesh([0 0 0.3 0.3 -0.3 -0.3 0 0 0 0;
-                              0 0 0 0 0 0 0.3 0.3 -0.3 -0.3;
-                              0 0.3 0 0.3 0 0.3 0 0.3 0 0.3],
-                             [1 1 1 1 1 1 1 1; 3 4 6 5 7 8 10 9; 4 2 2 6 8 2 2 10]), 2pi),
+    "a junction" => (junction, 2pi),
     "a plate far from the origin" => (shifted(plate, [300.3, -200.1, 100.7]), 2pi),
     "a mesh in micrometers" => (TriMesh(1e-6plate.xyz, copy(plate.tri)), 2pi * 1e6),
     "a periodic cell with Bloch phases" => (plate, 2pi)]
@@ -132,6 +133,24 @@ end
                   N, ntriangles(mesh), c.Nq, length(c.wq_hi),
                   eltype(c.div_vals), eltype(c.rwg_vals)),
               ntriangles(mesh), D._adjacent_pair_count(c.adjacent))
+end
+
+# Meshes of more than 200 triangles use all threads.
+@testset "Near field and products of a larger mesh: $name" for (name, mesh, k) in (
+        ("a junction", refine_mesh_to_target_edge(junction, 0.1).mesh, 2pi * (1 - 0.1im)),
+        ("a periodic cell with Bloch phases", make_rect_plate(0.4, 0.4, 11, 11), 2pi))
+    rwg = basis(name, mesh)
+    @test ntriangles(mesh) > 200
+    Z = assemble_Z_efie(mesh, rwg, k)
+    centers = rwg_centers(mesh, rwg)
+    near = D._nearfield_csc_batched(D._build_efie_cache(mesh, rwg, k), centers, 0.19)
+    @test Matrix(near) == [norm(a - b) <= 0.19 ? Z[m, n] : 0
+                           for (m, a) in enumerate(centers), (n, b) in enumerate(centers)]
+    free = matrixfree_efie_operator(mesh, rwg, k)
+    x = randn(Xoshiro(18), ComplexF64, rwg.nedges)
+    @test free * x ≈ Z * x rtol=1e-12
+    @test free' * x ≈ Z' * x rtol=1e-12
+    @test allequal(free * x for _ in 1:5)
 end
 
 @testset "Two blocks of a compressed symmetric matrix are transposes" begin

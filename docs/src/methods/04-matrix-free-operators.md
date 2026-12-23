@@ -139,7 +139,7 @@ It implements:
 - **`A * x`** -- allocating matvec.
 - **`adjoint(A)`** -- returns `MatrixFreeEFIEAdjointOperator` (zero cost).
 
-The matvec evaluates all pairs of triangles in each call at a total cost of $O(N^2 \cdot N_q^2)$ and allocates no memory. Several tasks may use one operator at the same time; each of them after the first then allocates its own work arrays. The matvec adds its terms in a different order than a dense product, so the two agree to rounding error, while `A[i, j]` repeats the dense entry to the last bit. Physically, the operator maps a current coefficient vector to tested tangential electric fields, computed directly from the Green's function without materializing the full interaction matrix.
+The matvec evaluates all pairs of triangles in each call at a total cost of $O(N^2 \cdot N_q^2)$. Meshes of more than 200 triangles use all threads of Julia, and the result does not depend on their number. With one thread the matvec allocates no memory. Several tasks may use one operator at the same time; each of them after the first then allocates its own work arrays. The matvec adds its terms in a different order than a dense product, so the two agree to rounding error, while `A[i, j]` repeats the dense entry to the last bit. Physically, the operator maps a current coefficient vector to tested tangential electric fields, computed directly from the Green's function without materializing the full interaction matrix.
 
 ---
 

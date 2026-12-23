@@ -246,7 +246,7 @@ function _efie_cache_fixed_payload_bytes(
     quadrature_payload = BigInt(Nq + Nq_hi) * sizeof(Float64)
     # A matrix-free operator adds the arrays of `_PairProductWorkspace`.
     product_payload = BigInt(Nt) * 2 * sizeof(Int) + BigInt(N) * (
-        sizeof(Int) + 2 * sizeof(NTuple{2,Int}) + sizeof(ComplexF64) + sizeof(Float64))
+        sizeof(Int) + 2 * (sizeof(NTuple{2,Int}) + sizeof(ComplexF64) + sizeof(Float64)))
     total = triangle_payload + basis_payload + quadrature_payload + product_payload
     total <= typemax(Int) ||
         throw(ArgumentError("EFIE cache fixed-payload estimate overflows Int"))
@@ -640,16 +640,78 @@ function _fill_efie_block!(data::AbstractMatrix{ComplexF64}, cache::EFIEApplyCac
     return data
 end
 
+# Classes of the triangles in `groups` that share no basis function. Two tasks with
+# triangles of one class write to different columns.
+function _triangle_classes(cache::EFIEApplyCache, groups::_TriangleGroups)
+    classes, class_of = Vector{Int}[], zeros(Int, length(cache.areas))
+    for (t, tn) in enumerate(groups.triangles)
+        used = [class_of[cache.tri_ids[3 - side, groups.functions[position]]]
+                for (position, side) in _members(groups, t)]
+        class = findfirst(!in(used), 1:(length(used) + 1))::Int
+        class > length(classes) && push!(classes, Int[])
+        push!(classes[class], t)
+        class_of[tn] = class
+    end
+    return classes
+end
+
+# Integrals of a task for the pairs of one source triangle. `place[tm]` is the position
+# of the pair with triangle `tm`, or 0.
+struct _SourceMoments
+    moments::Vector{SVector{8,ComplexF64}}
+    tests::Vector{Int}
+    place::Vector{Int}
+end
+_SourceMoments(cache::EFIEApplyCache) =
+    _SourceMoments(SVector{8,ComplexF64}[], Int[], zeros(Int, length(cache.areas)))
+
 # Sparse fill that evaluates each triangle pair once per source triangle. The rows of
 # `Z` are sorted, and its pattern is symmetric. At most `max_pairs` triangle pairs are
-# kept for the other entries on the source triangle.
+# kept for the other entries on their source triangles. An entry is the sum of two
+# parts, one for each source triangle, so the order of the triangles does not change it.
+# Threads allocate, so small matrices are filled without them.
 function _fill_nearfield_efie!(Z::SparseMatrixCSC{ComplexF64,Int}, cache::EFIEApplyCache,
                                max_pairs::Int=typemax(Int))
     rows, values = rowvals(Z), fill!(nonzeros(Z), zero(ComplexF64))
     symmetric = !cache.rwg.has_periodic_bloch
     groups = _triangle_groups(cache, axes(Z, 2))
-    moments, tests, place = SVector{8,ComplexF64}[], Int[], zeros(Int, length(cache.areas))
-    for (t, tn) in enumerate(groups.triangles)
+    triangles, tasks = eachindex(groups.triangles), Threads.nthreads()
+    if tasks == 1 || length(triangles) <= 200
+        _add_nearfield_sources!(Z, cache, groups, triangles, max_pairs, _SourceMoments(cache))
+    else
+        kept = [_SourceMoments(cache) for _ in 1:tasks]
+        for class in _triangle_classes(cache, groups)
+            Threads.@threads for task in 1:tasks
+                _add_nearfield_sources!(Z, cache, groups, view(class, task:tasks:length(class)),
+                                        max_pairs ÷ tasks, kept[task])
+            end
+        end
+    end
+    # Row n of the lower triangle meets column n of the upper one in the same order.
+    lower = [first(nzrange(Z, n)) + searchsortedlast(view(rows, nzrange(Z, n)), n)
+             for n in axes(Z, 2)]
+    for n in axes(Z, 2), position in nzrange(Z, n)
+        m = rows[position]
+        symmetric && m > n && continue
+        values[position] = _finalize_efie_entry(cache, values[position], m, n)
+        if symmetric && m < n
+            rows[lower[m]] == n || error("the near-field pattern is not symmetric")
+            values[lower[m]] = values[position]
+            lower[m] += 1
+        end
+    end
+    return Z
+end
+
+# Add the parts of the source triangles `sources` of `groups` to their columns.
+function _add_nearfield_sources!(Z::SparseMatrixCSC{ComplexF64,Int}, cache::EFIEApplyCache,
+                                 groups::_TriangleGroups, sources, max_pairs::Int,
+                                 kept::_SourceMoments)
+    rows, values = rowvals(Z), nonzeros(Z)
+    symmetric = !cache.rwg.has_periodic_bloch
+    moments, tests, place = kept.moments, kept.tests, kept.place
+    for t in sources
+        tn = groups.triangles[t]
         for tm in tests
             place[tm] = 0
         end
@@ -676,19 +738,6 @@ function _fill_nearfield_efie!(Z::SparseMatrixCSC{ComplexF64,Int}, cache::EFIEAp
             end
         end
     end
-    # Row n of the lower triangle meets column n of the upper one in the same order.
-    lower = [first(nzrange(Z, n)) + searchsortedlast(view(rows, nzrange(Z, n)), n)
-             for n in axes(Z, 2)]
-    for n in axes(Z, 2), position in nzrange(Z, n)
-        m = rows[position]
-        symmetric && m > n && continue
-        values[position] = _finalize_efie_entry(cache, values[position], m, n)
-        if symmetric && m < n
-            rows[lower[m]] == n || error("the near-field pattern is not symmetric")
-            values[lower[m]] = values[position]
-            lower[m] += 1
-        end
-    end
     return Z
 end
 
@@ -702,18 +751,20 @@ function _retained_pair_count(max_bytes::Integer, max_entries::Integer)
     return min(Int(max_entries), limit ÷ pair_bytes)
 end
 
-# Arrays of a matrix-free product, which needs no other memory
+# Arrays of a matrix-free product, which needs no other memory. Each row has one sum
+# for each of its two triangles, so that tasks with different triangles never write to
+# the same sum.
 struct _PairProductWorkspace
     groups::_TriangleGroups
-    sums::Vector{ComplexF64}
-    sizes::Vector{Float64}   # largest product of each row
+    sums::Matrix{ComplexF64}   # (2, N)
+    sizes::Matrix{Float64}     # largest product of each sum
     work_lock::ReentrantLock
 end
 
 function _PairProductWorkspace(cache::EFIEApplyCache)
     N = cache.rwg.nedges
-    return _PairProductWorkspace(_triangle_groups(cache, 1:N), zeros(ComplexF64, N),
-                                 zeros(N), ReentrantLock())
+    return _PairProductWorkspace(_triangle_groups(cache, 1:N), zeros(ComplexF64, 2, N),
+                                 zeros(2, N), ReentrantLock())
 end
 
 """
@@ -932,13 +983,13 @@ end
     end
 end
 
-# Add `factor * input` to a row and keep the size of its largest product.
-@inline function _add_product_term!(sums, sizes, row::Int, factor, input)
+# Add `factor * input` to a sum and keep the size of its largest product.
+@inline function _add_product_term!(sums, sizes, index, factor, input)
     (iszero(factor) || iszero(input)) && return nothing
     @inbounds begin
-        sums[row] += factor * input
-        sizes[row] = _larger(sizes[row], _largest_component(factor) *
-                                         _largest_component(input))
+        sums[index] += factor * input
+        sizes[index] = _larger(sizes[index], _largest_component(factor) *
+                                             _largest_component(input))
     end
     return nothing
 end
@@ -951,23 +1002,52 @@ const _SAFE_PRODUCT_EXPONENT = 900
 @inline _product_requires_exact(value, size::Float64) =
     !isfinite(value) || _outside_safe_scale(size, _SAFE_PRODUCT_EXPONENT)
 
-# The sums over the triangle pairs for all rows of A x, or of A' x. Each unordered pair
-# is evaluated once and enters the rows of both its triangles.
+# The sums over the triangle pairs for all rows of A x, or of A' x. An odd number of
+# blocks of triangles lies on a ring. In one round, the blocks at equal distances from
+# the center are paired: each block belongs to one pair, and the rounds with all blocks
+# as center contain each pair once. The number of blocks depends only on the mesh, and
+# so does the order of every sum. Threads allocate, so small products run without them.
 function _sum_pair_products!(work::_PairProductWorkspace, cache::EFIEApplyCache, x,
-                             ::Val{adjoint}) where {adjoint}
+                             adjoint::Val)
+    fill!(work.sums, zero(ComplexF64))
+    fill!(work.sizes, 0.0)
+    triangles = length(work.groups.triangles)
+    distances = triangles > 200 ? min(triangles ÷ 64, 31) : 0
+    for center in 1:(2distances + 1)
+        if distances > 0 && Threads.nthreads() > 1
+            Threads.@threads for distance in 0:distances
+                _add_block_products!(work, cache, x, adjoint, center, distance, distances)
+            end
+        else
+            for distance in 0:distances
+                _add_block_products!(work, cache, x, adjoint, center, distance, distances)
+            end
+        end
+    end
+    return nothing
+end
+
+# Each unordered pair of triangles from two blocks is evaluated once and enters the
+# rows of both its triangles.
+function _add_block_products!(work::_PairProductWorkspace, cache::EFIEApplyCache, x,
+                              ::Val{adjoint}, center::Int, distance::Int,
+                              distances::Int) where {adjoint}
     groups, sums, sizes = work.groups, work.sums, work.sizes
-    fill!(sums, zero(ComplexF64))
-    fill!(sizes, 0.0)
+    triangles, blocks = length(groups.triangles), 2distances + 1
+    block(b) = ((b - 1) * triangles ÷ blocks + 1):(b * triangles ÷ blocks)
+    tests, sources = block.(minmax(mod1(center - distance, blocks),
+                                   mod1(center + distance, blocks)))
     symmetric = !cache.rwg.has_periodic_bloch
-    @inbounds for (t, tn) in enumerate(groups.triangles), s in 1:t
-        moments = _efie_pair_moments(cache, groups.triangles[s], tn)
+    @inbounds for t in sources, s in first(tests):min(t, last(tests))
+        moments = _efie_pair_moments(cache, groups.triangles[s], groups.triangles[t])
         for (n, itn) in _members(groups, t), (m, itm) in _members(groups, s)
             part = _efie_pair_entry(cache, moments, m, itm, n, itn)
             exchanged = symmetric ? part : _efie_pair_entry(
                 cache, _exchange_triangles(moments), n, itn, m, itm)
-            _add_product_term!(sums, sizes, m, adjoint ? conj(exchanged) : part, x[n])
-            s < t && _add_product_term!(
-                sums, sizes, n, adjoint ? conj(part) : exchanged, x[m])
+            _add_product_term!(sums, sizes, CartesianIndex(itm, m),
+                               adjoint ? conj(exchanged) : part, x[n])
+            s < t && _add_product_term!(sums, sizes, CartesianIndex(itn, n),
+                                        adjoint ? conj(part) : exchanged, x[m])
         end
     end
     return nothing
@@ -987,10 +1067,10 @@ function _matrixfree_product!(y, A::MatrixFreeEFIEOperator, x, alpha_scale, beta
         _sum_pair_products!(work, A.cache, xread, adjoint)
         prefactor = -1im * A.cache.omega_mu0
         adjoint === Val(true) && (prefactor = conj(prefactor))
-        for row in eachindex(work.sums)
-            product = prefactor * work.sums[row]
-            _product_requires_exact(product, work.sizes[row]) &&
-                (product = exact_row(xread, row))
+        for row in axes(work.sums, 2)
+            product = prefactor * (work.sums[1, row] + work.sums[2, row])
+            largest = _larger(work.sizes[1, row], work.sizes[2, row])
+            _product_requires_exact(product, largest) && (product = exact_row(xread, row))
             previous = overwrite ? zero(ComplexF64) : y[row]
             y[row] = unscaled ? product : _matrixfree_scaled_output(
                 product, previous, alpha_scale, beta_scale, overwrite, row, label)

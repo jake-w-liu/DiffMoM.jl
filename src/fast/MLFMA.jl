@@ -172,11 +172,15 @@ function _mlfma_level_interaction_counts(level::OctreeLevel)
     return length(offsets), interaction_count
 end
 
+# Tasks of a product. Threads allocate, so small products run without them.
+_mlfma_tasks(N::Int) = N > 1000 ? Threads.nthreads() : 1
+
 function _estimated_mlfma_setup_bytes(
     octree::Octree,
     orders::Vector{Int},
     N::Int;
     separate_receive_patterns::Bool=false,
+    tasks::Int=_mlfma_tasks(N),
 )
     length(orders) == octree.nLevels - 1 ||
         throw(ArgumentError(
@@ -205,10 +209,10 @@ function _estimated_mlfma_setup_bytes(
         total += BigInt(48) * npts[index]
         total += BigInt(16) * ntheta[index] * ntheta[index]
 
-        # Translation tables and their flattened interaction plans.
+        # Translation tables and the flattened interaction plans of both products.
         total += BigInt(16) * unique_offsets * npts[index]
-        total += BigInt(16) * interaction_count +
-                 BigInt(8) * (nboxes + 1)
+        total += BigInt(32) * interaction_count +
+                 BigInt(16) * (nboxes + 1)
 
         # Aggregation and incoming workspaces: two 4×npts ComplexF64 arrays
         # for every occupied box.
@@ -232,15 +236,15 @@ function _estimated_mlfma_setup_bytes(
         # theta matrix per azimuthal mode.
         total += BigInt(16) * modes * parent_ntheta * child_ntheta
 
-        # Two reusable DisaggFilterScratch instances per level transition, with
-        # their cosine and sine tables.
-        total += BigInt(256) * modes *
+        # Two DisaggFilterScratch instances per task and level transition, with
+        # common cosine and sine tables.
+        total += BigInt(256) * tasks * modes *
                  (parent_ntheta + child_ntheta)
         total += BigInt(32) * modes * (nphi[index] + nphi[index + 1])
 
-        # Interpolation, shifted, and filter-result ComplexF64 buffers, and the
-        # phase shifts of the eight child positions.
-        total += BigInt(64) * (2 * parent_npts + child_npts)
+        # One pattern of each task at the parent and one at the child samples, and
+        # the phase shifts of the eight child positions.
+        total += BigInt(64) * tasks * (parent_npts + child_npts)
         total += BigInt(128) * parent_npts
     end
 
@@ -672,15 +676,17 @@ struct TranslationPlan
 end
 
 """
-    build_translation_plan(level, factors)
+    build_translation_plan(level, factors; adjoint=false)
 
 Build a `TranslationPlan` for `level`, resolving every interaction-list entry
 to a direct reference to its precomputed translation-factor vector in
 `factors`. Done once at operator-build time so the matvec inner loop indexes an
-array instead of hashing a relative-position tuple.
+array instead of hashing a relative-position tuple. With `adjoint=true`, each box
+gets the factors of the translations that start from it.
 """
 function build_translation_plan(level::OctreeLevel,
-                                 factors::Dict{NTuple{3,Int}, Vector{ComplexF64}})
+                                 factors::Dict{NTuple{3,Int}, Vector{ComplexF64}};
+                                 adjoint::Bool=false)
     nboxes = length(level.boxes)
     offsets = Vector{Int}(undef, nboxes + 1)
 
@@ -695,11 +701,9 @@ function build_translation_plan(level::OctreeLevel,
     e = 0
     for (bi, box) in enumerate(level.boxes)
         offsets[bi] = e + 1
-        for il_id in box.interaction_list
-            il_box = level.boxes[il_id]
-            dijk = (box.ijk[1] - il_box.ijk[1],
-                    box.ijk[2] - il_box.ijk[2],
-                    box.ijk[3] - il_box.ijk[3])
+        for il_id in (adjoint ? sort(box.interaction_list) : box.interaction_list)
+            dijk = box.ijk .- level.boxes[il_id].ijk
+            adjoint && (dijk = .-dijk)
             e += 1
             src_idx[e] = il_id
             T[e] = factors[dijk]   # reference to existing vector, no copy
@@ -1175,51 +1179,50 @@ function assemble_mlfma_nearfield(octree::Octree, mesh::TriMesh, rwg::RWGData, k
     end
     colptr[N + 1] - 1 == entry_count ||
         error("MLFMA near-field column counts disagree with the entry-count estimate")
-    rowval = Vector{Int}(undef, entry_count)
-    nzval = Vector{ComplexF64}(undef, entry_count)
-    cursor = copy(colptr)
-
-    if cache isa EFIEApplyCache
-        # The columns of a box have the same rows. The entries follow at the end,
-        # when the whole pattern is known.
-        for box in leaf_level.boxes
-            rows = sort!([octree.perm[m_perm] for nbr_id in box.neighbors
-                          for m_perm in leaf_level.boxes[nbr_id].bf_range])
-            for n_perm in box.bf_range
-                n = octree.perm[n_perm]
-                copyto!(rowval, cursor[n], rows)
-                cursor[n] += length(rows)
-            end
+    Z_near = SparseMatrixCSC{ComplexF64,Int}(
+        N, N, colptr, zeros(Int, entry_count), Vector{ComplexF64}(undef, entry_count))
+    if Threads.nthreads() > 1 && N > 1000
+        Threads.@threads :greedy for box in leaf_level.boxes
+            _fill_mlfma_columns!(Z_near, cache, octree, box)
         end
     else
-        # MFIE/CFIE: fill each (neighbor box, box) block at once so every
-        # triangle-pair block is evaluated once per box pair. The rows are sorted
-        # at the end.
         for box in leaf_level.boxes
-            columns = [octree.perm[n_perm] for n_perm in box.bf_range]
-            for nbr_id in box.neighbors
-                rows = [octree.perm[m_perm]
-                        for m_perm in leaf_level.boxes[nbr_id].bf_range]
-                block = Matrix{ComplexF64}(undef, length(rows), length(columns))
-                _fill_dense_block_batched!(block, cache, rows, columns)
-                for (jj, n) in enumerate(columns)
-                    position = cursor[n]
-                    for (ii, m) in enumerate(rows)
-                        rowval[position] = m
-                        nzval[position] = block[ii, jj]
-                        position += 1
-                    end
-                    cursor[n] = position
-                end
-            end
+            _fill_mlfma_columns!(Z_near, cache, octree, box)
         end
     end
-    view(cursor, 1:N) == view(colptr, 2:N + 1) ||
-        error("MLFMA near-field fill did not match the computed column counts")
-    _sort_nearfield_csc_columns!(colptr, rowval, nzval)
-
-    Z_near = SparseMatrixCSC{ComplexF64,Int}(N, N, colptr, rowval, nzval)
     return cache isa EFIEApplyCache ? _fill_nearfield_efie!(Z_near, cache) : Z_near
+end
+
+# Near-field columns of the basis functions in a leaf box. They have the same rows,
+# those of the neighbor boxes. The entries of the EFIE follow at the end, when the
+# whole pattern is known. For the MFIE and CFIE, the block of two boxes is filled at
+# once, so that each pair of triangles is evaluated once for it.
+function _fill_mlfma_columns!(Z_near::SparseMatrixCSC, cache::_PECKernelCache,
+                              octree::Octree, box::OctreeBox)
+    boxes, perm = octree.levels[octree.nLevels].boxes, octree.perm
+    columns = perm[box.bf_range]
+    rows = [perm[m] for neighbor in box.neighbors for m in boxes[neighbor].bf_range]
+    order = sortperm(rows)
+    for n in columns
+        length(nzrange(Z_near, n)) == length(rows) ||
+            error("MLFMA near-field fill does not match the computed column counts")
+        rowvals(Z_near)[nzrange(Z_near, n)] = view(rows, order)
+    end
+    cache isa EFIEApplyCache && return Z_near
+    place, done = invperm(order), 0
+    for neighbor in box.neighbors
+        block_rows = perm[boxes[neighbor].bf_range]
+        block = Matrix{ComplexF64}(undef, length(block_rows), length(columns))
+        _fill_dense_block_batched!(block, cache, block_rows, columns)
+        for (j, n) in enumerate(columns)
+            start = first(nzrange(Z_near, n)) - 1
+            for i in eachindex(block_rows)
+                nonzeros(Z_near)[start + place[done + i]] = block[i, j]
+            end
+        end
+        done += length(block_rows)
+    end
+    return Z_near
 end
 
 """
@@ -1448,29 +1451,41 @@ end
 
 # ─── Workspace structs for allocation-free mul! ────────────────
 
+# Arrays of one task for the transitions between a child and a parent level
+struct _TransitionScratch
+    to_parent::DisaggFilterScratch
+    to_child::DisaggFilterScratch
+    parent::Matrix{ComplexF64}    # (4, npts) at the parent samples
+    child::Matrix{ComplexF64}     # (4, npts) at the child samples
+end
+
+# The same tables with arrays for another task
+_another_scratch(s::DisaggFilterScratch) = DisaggFilterScratch(
+    zero(s.a_coeff), zero(s.b_coeff), zero(s.a_out), zero(s.b_out),
+    s.parent_cos, s.parent_sin, s.child_cos, s.child_sin)
+_another_scratch(s::_TransitionScratch) = _TransitionScratch(
+    _another_scratch(s.to_parent), _another_scratch(s.to_child),
+    zero(s.parent), zero(s.child))
+
 """
 Pre-allocated workspace for MLFMA `mul!`, eliminating per-call heap
-allocations. Created once by `build_mlfma_operator` and reused in every
-matvec. Forward and adjoint access is serialized so one operator can be
-shared safely across threads.
+allocations other than those of threads. Created once by `build_mlfma_operator`
+and reused in every matvec. Forward and adjoint access is serialized so one
+operator can be shared safely across threads.
 """
 mutable struct MLFMAWorkspace
     # agg[idx][box] = (4, npts) buffer, idx = 1..nL-1 → octree level idx+1
     agg::Vector{Vector{Matrix{ComplexF64}}}
     # incoming[idx][box] = (4, npts) buffer, same indexing
     incoming::Vector{Vector{Matrix{ComplexF64}}}
-    # Per-level-transition scratch for _apply_disagg_filter! (aggregation direction)
-    agg_disagg_scratch::Vector{DisaggFilterScratch}
-    # Per-level-transition scratch for _apply_disagg_filter! (disaggregation direction)
-    disagg_disagg_scratch::Vector{DisaggFilterScratch}
-    # Per-level-transition scratch: interpolation result (4, parent_npts) for aggregation
-    interp_result::Vector{Matrix{ComplexF64}}
-    # Per-level-transition scratch: shifted copy (4, parent_npts) for disaggregation
-    shifted_buf::Vector{Matrix{ComplexF64}}
-    # Per-level-transition scratch: filter result (4, child_npts) for disaggregation
-    filter_result::Vector{Matrix{ComplexF64}}
+    # scratch[task][transition] for the transitions between neighboring levels
+    scratch::Vector{Vector{_TransitionScratch}}
     # Per-level-transition phases of the shift child → parent center (parent_npts, 8)
     shift_phases::Vector{Matrix{ComplexF64}}
+    # Per-level translation schedules of the adjoint product
+    adjoint_plans::Vector{TranslationPlan}
+    # The columns of a symmetric near-field matrix also serve as its rows.
+    symmetric_near::Bool
     # Input snapshot used only when x and y overlap.
     input_copy::Vector{ComplexF64}
     # Lazily sized unscaled-product buffer, also used by scalar indexing.
@@ -1478,22 +1493,6 @@ mutable struct MLFMAWorkspace
     # Forward and adjoint matvecs reuse every buffer above.
     work_lock::ReentrantLock
 end
-
-MLFMAWorkspace(
-    agg::Vector{Vector{Matrix{ComplexF64}}},
-    incoming::Vector{Vector{Matrix{ComplexF64}}},
-    agg_disagg_scratch::Vector{DisaggFilterScratch},
-    disagg_disagg_scratch::Vector{DisaggFilterScratch},
-    interp_result::Vector{Matrix{ComplexF64}},
-    shifted_buf::Vector{Matrix{ComplexF64}},
-    filter_result::Vector{Matrix{ComplexF64}},
-    shift_phases::Vector{Matrix{ComplexF64}},
-    input_copy::Vector{ComplexF64},
-) = MLFMAWorkspace(
-    agg, incoming, agg_disagg_scratch, disagg_disagg_scratch,
-    interp_result, shifted_buf, filter_result, shift_phases, input_copy,
-    ComplexF64[], ReentrantLock(),
-)
 
 # Position 1–8 of a box in its parent, the column of `shift_phases`.
 @inline _child_position(box) =
@@ -1514,66 +1513,31 @@ end
 
 function _build_mlfma_workspace(octree::Octree, k::Float64,
                                  samplings::Vector{SphereSampling},
+                                 trans_factors::Vector{Dict{NTuple{3,Int},Vector{ComplexF64}}},
                                  agg_filters::Vector{Vector{Matrix{Float64}}},
-                                 disagg_filters::Vector{Vector{Matrix{Float64}}})
+                                 disagg_filters::Vector{Vector{Matrix{Float64}}},
+                                 Z_near::SparseMatrixCSC{ComplexF64,Int})
     nL = octree.nLevels
-
-    # Pre-allocate agg and incoming with correct sizes per level
-    agg = Vector{Vector{Matrix{ComplexF64}}}(undef, nL - 1)
-    incoming = Vector{Vector{Matrix{ComplexF64}}}(undef, nL - 1)
-    for idx in 1:(nL - 1)
-        level = idx + 1  # octree level
-        nboxes = length(octree.levels[level].boxes)
-        npts = samplings[idx].npts
-        agg[idx] = [zeros(ComplexF64, 4, npts) for _ in 1:nboxes]
-        incoming[idx] = [zeros(ComplexF64, 4, npts) for _ in 1:nboxes]
+    N = length(octree.perm)
+    patterns() = [[zeros(ComplexF64, 4, samplings[l - 1].npts) for _ in octree.levels[l].boxes]
+                  for l in 2:nL]
+    scratch, shift_phases = _TransitionScratch[], Matrix{ComplexF64}[]
+    for i in eachindex(agg_filters)
+        parent, child = samplings[i], samplings[i + 1]
+        push!(scratch, _TransitionScratch(
+            DisaggFilterScratch(child, parent, length(agg_filters[i]) - 1),
+            DisaggFilterScratch(parent, child, length(disagg_filters[i]) - 1),
+            zeros(ComplexF64, 4, parent.npts), zeros(ComplexF64, 4, child.npts)))
+        push!(shift_phases, _child_shift_phases(
+            parent, k, octree.levels[i + 2].edge_length))
     end
-
-    # Per-level-transition scratch for disagg filters
-    n_transitions = max(nL - 2, 0)  # number of level transitions (levels 2..nL-1)
-    agg_disagg_scratch = Vector{DisaggFilterScratch}(undef, n_transitions)
-    disagg_disagg_scratch = Vector{DisaggFilterScratch}(undef, n_transitions)
-    interp_result_vec = Vector{Matrix{ComplexF64}}(undef, n_transitions)
-    shifted_buf_vec = Vector{Matrix{ComplexF64}}(undef, n_transitions)
-    filter_result_vec = Vector{Matrix{ComplexF64}}(undef, n_transitions)
-    shift_phases = Vector{Matrix{ComplexF64}}(undef, n_transitions)
-
-    for i in 1:n_transitions
-        # interp_idx = i corresponds to l-1 where l goes from 2 to nL-1
-        # child_samp = samplings[i+1], parent_samp = samplings[i]
-        child_samp = samplings[i + 1]
-        parent_samp = samplings[i]
-
-        # Aggregation filters: child→parent
-        if i <= length(agg_filters)
-            M_eff_agg = length(agg_filters[i]) - 1
-        else
-            M_eff_agg = 0
-        end
-        agg_disagg_scratch[i] = DisaggFilterScratch(child_samp, parent_samp, M_eff_agg)
-
-        # Disaggregation filters: parent→child
-        if i <= length(disagg_filters)
-            M_eff_disagg = length(disagg_filters[i]) - 1
-        else
-            M_eff_disagg = 0
-        end
-        disagg_disagg_scratch[i] = DisaggFilterScratch(parent_samp, child_samp, M_eff_disagg)
-
-        # Interpolation result: (4, parent_npts) for aggregation
-        interp_result_vec[i] = zeros(ComplexF64, 4, parent_samp.npts)
-        # Shifted buffer: (4, parent_npts) for disaggregation
-        shifted_buf_vec[i] = zeros(ComplexF64, 4, parent_samp.npts)
-        # Filter result: (4, child_npts) for disaggregation
-        filter_result_vec[i] = zeros(ComplexF64, 4, child_samp.npts)
-        shift_phases[i] = _child_shift_phases(
-            parent_samp, k, octree.levels[i + 2].edge_length)
-    end
-
-    return MLFMAWorkspace(agg, incoming,
-                           agg_disagg_scratch, disagg_disagg_scratch,
-                           interp_result_vec, shifted_buf_vec, filter_result_vec,
-                           shift_phases, zeros(ComplexF64, length(octree.perm)))
+    return MLFMAWorkspace(
+        patterns(), patterns(),
+        [task == 1 ? scratch : _another_scratch.(scratch) for task in 1:_mlfma_tasks(N)],
+        shift_phases,
+        [build_translation_plan(octree.levels[l], trans_factors[l - 1]; adjoint=true)
+         for l in 2:nL],
+        LinearAlgebra.issymmetric(Z_near), zeros(ComplexF64, N), ComplexF64[], ReentrantLock())
 end
 
 # ─── MLFMAOperator ──────────────────────────────────────────────
@@ -1926,7 +1890,8 @@ function build_mlfma_operator(mesh::TriMesh, rwg::RWGData, k::Float64;
 
     prefactor = -k^2 * eta0 / (16π^2)
 
-    workspace = _build_mlfma_workspace(octree, k, samplings, agg_filters, disagg_filters)
+    workspace = _build_mlfma_workspace(
+        octree, k, samplings, trans_factors, agg_filters, disagg_filters, Z_near)
 
     return MLFMAOperator(octree, Z_near, k, eta0, prefactor,
                           samplings, trans_factors, trans_plans, bf_patterns,
@@ -1950,6 +1915,99 @@ function _apply_phase_shift!(data::Matrix{ComplexF64}, phases::Matrix{ComplexF64
             data[c, q] *= phase
         end
     end
+end
+
+# Call `work(b, scratch)` for the boxes b = 1:count. The tasks take turns with the
+# boxes, because these differ in their work. Each box has its own result, which
+# therefore does not depend on the number of tasks.
+function _foreach_box(work::F, workspace::MLFMAWorkspace, count::Int) where {F}
+    scratch = workspace.scratch
+    if length(scratch) == 1
+        for b in 1:count
+            work(b, scratch[1])
+        end
+    else
+        Threads.@threads for task in eachindex(scratch)
+            for b in task:length(scratch):count
+                work(b, scratch[task])
+            end
+        end
+    end
+    return nothing
+end
+
+# patterns = sum of the translated patterns of the boxes in the interaction lists.
+# `op` is `conj` for the adjoint product.
+function _translate_patterns!(patterns::Vector{Matrix{ComplexF64}},
+                              sources::Vector{Matrix{ComplexF64}}, plan::TranslationPlan,
+                              workspace::MLFMAWorkspace, op::F) where {F}
+    _foreach_box(workspace, length(patterns)) do b, _
+        pattern = fill!(patterns[b], zero(ComplexF64))
+        @inbounds for e in plan.offsets[b]:(plan.offsets[b + 1] - 1)
+            T, source = plan.T[e], sources[plan.src_idx[e]]
+            for q in axes(pattern, 2)
+                Tq = op(T[q])
+                for c in 1:4
+                    pattern[c, q] += Tq * source[c, q]
+                end
+            end
+        end
+    end
+    return nothing
+end
+
+# Patterns of the boxes of level `l` = sum of those of their children. The method
+# `resample!(parent, child, scratch)` changes the samples before the shift of the center.
+function _collect_children!(resample!::F, patterns, A::MLFMAOperator, l::Int) where {F}
+    parents, children = A.octree.levels[l].boxes, A.octree.levels[l + 1].boxes
+    phases = A.workspace.shift_phases[l - 1]
+    _foreach_box(A.workspace, length(parents)) do b, scratches
+        scratch = scratches[l - 1]
+        pattern = fill!(patterns[l - 1][b], zero(ComplexF64))
+        for c in parents[b].children
+            resample!(scratch.parent, patterns[l][c], scratch)
+            _apply_phase_shift!(scratch.parent, phases, _child_position(children[c]), false)
+            pattern .+= scratch.parent
+        end
+    end
+    return nothing
+end
+
+# Add the patterns of the boxes of level `l` to those of their children. The method
+# `resample!(child, parent, scratch)` changes the samples after the shift of the center.
+function _add_parents!(resample!::F, patterns, A::MLFMAOperator, l::Int) where {F}
+    children, phases = A.octree.levels[l + 1].boxes, A.workspace.shift_phases[l - 1]
+    _foreach_box(A.workspace, length(children)) do c, scratches
+        scratch = scratches[l - 1]
+        copyto!(scratch.parent, patterns[l - 1][children[c].parent])
+        _apply_phase_shift!(scratch.parent, phases, _child_position(children[c]), true)
+        resample!(scratch.child, scratch.parent, scratch)
+        patterns[l][c] .+= scratch.child
+    end
+    return nothing
+end
+
+# product = Zᵀ x, or Zᴴ x with `op = conj`. Each row is the product of one column.
+function _near_column_products!(product::Vector{ComplexF64}, Z::SparseMatrixCSC,
+                                x::AbstractVector, tasks::Int, op::F) where {F}
+    rows, values, N = rowvals(Z), nonzeros(Z), size(Z, 2)
+    function fill_rows!(range)
+        for n in range
+            total = zero(ComplexF64)
+            @inbounds for position in nzrange(Z, n)
+                total = muladd(op(values[position]), x[rows[position]], total)
+            end
+            product[n] = total
+        end
+    end
+    if tasks == 1
+        fill_rows!(1:N)
+    else
+        Threads.@threads for task in 1:tasks
+            fill_rows!(((task - 1) * N ÷ tasks + 1):(task * N ÷ tasks))
+        end
+    end
+    return product
 end
 
 # Levels above the coarsest translation transfer nothing between boxes.
@@ -2465,22 +2523,23 @@ function _mlfma_forward_product!(
     incoming = ws.incoming
 
     # 1. Near-field
-    mul!(product, A.Z_near, x,
-         one(ComplexF64), zero(ComplexF64))
+    if ws.symmetric_near
+        _near_column_products!(product, A.Z_near, x, length(ws.scratch), identity)
+    else
+        mul!(product, A.Z_near, x,
+             one(ComplexF64), zero(ComplexF64))
+    end
 
     coarsest = _coarsest_translation_level(A)
     coarsest <= nL || return product
 
     # 2. Aggregation at leaf level
-    leaf_level = A.octree.levels[nL]
+    boxes, perm = A.octree.levels[nL].boxes, A.octree.perm
     leaf_samp = A.samplings[nL - 1]
-
-    # Zero leaf agg buffers and aggregate
-    for (bi, box) in enumerate(leaf_level.boxes)
-        a = agg[nL - 1][bi]
-        fill!(a, zero(ComplexF64))
-        for n_perm in box.bf_range
-            n = A.octree.perm[n_perm]
+    _foreach_box(ws, length(boxes)) do b, _
+        a = fill!(agg[nL - 1][b], zero(ComplexF64))
+        for n_perm in boxes[b].bf_range
+            n = perm[n_perm]
             xn = x[n]
             if abs(xn) > 0
                 @inbounds for q in 1:leaf_samp.npts
@@ -2492,105 +2551,31 @@ function _mlfma_forward_product!(
         end
     end
 
-    # Bottom-up aggregation: spectral filter, then phase shift
+    # Bottom-up aggregation: spectral interpolation, then phase shift
     for l in (nL - 1):-1:coarsest
-        parent_level = A.octree.levels[l]
-        child_level = A.octree.levels[l + 1]
-        nboxes_p = length(parent_level.boxes)
-        interp_idx = l - 1
-
-        # Zero parent agg buffers
-        for bi in 1:nboxes_p
-            fill!(agg[l - 1][bi], zero(ComplexF64))
-        end
-
-        for (ci, cbox) in enumerate(child_level.boxes)
-            pid = cbox.parent
-            pid > 0 || continue
-
-            # Step 1: Spectral interpolation from child to parent sampling
-            interp_buf = ws.interp_result[interp_idx]
-            if !isempty(A.agg_filters) && interp_idx <= length(A.agg_filters)
-                _apply_disagg_filter!(interp_buf, agg[l][ci],
-                                       A.agg_filters[interp_idx],
-                                       ws.agg_disagg_scratch[interp_idx])
-            else
-                copyto!(interp_buf, agg[l][ci])
-            end
-
-            # Step 2: Phase shift child → parent center (at parent sampling)
-            _apply_phase_shift!(interp_buf, ws.shift_phases[interp_idx],
-                                _child_position(cbox), false)
-
-            agg[l - 1][pid] .+= interp_buf
+        _collect_children!(agg, A, l) do parent, child, scratch
+            _apply_disagg_filter!(parent, child, A.agg_filters[l - 1], scratch.to_parent)
         end
     end
 
     # 3. Translation at each level
     for l in coarsest:nL
-        level = A.octree.levels[l]
-        samp = A.samplings[l - 1]
-        nboxes = length(level.boxes)
-
-        # Zero incoming buffers
-        for bi in 1:nboxes
-            fill!(incoming[l - 1][bi], zero(ComplexF64))
-        end
-
-        # Flattened translation schedule: indexes precomputed T-vector
-        # references directly instead of hashing a relative-position tuple.
-        plan = A.trans_plans[l - 1]
-        for bi in 1:nboxes
-            dst = incoming[l - 1][bi]
-            @inbounds for e in plan.offsets[bi]:(plan.offsets[bi + 1] - 1)
-                T = plan.T[e]
-                src = agg[l - 1][plan.src_idx[e]]
-                for q in 1:samp.npts
-                    Tq = T[q]
-                    for c in 1:4
-                        dst[c, q] += Tq * src[c, q]
-                    end
-                end
-            end
-        end
+        _translate_patterns!(incoming[l - 1], agg[l - 1], A.trans_plans[l - 1], ws, identity)
     end
 
-    # 4. Disaggregation (top-down): phase shift first, then spectral filter
+    # 4. Disaggregation (top-down): phase shift first, then band-limiting filter
     for l in coarsest:nL-1
-        child_level = A.octree.levels[l + 1]
-        interp_idx = l - 1
-
-        for (ci, cbox) in enumerate(child_level.boxes)
-            pid = cbox.parent
-            pid > 0 || continue
-
-            # Step 1: Phase shift parent → child center (at parent sampling)
-            shifted = ws.shifted_buf[interp_idx]
-            copyto!(shifted, incoming[l - 1][pid])
-            _apply_phase_shift!(shifted, ws.shift_phases[interp_idx],
-                                _child_position(cbox), true)
-
-            # Step 2: Spectral filter from parent to child sampling (band-limiting)
-            if !isempty(A.disagg_filters) && interp_idx <= length(A.disagg_filters)
-                filtered = ws.filter_result[interp_idx]
-                _apply_disagg_filter!(filtered, shifted,
-                                       A.disagg_filters[interp_idx],
-                                       ws.disagg_disagg_scratch[interp_idx])
-            else
-                filtered = shifted
-            end
-
-            # Child level l+1 → incoming index l (since incoming[j] ↔ level j+1)
-            incoming[l][ci] .+= filtered
+        _add_parents!(incoming, A, l) do child, parent, scratch
+            _apply_disagg_filter!(child, parent, A.disagg_filters[l - 1], scratch.to_child)
         end
     end
 
     # 5. Disaggregate to BFs at leaf level
-    for (bi, box) in enumerate(leaf_level.boxes)
-        for n_perm in box.bf_range
-            n = A.octree.perm[n_perm]
+    _foreach_box(ws, length(boxes)) do b, _
+        inc = incoming[nL - 1][b]
+        for n_perm in boxes[b].bf_range
+            n = perm[n_perm]
             val = zero(ComplexF64)
-            inc = incoming[nL - 1][bi]
             @inbounds for q in 1:leaf_samp.npts
                 dot4 = zero(ComplexF64)
                 for c in 1:3
@@ -2725,46 +2710,35 @@ end
 
 function _mlfma_adjoint_product!(
         product::Vector{ComplexF64},
-        A::MLFMAAdjointOperator,
+        A_adj::MLFMAAdjointOperator,
         x::AbstractVector)
-    nL = A.op.octree.nLevels
-    ws = A.op.workspace
+    A = A_adj.op
+    nL = A.octree.nLevels
+    ws = A.workspace
     agg = ws.agg
     incoming = ws.incoming
 
     # Near-field adjoint
-    mul!(product, adjoint(A.op.Z_near), x,
-         one(ComplexF64), zero(ComplexF64))
+    _near_column_products!(product, A.Z_near, x, length(ws.scratch), conj)
 
-    coarsest = _coarsest_translation_level(A.op)
+    coarsest = _coarsest_translation_level(A)
     coarsest <= nL || return product
 
-    leaf_level = A.op.octree.levels[nL]
-    leaf_samp = A.op.samplings[nL - 1]
-
-    # Clear all far-field adjoint buffers before accumulating cotangents.
-    for idx in (coarsest - 1):(nL - 1)
-        for bi in eachindex(agg[idx])
-            fill!(agg[idx][bi], zero(ComplexF64))
-        end
-        for bi in eachindex(incoming[idx])
-            fill!(incoming[idx][bi], zero(ComplexF64))
-        end
-    end
-
     # Adjoint of the final leaf disaggregation in the forward matvec.
-    for (bi, box) in enumerate(leaf_level.boxes)
-        inc_adj = incoming[nL - 1][bi]
-        for n_perm in box.bf_range
-            n = A.op.octree.perm[n_perm]
+    boxes, perm = A.octree.levels[nL].boxes, A.octree.perm
+    leaf_samp = A.samplings[nL - 1]
+    _foreach_box(ws, length(boxes)) do b, _
+        inc_adj = fill!(incoming[nL - 1][b], zero(ComplexF64))
+        for n_perm in boxes[b].bf_range
+            n = perm[n_perm]
             xn = x[n]
             if abs(xn) > 0
                 @inbounds for q in 1:leaf_samp.npts
                     weighted = leaf_samp.weights[q] * xn
                     for c in 1:3
-                        inc_adj[c, q] += weighted * A.op.rx_patterns[c, q, n]
+                        inc_adj[c, q] += weighted * A.rx_patterns[c, q, n]
                     end
-                    inc_adj[4, q] -= weighted * A.op.rx_patterns[4, q, n]
+                    inc_adj[4, q] -= weighted * A.rx_patterns[4, q, n]
                 end
             end
         end
@@ -2773,94 +2747,39 @@ function _mlfma_adjoint_product!(
     # Reverse of top-down disaggregation: child incoming cotangents accumulate
     # into parent incoming cotangents.
     for l in (nL - 1):-1:coarsest
-        child_level = A.op.octree.levels[l + 1]
-        interp_idx = l - 1
-
-        for (ci, cbox) in enumerate(child_level.boxes)
-            pid = cbox.parent
-            pid > 0 || continue
-
-            shifted = ws.shifted_buf[interp_idx]
-            if !isempty(A.op.disagg_filters) && interp_idx <= length(A.op.disagg_filters)
-                _apply_disagg_filter_adjoint!(shifted, incoming[l][ci],
-                                              A.op.disagg_filters[interp_idx],
-                                              ws.disagg_disagg_scratch[interp_idx])
-            else
-                copyto!(shifted, incoming[l][ci])
-            end
-
-            _apply_phase_shift!(shifted, ws.shift_phases[interp_idx],
-                                _child_position(cbox), false)
-
-            incoming[l - 1][pid] .+= shifted
+        _collect_children!(incoming, A, l) do parent, child, scratch
+            _apply_disagg_filter_adjoint!(
+                parent, child, A.disagg_filters[l - 1], scratch.to_child)
         end
     end
 
-    # Reverse of translation: destination incoming cotangents accumulate into
-    # source aggregation cotangents.
+    # Reverse of translation: each aggregation cotangent collects the incoming
+    # cotangents of the boxes that its box sends to.
     for l in coarsest:nL
-        level = A.op.octree.levels[l]
-        samp = A.op.samplings[l - 1]
-        nboxes = length(level.boxes)
-
-        # Flattened translation schedule (same plan as the forward matvec);
-        # indexes precomputed T-vector references directly.
-        plan = A.op.trans_plans[l - 1]
-        for bi in 1:nboxes
-            dst_adj = incoming[l - 1][bi]
-            @inbounds for e in plan.offsets[bi]:(plan.offsets[bi + 1] - 1)
-                T = plan.T[e]
-                src_adj = agg[l - 1][plan.src_idx[e]]
-                for q in 1:samp.npts
-                    Tq = conj(T[q])  # conjugate for adjoint
-                    for c in 1:4
-                        src_adj[c, q] += Tq * dst_adj[c, q]
-                    end
-                end
-            end
-        end
+        _translate_patterns!(agg[l - 1], incoming[l - 1], ws.adjoint_plans[l - 1], ws, conj)
     end
 
     # Reverse of bottom-up aggregation: parent aggregation cotangents accumulate
     # into child aggregation cotangents.
     for l in coarsest:nL-1
-        child_level = A.op.octree.levels[l + 1]
-        interp_idx = l - 1
-
-        for (ci, cbox) in enumerate(child_level.boxes)
-            pid = cbox.parent
-            pid > 0 || continue
-
-            shifted = ws.shifted_buf[interp_idx]
-            copyto!(shifted, agg[l - 1][pid])
-            _apply_phase_shift!(shifted, ws.shift_phases[interp_idx],
-                                _child_position(cbox), true)
-
-            if !isempty(A.op.agg_filters) && interp_idx <= length(A.op.agg_filters)
-                filtered = ws.filter_result[interp_idx]
-                _apply_disagg_filter_adjoint!(filtered, shifted,
-                                              A.op.agg_filters[interp_idx],
-                                              ws.agg_disagg_scratch[interp_idx])
-            else
-                filtered = shifted
-            end
-
-            agg[l][ci] .+= filtered
+        _add_parents!(agg, A, l) do child, parent, scratch
+            _apply_disagg_filter_adjoint!(
+                child, parent, A.agg_filters[l - 1], scratch.to_parent)
         end
     end
 
     # Adjoint of the initial leaf aggregation in the forward matvec.
-    for (bi, box) in enumerate(leaf_level.boxes)
-        for n_perm in box.bf_range
-            n = A.op.octree.perm[n_perm]
+    _foreach_box(ws, length(boxes)) do b, _
+        a_adj = agg[nL - 1][b]
+        for n_perm in boxes[b].bf_range
+            n = perm[n_perm]
             val = zero(ComplexF64)
-            a_adj = agg[nL - 1][bi]
             @inbounds for q in 1:leaf_samp.npts
                 for c in 1:4
-                    val += conj(A.op.bf_patterns[c, q, n]) * a_adj[c, q]
+                    val += conj(A.bf_patterns[c, q, n]) * a_adj[c, q]
                 end
             end
-            product[n] += conj(A.op.prefactor) * val
+            product[n] += conj(A.prefactor) * val
         end
     end
 

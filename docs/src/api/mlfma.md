@@ -103,7 +103,9 @@ end
 **Supported operations:**
 
 - `size(A)` returns `(N, N)`
-- `A * x` and `mul!(y, A, x)` compute the MLFMA matvec in O(N log N)
+- `A * x` and `mul!(y, A, x)` compute the MLFMA matvec in O(N log N). With more than
+  1000 unknowns, this and the near-field assembly use all threads of Julia. The result
+  does not depend on their number.
 - `adjoint(A)` returns an `MLFMAAdjointOperator`
 - `A[i, j]` evaluates the complete near- and far-field operator entry
 
