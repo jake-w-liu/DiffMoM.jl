@@ -363,7 +363,12 @@ end
         @test down.problem.stack.layers[2].thickness≈20e-6
         write(path,replace(tmm,".02 2\nBOX"=>".02 3\nBOX"))
         @test_throws ArgumentError sonnet_planar_problem(read_sonnet_project(path);_materials=true)
+        # The added via lies on one side of the centre line. With symmetry it would
+        # get a mirror image.
         base=read_sonnet_project(fixture);box=copy(base.box);box[1]="2"
+        base=SonnetProject(base.source,base.units,base.length_scale,base.frequency_scale,
+            base.box,base.layers,base.metals,base.top,base.bottom,base.polygons,base.ports,
+            base.variables,base.components,base.sweeps,filter(r->r.tokens!=["SYM"],base.records))
         rows=deepcopy(base.layers);rows[2][1]=".2";push!(rows,copy(rows[2]));rows[3][1]=".3"
         via=SonnetPolygon(:via,0,-1,99,[.002 .003 .003 .002;.005 .005 .006 .006],
             "GND","","",["RING","NOCOVERS"])

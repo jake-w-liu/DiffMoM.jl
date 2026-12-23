@@ -1567,6 +1567,7 @@ end
     for (interface, cover) in ((0, "bottom"), (L, "top"))
         on_cover = sheet_level(interface, 8, 6)
         rasterize_rect!(on_cover, grid, 0.0, 3e-3, 1e-3, 5e-3)
+        on_cover.connect_west[2:3] .= true
         @test_throws "the perfectly conducting $cover cover" build_planar_problem(stack, grid,
             [on_cover], PlanarPort[PlanarPort(1, :west, 2:3, 50.0)])
     end
