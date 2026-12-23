@@ -257,8 +257,9 @@ the declared length: that of the plane, or the calibration length of
 0.35 rad, but is not longer than three cross-sections of the box, where the
 fields of its two ends have decayed. `-d` removes
 every wall launch even without `DRP` records (Lite de-embeds `nodrp`
-identically). Ports that share a number, or carry it with a minus sign, are
-de-embedded one by one, each with its own strip, metal and plane, and joined
+identically). Ports of one number on adjacent cells of a wall are one port
+with one strip. Other ports that share a number, or carry it with a minus sign,
+are de-embedded one by one, each with its own strip, metal and plane, and joined
 afterwards; a user `calibration`, which has one entry per number, is refused
 for them. Every strip is characterized alone, so the coupling between close
 feeds on one wall is not removed. `FIX` unrolls the declared length and keeps the native
@@ -1819,6 +1820,8 @@ ladder remain open.
 | Feed standards of the left and right walls with the conjugate surface impedance of their metal / de-embedding | the archived `cup_response.log` prints `Eeff` 2.601−1.601j and `Z0` 203.97−57.74j Ω for a strip with skin effect at 1 GHz; ours had −0.604−1.604j and 90.2−130.3j Ω, as the inductive part of the metal counted as capacitive. With a plane 3 mm from the wall `S` was off by 0.092 at 3 GHz for a strip of 100 pH/sq and by 4e-4 for a copper strip; strips at the top and bottom walls were right | the standards carry the impedance itself: 2.604−1.604j and 203.7−57.7j Ω, and a line gives the same `S` along x and along y to 1e-9 |
 | Feed standards of up to 512 and 1024 cells at low frequency / speed and memory | without a declared length the standards had 0.35 rad: at 1 GHz the port of the archived `native_cup_junction` project (38 unknowns) was calibrated with lines of 334 and 668 cells and needed 184 MB, at 1 MHz the calibrated solve took 23 s | the standards are not longer than three cross-sections of the box, where the fields of their two ends have decayed: 60 and 120 cells, less than 8 MB and 0.4 s; `S` changed by at most 1.4e-9 in eight projects from 1 MHz to 1 GHz with closed, open and magnetic covers, a tall box, lossy metal and strips off the centre |
 | Junctions of a ± pair of co-calibrated ports taken off after the pair was joined / de-embedding | a second co-calibrated port in the archived `native_cup_junction` project, numbered −1: at 1 GHz the pair had an input admittance of −4.6 µS, against 30.5 µS for three separate numbers joined afterwards (`S` off by 0.004), while the raw output was right; for two members on one pad the coupling between their junctions also had the wrong sign | the junctions come off at the single members, before terminals are joined; equal numbers and ± pairs, also together with a wall port, agree with the separately numbered network to 1e-13 |
+| Symmetry record (`SYM`) ignored / geometry | a project that holds the upper half only was solved as drawn: eight small circuits differed from the native program by 0.25 to 0.58 in `S`, and the installed `uwb_ringres_filter` example has another lower half than the native program uses | what lies above the centre line is mirrored before the solve, with its ports and reference planes; half drawings, polygons across the line, ports without a counterpart, combs, rings, an odd number of rows and de-embedding with fixed and linked planes agree with em 18.53-Lite within 0.009 and with the complete drawing within 1e-10 |
+| Two polygons side by side on a wall, each with a port of the same number, had two feeds / de-embedding | a line drawn as two halves differed from the native program by 0.012, the same line drawn as one polygon by 0.0026; the native program gives both the same `S` | ports of one number on adjacent cells are one port with one feed; both drawings agree within 1e-10 |
 
 ## Completion gates
 

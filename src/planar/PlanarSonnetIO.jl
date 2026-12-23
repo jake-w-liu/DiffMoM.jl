@@ -2377,8 +2377,11 @@ function _sonnet_via_endpoint_plane(p::SonnetProject,q::SonnetPolygon,
     z_other>z_e ? maximum(faces) : minimum(faces)
 end
 
+include("PlanarSonnetSymmetry.jl")
+
 function _sonnet_thick_geometry(p::SonnetProject,freq,variables;
         max_bytes::Integer=_default_max_dense_payload_bytes())
+    p=_sonnet_symmetric_geometry(p,freq,variables)
     any(q->q.kind===:sheet && 0<=q.material<length(p.metals) &&
         p.metals[q.material+1][3]=="TMM",p.polygons) || return p
     stack_workspace=_checked_payload_sum("native TMM stack preflight",
@@ -2752,6 +2755,32 @@ function _sonnet_stack_geometry(p::SonnetProject,freq::Real,grid,variables;
 end
 
 include("PlanarSonnetRasterResources.jl")
+
+# Wall ports of one number on adjacent cells are one port with one feed line, as if
+# a single polygon carried them.
+function _sonnet_join_wall_ports(ports,numbers,z0,weights,planes)
+    kept=Int[];joined=copy(ports)
+    plane(i)=haskey(planes,i) ? planes[i][(:mode,:length,:calibration)] : nothing
+    for i in sortperm(ports;by=port->first(port.cells))
+        port=ports[i]
+        n=port.wall in (:west,:east,:south,:north) ? findfirst(kept) do k
+            other=joined[k]
+            numbers[k]==numbers[i] && z0[k]==z0[i] && plane(k)==plane(i) &&
+                all(name->getfield(port,name)==getfield(other,name),(:level,:wall,:polarity)) &&
+                first(port.cells)<=last(other.cells)+1
+        end : nothing
+        if n===nothing
+            push!(kept,i)
+        else
+            other=joined[kept[n]]
+            joined[kept[n]]=PlanarPort(other.level,other.wall,
+                first(other.cells):max(last(port.cells),last(other.cells)),other.z0;polarity=other.polarity)
+        end
+    end
+    sort!(kept)
+    return joined[kept],numbers[kept],z0[kept],weights[kept],
+        Dict{Int,NamedTuple}(n=>planes[k] for (n,k) in enumerate(kept) if haskey(planes,k))
+end
 
 """Lower supported native geometry to the raw-gap planar solver.
 `grid=(nx,ny)` explicitly changes raster resolution from the native BOX grid.
@@ -3249,6 +3278,8 @@ function sonnet_planar_problem(p::SonnetProject;freq::Real=1e9,grid=nothing,
         push!(port_weights,1.)
         drp_spec!==nothing && (port_drp[length(ports)]=drp_spec)
     end
+    ports,numbers,port_z0,port_weights,port_drp=
+        _sonnet_join_wall_ports(ports,numbers,port_z0,port_weights,port_drp)
     order=sortperm(numbers); ports=ports[order]; numbers=numbers[order]; port_z0=port_z0[order]
     port_weights=port_weights[order]
     feed_drp=[get(port_drp,i,nothing) for i in order]

@@ -34,6 +34,25 @@ of its magnitude. Zero/nonfinite inputs reject. `log` is unsupported native
 syntax and rejects; the engine's warned zero fallback is preserved as failure
 evidence rather than treated as a physical material definition.
 
+## Symmetry
+
+With symmetry switched on (the `SYM` record), the native program ignores
+everything below the centre line of the box and mirrors there what lies above
+it, so a file may hold the upper half only. The solvers here need both halves.
+They add the missing parts first, by the rules of the native program:
+
+- A polygon across the centre line is cut there, and its upper part is mirrored.
+- A port above the line without a counterpart below it gets one with the same
+  number. A port below the line without a counterpart above it is an error.
+- The reference plane of the top wall holds for the bottom wall, too. The plane
+  of the bottom wall is ignored.
+
+A project that holds both halves is solved as it is. The matrix is not reduced,
+so symmetry saves neither memory nor time here. A project with components, or
+with co-calibrated ports beside the centre line, must hold both halves.
+Dielectric bricks are mirrored like metal. That could not be compared, as the
+free version of the native program does not accept bricks.
+
 ## Material expressions
 
 The bounded native grammar preserves parentheses and native left association

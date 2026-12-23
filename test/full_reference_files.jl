@@ -81,6 +81,7 @@ const FULL_REFERENCE_BEFORE_CORE = [
     "test_planar_sonnet_scalar_precision.jl",
     "test_planar_sonnet_scalar_alias_integrity.jl",
     "test_planar_sonnet_scalar_math.jl",
+    "test_planar_sonnet_symmetry.jl",
     "test_planar_sonnet_geometry_variables.jl",
     "test_planar_sonnet_scaled_geometry_variables.jl",
     "test_planar_sonnet_scaled_mixed_reference.jl",
