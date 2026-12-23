@@ -247,6 +247,8 @@ end
         @test minimum(abs, dense) < 2.0^-140 < 1e-30 * maximum(abs, dense)
         noise = randn(Xoshiro(44), ComplexF64, edges.nedges)
         fading = noise .* exp.(-range(0, 600, length=edges.nedges))
+        # With forced bounds checks the pairs of neighbours allocate as well.
+        neighbours = product_bytes(matrixfree_efie_operator(strip, edges, 2.0pi), noise)
         for (operator, error) in (
                 (matrixfree_efie_operator(strip, edges, lossy), 1e-13),
                 (build_aca_operator(strip, edges, lossy; leaf_size=8), 1e-6))
@@ -254,7 +256,7 @@ end
                 input in (noise, fading)
 
                 @test norm(A * input - Z * input) <= error * norm(Z * input)
-                @test product_bytes(A, input) <= EXTRA_BYTES
+                @test product_bytes(A, input) <= neighbours + EXTRA_BYTES
             end
         end
     end

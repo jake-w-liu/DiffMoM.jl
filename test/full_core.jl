@@ -4055,7 +4055,9 @@ nearfield_tiny_result = compute_nearfield(
     nearfield_tiny_mesh, nearfield_tiny_rwg, ComplexF64[1],
     nearfield_tiny_length * nearfield_unit_point, 1.0;
     quad_order=3, eta0=1.0, check_surface=false, surface_tol=0.0)
-@test nearfield_tiny_result == nearfield_tiny_reference
+# The real part, far below the smallest normal number, is rounded differently.
+@test norm(nearfield_tiny_result - nearfield_tiny_reference) <=
+      eps(Float64) * norm(nearfield_tiny_reference)
 
 # The same exact scaling identity must also hold in the standard-quadrature
 # branch.  There the unweighted O(1/R²) Green gradient is outside Float64 even
