@@ -30,10 +30,13 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          grep -oE '\[rerun [0-9]+\]' <<< "$MESSAGE" | tr -dc '0-9\n' | while read -r id; do
+          # A message may also mention the keyword without a number.
+          numbers=$(grep -oE '\[rerun [0-9]+\]' <<< "$MESSAGE" | tr -dc '0-9\n' || true)
+          for id in $numbers; do
             gh api --method POST "repos/$REPO/actions/runs/$id/rerun"
             echo "Run $id starts again."
           done
+          if [ -z "$numbers" ]; then echo "The message names no run."; fi
 
   restart:
     name: Restart jobs that never got a machine
