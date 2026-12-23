@@ -27,6 +27,7 @@ const _NONPUBLIC_QUALIFIED_ACCESS_ALLOWLIST = (
     :RefValue, :StreamReader, :UMFPACK, :XMLError, :checked_add, :checked_mul,
     :decompose, :gecon!, :mightalias, :promote_op, :setindex, :symbolic,
 )
+const _PUBLIC_SINCE_JULIA_1_14 = (:AbstractSparseMatrixCSC, :decompose)
 
 @test check_no_implicit_imports(DiffMoM) === nothing
 @test check_no_stale_explicit_imports(DiffMoM) === nothing
@@ -43,7 +44,8 @@ nonpublic_qualified_accesses = Set(
     for access in accesses
     if !access.public_access
 )
-@test nonpublic_qualified_accesses == Set(_NONPUBLIC_QUALIFIED_ACCESS_ALLOWLIST)
+@test nonpublic_qualified_accesses == setdiff(Set(_NONPUBLIC_QUALIFIED_ACCESS_ALLOWLIST),
+    VERSION >= v"1.14-" ? _PUBLIC_SINCE_JULIA_1_14 : ())
 @test Docs.undocumented_names(DiffMoM) == [:DiffMoM]
 # A docstring belongs to the definition right below it. A helper that is written
 # between the two takes the text away from the public function.

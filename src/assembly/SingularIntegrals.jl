@@ -719,11 +719,14 @@ const _CLOSE_CELL_RULES = map(tri_quad_rule, (7, 28, 112))
 # ∫∫ [conj(f)⋅g - conj(∇⋅f) (∇⋅g)/k²] G from these eight integrals `M`, the values of
 # `f` at r0 and of `g` at s0, and the two divergences. The terms are ordered so that
 # an exchange of the triangles and of two real functions does not change any bit.
+# `dot(f, g)` is written out: it permits fused operations, and Julia 1.14 uses them in
+# some of the loops that this function is inlined into and not in others.
 @inline function _moment_entry(M::SVector{8}, f, g, div_f, div_g, inv_k2)
     half_f, half_g = conj(div_f) / 2, div_g / 2
     affine = half_f * (M[2] * g[1] + M[3] * g[2] + M[4] * g[3]) +
              half_g * (M[5] * conj(f[1]) + M[6] * conj(f[2]) + M[7] * conj(f[3]))
-    return (dot(f, g) * M[1] + affine) + (half_f * half_g) * (M[8] - 4 * inv_k2 * M[1])
+    product = conj(f[1]) * g[1] + conj(f[2]) * g[2] + conj(f[3]) * g[3]
+    return (product * M[1] + affine) + (half_f * half_g) * (M[8] - 4 * inv_k2 * M[1])
 end
 
 # The eight integrals of the kernel `green` with a product rule. `shift` moves the
