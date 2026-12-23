@@ -183,7 +183,7 @@ Assembly is O(N^2) in both time and memory. Each entry `Z[m,n]` involves a doubl
 | `mesh_precheck` | `Bool` | `true` | Run mesh quality checks before assembly. Disable only for performance when you are certain the mesh is valid. |
 | `allow_boundary` | `Bool` | `true` | Allow boundary edges during precheck. |
 | `require_closed` | `Bool` | `false` | Require closed surface during precheck. |
-| `area_tol_rel` | `Float64` | `1e-12` | Relative tolerance for degenerate triangle detection. |
+| `area_tol_rel` | `Real` | `1e-12` | Relative tolerance for degenerate triangle detection. |
 | `max_output_bytes` | `Integer` | `Sys.free_memory()` | Raw-payload ceiling for the returned dense matrix, enforced before mesh/cache work. Use a matrix-free operator when exceeded. |
 | `max_cache_bytes` | `Integer` | `Sys.free_memory()` | Estimated peak storage for EFIE quadrature, panel bounds, RWG values and adjacency data. |
 | `max_adjacency_pairs` | `Integer` | `20_000_000` | Maximum edge-derived triangle-pair records before deduplication. |
@@ -445,13 +445,13 @@ For `solver=:direct`, `Z` must be a dense `Matrix` (an error is raised otherwise
 | `solver` | `Symbol` | `:direct` | **`:direct`**: verified dense factorization with automatic equilibration and a high-precision fallback for exceptional ranges. **`:gmres`**: iterative GMRES for dense or matrix-free operators. Choose from measured memory, factorization cost, iteration count, and true residual on the target problem. |
 | `preconditioner` | `Nothing` or `AbstractPreconditionerData` | `nothing` | Near-field preconditioner for GMRES. Ignored when `solver=:direct`. Build with `build_nearfield_preconditioner`. |
 | `gmres_precond_side` | `Symbol` | `:left` | `:left` or `:right` preconditioner application side (forwarded to `solve_gmres` as `precond_side`). |
-| `gmres_tol` | `Float64` | `1e-8` | Relative convergence tolerance for GMRES, positive and below 1. Select it from the required true residual and observable accuracy; a smaller value can require more iterations. |
+| `gmres_tol` | `Real` | `1e-8` | Relative convergence tolerance for GMRES, positive and below 1. Select it from the required true residual and observable accuracy; a smaller value can require more iterations. |
 | `gmres_maxiter` | `Int` | `200` | Maximum GMRES iterations. Increase it only after inspecting convergence history, preconditioner quality, and the checked true residual. |
 | `gmres_memory` | `Int` | `20` | GMRES restart length / Krylov memory (forwarded to `solve_gmres` as `memory`). |
 | `verbose_gmres` | `Bool` | `false` | Print GMRES convergence information (iteration count, residual). |
 | `check_gmres_convergence` | `Bool` | `true` | If `true`, throw a `GMRESConvergenceError` when GMRES returns an unconverged solve. |
 | `check_true_residual` | `Bool` | `true` | Verify the true relative residual without an absolute denominator floor. |
-| `true_residual_factor` | `Float64` | `100.0` | Allowed true-residual multiple of `gmres_tol` (only used when `check_true_residual=true`). |
+| `true_residual_factor` | `Real` | `100.0` | Allowed true-residual multiple of `gmres_tol` (only used when `check_true_residual=true`). |
 | `max_true_residual_exact_terms` | `Integer` | `2_000_000` | Work limit of one residual check: the number of matrix terms it may evaluate in extended precision. A higher limit does not relax the check. |
 
 **Returns:** `Vector{ComplexF64}` solution `I` (surface current coefficients).
@@ -490,14 +490,14 @@ Solve `Z * x = rhs` using GMRES from Krylov.jl, with optional near-field precond
 | `rhs` | `Vector{ComplexF64}` | -- | Right-hand side. |
 | `preconditioner` | `Nothing` or `AbstractPreconditionerData` | `nothing` | Near-field preconditioner. When provided, applies `Z_nf^{-1}` as a preconditioner to reduce GMRES iterations. |
 | `precond_side` | `Symbol` | `:left` | `:left` or `:right` preconditioning. The side changes the residual minimized by GMRES and can change convergence; compare the checked true residual on the target system. |
-| `tol` | `Float64` | `1e-8` | Relative convergence tolerance. |
+| `tol` | `Real` | `1e-8` | Relative convergence tolerance. |
 | `maxiter` | `Int` | `200` | Maximum GMRES iterations. |
 | `memory` | `Int` | `20` | GMRES restart length (number of Krylov vectors stored). Larger values may improve convergence for difficult problems at the cost of O(N * memory) storage. |
 | `max_workspace_bytes` | `Integer` | `536_870_912` | Maximum raw payload of the Krylov vectors and Hessenberg/rotation workspace, checked before Krylov allocation. |
 | `verbose` | `Bool` | `false` | Print convergence info. |
 | `check_gmres_convergence` | `Bool` | `true` | Reject an unconverged, inconsistent, or non-finite result. Set to `false` only to inspect a partial iterate and its stats. |
 | `check_true_residual` | `Bool` | `true` | Verify `norm(Z*x-rhs)/norm(rhs)` against the unpreconditioned operator. Disable this as well as the convergence check only when deliberately retrieving a partial iterate. |
-| `true_residual_factor` | `Float64` | `100.0` | Maximum allowed true residual as a multiple of `tol` when `check_true_residual=true`. |
+| `true_residual_factor` | `Real` | `100.0` | Maximum allowed true residual as a multiple of `tol` when `check_true_residual=true`. |
 | `max_true_residual_exact_terms` | `Integer` | `2_000_000` | Work limit of one residual check: the number of matrix terms it may evaluate in extended precision. A higher limit does not relax the check. |
 
 **Returns:** Tuple `(x, stats)` where `x` is the verified solution and `stats` is the Krylov.jl convergence info. `stats.niter` is the number of iterations, and `stats.residuals ./ stats.residuals[1]` is the convergence history. These relative residuals belong to the preconditioned system if the preconditioner is on the left side.
@@ -545,10 +545,10 @@ Build a preconditioner by extracting near-field entries from a pre-assembled den
 | `Z` | `Matrix{<:Number}` | -- | The full N x N MoM matrix. |
 | `mesh` | `TriMesh` | -- | Triangle mesh. |
 | `rwg` | `RWGData` | -- | RWG basis data. |
-| `cutoff` | `Float64` | -- | Nonnegative distance cutoff in meters. Select it with a storage/convergence sweep for the target problem. |
+| `cutoff` | `Real` | -- | Nonnegative distance cutoff in meters. Select it with a storage/convergence sweep for the target problem. |
 | `neighbor_search` | `Symbol` | `:spatial` | **`:spatial`** (default): O(N) spatial hashing for neighbor finding. **`:bruteforce`**: O(N^2) all-pairs reference mode. Use `:bruteforce` only for testing/validation. |
 | `factorization` | `Symbol` | `:lu` | **`:lu`** (default): Sparse LU factorization. Returns `NearFieldPreconditionerData`. **`:ilu`**: Incomplete LU with drop tolerance `ilu_tau`. Returns `ILUPreconditionerData`. **`:diag`**: Jacobi/diagonal preconditioner (only retains `Z[i,i]`). Entries smaller than `1e-10` times the largest diagonal magnitude are regularized at that relative floor; an all-zero diagonal is rejected. Returns `DiagonalPreconditionerData`. |
-| `ilu_tau` | `Float64` | `1e-3` | Relative drop tolerance for ILU factorization (only used when `factorization=:ilu`). |
+| `ilu_tau` | `Real` | `1e-3` | Relative drop tolerance for ILU factorization (only used when `factorization=:ilu`). |
 
 **Returns:** `NearFieldPreconditionerData` (for `:lu`), `ILUPreconditionerData` (for `:ilu`), or `DiagonalPreconditionerData` (for `:diag`).
 
@@ -577,7 +577,7 @@ Build the preconditioner directly from a matrix-free EFIE operator without alloc
 | Parameter | Type | Default | Description |
 |-----------|------|---------|-------------|
 | `A` | `MatrixFreeEFIEOperator` | -- | Matrix-free EFIE operator from `matrixfree_efie_operator`. |
-| `cutoff` | `Float64` | -- | Distance cutoff in meters. |
+| `cutoff` | `Real` | -- | Distance cutoff in meters. |
 | `neighbor_search` | `Symbol` | `:spatial` | Neighbor search method. |
 | `factorization` | `Symbol` | `:lu` | Factorization type. |
 | `max_green_cache_bytes` | `Integer` | `268_435_456` | Maximum memory for the retained integrals of triangle pairs, 128 bytes each. Pairs beyond the limit are evaluated again for each entry that needs them. |
@@ -600,15 +600,15 @@ Build the preconditioner directly from mesh, basis, and wavenumber — without r
 | `mesh` | `TriMesh` | -- | Triangle mesh. |
 | `rwg` | `RWGData` | -- | RWG basis data. |
 | `k` | Real or Complex | -- | Wavenumber (rad/m). |
-| `cutoff` | `Float64` | -- | Distance cutoff in meters. |
+| `cutoff` | `Real` | -- | Distance cutoff in meters. |
 | `quad_order` | `Int` | `3` | Quadrature order for EFIE entry evaluation. |
-| `eta0` | `Float64` | `376.730313668` | Free-space impedance. |
+| `eta0` | `Real` | `376.730313668` | Free-space impedance. |
 | `mesh_precheck` | `Bool` | `true` | Run mesh quality checks. |
 | `allow_boundary` | `Bool` | `true` | Allow boundary edges. |
 | `require_closed` | `Bool` | `false` | Require closed surface. |
-| `area_tol_rel` | `Float64` | `1e-12` | Degenerate triangle tolerance. |
+| `area_tol_rel` | `Real` | `1e-12` | Degenerate triangle tolerance. |
 | `factorization` | `Symbol` | `:lu` | Factorization type (`:lu`, `:ilu`, or `:diag`). |
-| `ilu_tau` | `Float64` | `1e-3` | Relative drop tolerance for ILU (only used when `factorization=:ilu`). |
+| `ilu_tau` | `Real` | `1e-3` | Relative drop tolerance for ILU (only used when `factorization=:ilu`). |
 | `max_cache_bytes` | `Integer` | `Sys.free_memory()` | Estimated EFIE cache/workspace ceiling. |
 | `max_adjacency_pairs` | `Integer` | `20_000_000` | Maximum triangle-adjacency pair records. |
 | `max_green_cache_bytes` | `Integer` | `268_435_456` | Maximum memory for the retained integrals of triangle pairs. |
@@ -634,7 +634,7 @@ Build a preconditioner by extracting the dense (inadmissible) blocks already com
 |-----------|------|---------|-------------|
 | `A_aca` | `ACAOperator` | -- | ACA H-matrix operator (see [aca-workflow.md](aca-workflow.md)). |
 | `factorization` | `Symbol` | `:lu` | Factorization type (`:lu`, `:ilu`, or `:diag`). |
-| `ilu_tau` | `Float64` | `1e-3` | Relative drop tolerance for ILU (only used when `factorization=:ilu`). |
+| `ilu_tau` | `Real` | `1e-3` | Relative drop tolerance for ILU (only used when `factorization=:ilu`). |
 
 There is no `cutoff` argument: the near-field sparsity is defined by the ACA dense blocks themselves. This overload delegates to Overload 6 with the assembled sparse matrix.
 
@@ -654,7 +654,7 @@ Build a preconditioner directly from an already-assembled sparse near-field matr
 |-----------|------|---------|-------------|
 | `Z_nf` | `SparseMatrixCSC{ComplexF64,Int}` | -- | Pre-assembled sparse near-field matrix. |
 | `factorization` | `Symbol` | `:lu` | Factorization type (`:lu`, `:ilu`, or `:diag`). |
-| `ilu_tau` | `Float64` | `1e-3` | Relative drop tolerance for ILU (only used when `factorization=:ilu`). |
+| `ilu_tau` | `Real` | `1e-3` | Relative drop tolerance for ILU (only used when `factorization=:ilu`). |
 
 **Returns:** `NearFieldPreconditionerData` (`:lu`), `ILUPreconditionerData` (`:ilu`), or `DiagonalPreconditionerData` (`:diag`). The stored `cutoff` field is set to `Inf` for these factorizations since no distance cutoff is used.
 
@@ -740,7 +740,7 @@ for the target problem.
 |-----------|------|---------|-------------|
 | `A_mlfma` | `MLFMAOperator` | -- | The MLFMA operator. |
 | `factorization` | `Symbol` | `:ilu` | `:ilu` for incomplete LU or `:lu` for full sparse LU. Compare factor storage, setup cost, iterations, and true residual. |
-| `ilu_tau` | `Float64` | `1e-3` | Drop tolerance for ILU, relative to the diagonal as in `build_nearfield_preconditioner`. |
+| `ilu_tau` | `Real` | `1e-3` | Drop tolerance for ILU, relative to the diagonal as in `build_nearfield_preconditioner`. |
 
 **Returns:** `PermutedPrecondData` wrapping an `ILUPreconditionerData` (or `NearFieldPreconditionerData` for `:lu`). It retains one reusable length-`N` permutation vector, avoiding two transient full-vector allocations per application. See [types.md](types.md) for field details.
 
@@ -788,7 +788,7 @@ The small diagonal shift ensures M is invertible even if R is rank-deficient.
 
 **Parameters:**
 - `Mp::Vector{<:AbstractMatrix}`: Patch mass matrices.
-- `eps_rel::Float64=1e-8`: Relative diagonal shift. Larger values improve numerical stability but reduce preconditioning effectiveness.
+- `eps_rel::Real=1e-8`: Relative diagonal shift. Larger values improve numerical stability but reduce preconditioning effectiveness.
 - `max_output_bytes::Integer=Sys.free_memory()`: Raw-payload ceiling for the dense result, checked before allocation.
 
 **Returns:** `Matrix{ComplexF64}` `M`.

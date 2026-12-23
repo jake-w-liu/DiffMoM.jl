@@ -10,8 +10,8 @@ objectives. The complex-step path has a narrower holomorphic contract.
 fd_grad(f, theta, p; h=1e-6, scheme=:central)
 ```
 
-`theta` must be a `Vector{Float64}`, `p` must index it, and `h` must be finite
-and positive. `f(theta)` must return a finite scalar number.
+`theta` must be a vector of finite real numbers, `p` must index it, and `h` must
+be finite and positive. `f(theta)` must return a finite scalar number.
 
 Supported schemes are:
 
@@ -93,7 +93,7 @@ verify_gradient(
 )
 ```
 
-`adjoint_grad` and `theta` must be finite `Vector{Float64}` values of equal
+`adjoint_grad` and `theta` must be vectors of finite real numbers of equal
 length. `indices=nothing` checks every component; otherwise, `indices` must be
 an iterable of valid integer indices.
 

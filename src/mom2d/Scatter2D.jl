@@ -14,8 +14,9 @@ Compute the observation Green's function matrix G_obs[m,n] = G₂D(r_obs[m], r_n
 Observation points must be outside the scattering domain.
 """
 function green_obs_matrix(
-        r_obs::AbstractVector{Vec2}, mesh::Mesh2D, k0::Float64;
+        r_obs::AbstractVector{Vec2}, mesh::Mesh2D, k0::Real;
         max_output_bytes::Integer=_default_max_dense_payload_bytes())
+    k0 = _float64(k0)
     _validate_mesh_2d(mesh)
     _validate_positive_finite_2d(k0, "green_obs_matrix wavenumber")
     _validate_observation_points_2d(r_obs, mesh, "green_obs_matrix")

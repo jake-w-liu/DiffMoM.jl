@@ -122,8 +122,9 @@ function build_rwg(mesh::TriMesh;
                    precheck::Bool=true,
                    allow_boundary::Bool=true,
                    require_closed::Bool=false,
-                   area_tol_rel::Float64=1e-12,
+                   area_tol_rel::Real=1e-12,
                    allow_junctions::Bool=false)
+    area_tol_rel = _float64(area_tol_rel)
     if precheck
         _precheck_rwg_mesh(mesh, allow_boundary, require_closed,
                            area_tol_rel, allow_junctions)
@@ -755,10 +756,12 @@ function build_rwg_periodic(mesh::TriMesh, lattice;
                             precheck::Bool=true,
                             allow_boundary::Bool=true,
                             require_closed::Bool=false,
-                            area_tol_rel::Float64=1e-12,
-                            boundary_atol_abs::Union{Nothing,Float64}=nothing,
-                            boundary_atol_rel::Float64=1e-9,
+                            area_tol_rel::Real=1e-12,
+                            boundary_atol_abs::Union{Nothing,Real}=nothing,
+                            boundary_atol_rel::Real=1e-9,
                             allow_junctions::Bool=false)
+    area_tol_rel, boundary_atol_abs, boundary_atol_rel =
+        map(_float64, (area_tol_rel, boundary_atol_abs, boundary_atol_rel))
     dx = Float64(getproperty(lattice, :dx))
     dy = Float64(getproperty(lattice, :dy))
     kx = Float64(getproperty(lattice, :kx_bloch))

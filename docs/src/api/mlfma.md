@@ -135,11 +135,11 @@ Build an MLFMA operator for the EFIE system. This is the main entry point for co
 |-----------|------|---------|-------------|
 | `mesh` | `TriMesh` | -- | Triangle mesh. |
 | `rwg` | `RWGData` | -- | RWG basis data. |
-| `k` | `Float64` | -- | Wavenumber (rad/m). |
-| `leaf_lambda` | `Float64` | `0.25` | Leaf box edge length in wavelengths. Controls octree depth. |
+| `k` | `Real` | -- | Wavenumber (rad/m). |
+| `leaf_lambda` | `Real` | `0.25` | Leaf box edge length in wavelengths. Controls octree depth. |
 | `quad_order` | `Int` | `3` | Surface quadrature order for radiation patterns and near-field. |
 | `precision` | `Int` | `3` | Constant `p` of the truncation order, see [MLFMA](../methods/06-mlfma.md). A larger value reduces the error, but it is not the number of correct digits. With the default leaves, products for plates and strips had a relative error of 5e-4 to 3e-3 for `precision = 3` and 2e-5 to 1e-4 for `precision = 10`. For plane waves near grazing incidence, whose products are small, it was up to 1.5e-2 and 3e-4. With `leaf_lambda = 0.5` it was 1e-5 to 1e-4 for `precision = 3`, at the cost of a larger near field. |
-| `eta0` | `Float64` | `376.730313668` | Free-space impedance. |
+| `eta0` | `Real` | `376.730313668` | Free-space impedance. |
 | `max_sampling_points` | `Int` | `2_100_000` | Maximum spherical-grid points at any level. |
 | `max_setup_bytes` | `Int` | `Sys.free_memory()` | Maximum estimated bytes for the octree plus MLFMA sampling, translation, filter, pattern, and workspace storage. |
 | `max_nearfield_entries` | `Int` | `50_000_000` | Maximum exact count of leaf-neighbor matrix entries. |
@@ -195,9 +195,9 @@ Assemble the near-field (neighbor interaction) sparse matrix for MLFMA. Only com
 | `octree` | `Octree` | -- | Octree spatial decomposition. |
 | `mesh` | `TriMesh` | -- | Triangle mesh. |
 | `rwg` | `RWGData` | -- | RWG basis data. |
-| `k` | `Float64` | -- | Wavenumber (rad/m). |
+| `k` | `Real` | -- | Wavenumber (rad/m). |
 | `quad_order` | `Int` | `3` | Quadrature order of the entries. |
-| `eta0` | `Float64` | `376.730313668` | Free-space impedance. |
+| `eta0` | `Real` | `376.730313668` | Free-space impedance. |
 | `max_nearfield_entries` | `Int` | `50_000_000` | Maximum exact leaf-neighbor entry count. |
 | `max_nearfield_bytes` | `Int` | `Sys.free_memory()` | Maximum raw CSC-array payload. |
 | `max_cache_bytes` | `Integer` | `Sys.free_memory()` | Estimated EFIE quadrature/RWG/adjacency cache ceiling. |

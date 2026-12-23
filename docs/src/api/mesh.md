@@ -294,7 +294,7 @@ Compute comprehensive mesh-quality diagnostics.
 | Parameter | Type | Default | Description |
 |-----------|------|---------|-------------|
 | `mesh` | `TriMesh` | -- | Triangle mesh to check. |
-| `area_tol_rel` | `Float64` | `1e-12` | Finite, nonnegative relative tolerance for degenerate triangle detection. A triangle is "degenerate" if its area is at most `area_tol_rel * bbox_diagonal^2`. |
+| `area_tol_rel` | `Real` | `1e-12` | Finite, nonnegative relative tolerance for degenerate triangle detection. A triangle is "degenerate" if its area is at most `area_tol_rel * bbox_diagonal^2`. |
 | `check_orientation` | `Bool` | `true` | Whether to check winding consistency across shared edges. Disable only if you know the mesh has intentional orientation discontinuities (rare). |
 | `check_contacts` | `Bool` | `true` | Whether to search for boundary edges that touch another triangle. |
 
@@ -445,7 +445,7 @@ coarsen_mesh_to_target_rwg(mesh, target_rwg;
 | `max_iters` | `Int` | `10` | Maximum bracketed ratio-update iterations for finding the voxel size. |
 | `allow_boundary` | `Bool` | `true` | Allow boundary edges in the repair and RWG-counting of each candidate mesh. Set to `false` for closed surfaces where every edge must be interior. |
 | `require_closed` | `Bool` | `false` | Refuse an input that is not closed (has boundary edges). Use for enclosed bodies (spheres, aircraft hulls) where boundary edges indicate a mesh defect. A closed input gives a closed result with both settings. |
-| `area_tol_rel` | `Float64` | `1e-12` | Relative tolerance for degenerate triangle detection during candidate repair and RWG counting. A triangle is degenerate if its area is less than `area_tol_rel * bbox_diagonal^2`. |
+| `area_tol_rel` | `Real` | `1e-12` | Relative tolerance for degenerate triangle detection during candidate repair and RWG counting. A triangle is degenerate if its area is less than `area_tol_rel * bbox_diagonal^2`. |
 | `strict_nonmanifold` | `Bool` | `true` | Forwarded to the per-candidate `repair_mesh_for_simulation` call. Set to `false` only when the downstream workflow explicitly accepts retained non-manifold edges. |
 
 **Returns:** Named tuple `(mesh, rwg_count, target_rwg, best_gap, iterations)`.
@@ -462,7 +462,7 @@ All vertices in a cell become one, whatever surface they belong to. With `h` sma
 
 **Parameters:**
 - `mesh::TriMesh`: Input mesh.
-- `h::Float64`: Voxel cell size in meters (> 0). Smaller `h` = less coarsening.
+- `h::Real`: Voxel cell size in meters (> 0). Smaller `h` = less coarsening.
 - `max_exact_cell_indices::Integer=10_000`: Cap on distinct coordinates that require cold exact cell-boundary classification.
 - `max_exact_area_checks::Integer=1_000`: Cap on unique remapped faces that require cold exact area classification at Float64 underflow/cancellation boundaries.
 
@@ -686,7 +686,7 @@ Binary STL input is streamed one 50-byte facet record at a time, and all binary 
 | Parameter | Type | Default | Description |
 |-----------|------|---------|-------------|
 | `path` | `AbstractString` | -- | Path to the STL file. |
-| `merge_tol` | `Float64` | `0.0` | Vertex merge tolerance. `0.0` = exact merge (bitwise); positive values use Euclidean distance. |
+| `merge_tol` | `Real` | `0.0` | Vertex merge tolerance. `0.0` = exact merge (bitwise); positive values use Euclidean distance. |
 | resource keywords | `Integer` | -- | Shared output/input limits described above. `max_line_bytes` applies only when the file is parsed as ASCII. |
 
 **Returns:** `TriMesh`
@@ -796,7 +796,7 @@ Convert a CAD file (STEP, IGES, BREP) to a triangle surface mesh by calling the 
 |-----------|------|---------|-------------|
 | `cad_path` | `AbstractString` | -- | Input CAD file (.step, .stp, .iges, .igs, .brep). |
 | `output_path` | `AbstractString` | -- | Output mesh file (.msh, .stl, or .obj). |
-| `mesh_size` | `Float64` | `0.0` | Finite, nonnegative maximum element size (`-clmax`). `0.0` selects Gmsh's default; invalid values fail before filesystem or process work. |
+| `mesh_size` | `Real` | `0.0` | Finite, nonnegative maximum element size (`-clmax`). `0.0` selects Gmsh's default; invalid values fail before filesystem or process work. |
 | `gmsh_exe` | `AbstractString` | `"gmsh"` | Path to the Gmsh executable. |
 | `reader_kwargs` | `NamedTuple` | `NamedTuple()` | Resource limits forwarded to the selected mesh reader after Gmsh finishes. |
 

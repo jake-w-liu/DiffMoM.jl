@@ -151,17 +151,17 @@ function solve_scattering(mesh::TriMesh, freq_hz::Real, excitation;
                           check_resolution::Bool=true,
                           points_per_wavelength::Real=10.0,
                           error_on_underresolved::Bool=false,
-                          gmres_tol::Float64=1e-6,
+                          gmres_tol::Real=1e-6,
                           gmres_maxiter::Int=300,
                           gmres_memory::Int=20,
                           check_gmres_convergence::Bool=true,
                           check_true_residual::Bool=true,
-                          true_residual_factor::Float64=100.0,
-                          nf_cutoff_lambda::Float64=1.0,
+                          true_residual_factor::Real=100.0,
+                          nf_cutoff_lambda::Real=1.0,
                           preconditioner::Symbol=:auto,
-                          aca_tol::Float64=1e-6,
+                          aca_tol::Real=1e-6,
                           aca_leaf_size::Int=64,
-                          aca_eta::Float64=1.5,
+                          aca_eta::Real=1.5,
                           aca_max_rank::Int=50,
                           max_aca_storage_bytes::Integer=_default_max_dense_payload_bytes(),
                           verbose::Bool=true,
@@ -177,6 +177,9 @@ function solve_scattering(mesh::TriMesh, freq_hz::Real, excitation;
                           near_quad_order::Int=7,
                           singular_quad_points::Int=8,
                           allow_junctions::Bool=false)
+    gmres_tol, true_residual_factor, nf_cutoff_lambda, aca_tol, aca_eta =
+        map(_float64, (gmres_tol, true_residual_factor, nf_cutoff_lambda, aca_tol,
+            aca_eta))
     _validated_pec_formulation(formulation)
     # The MFIE and CFIE are valid only on closed surfaces without junctions.
     closed = formulation !== :efie

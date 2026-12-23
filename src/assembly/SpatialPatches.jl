@@ -515,15 +515,16 @@ Create a predicate selecting triangles whose centroid satisfies
 
 `axis` must be `:x`, `:y`, or `:z`.
 """
-function region_halfspace(; axis::Symbol, threshold::Float64, above::Bool=true)
+function region_halfspace(; axis::Symbol, threshold::Real, above::Bool=true)
     idx = axis == :x ? 1 : axis == :y ? 2 : axis == :z ? 3 :
           throw(ArgumentError("axis must be :x, :y, or :z; got $axis"))
-    isfinite(threshold) ||
+    limit = _float64(threshold)
+    isfinite(limit) ||
         throw(ArgumentError("threshold must be finite, got $threshold"))
     if above
-        return c::Vec3 -> c[idx] >= threshold
+        return c::Vec3 -> c[idx] >= limit
     else
-        return c::Vec3 -> c[idx] < threshold
+        return c::Vec3 -> c[idx] < limit
     end
 end
 
@@ -533,16 +534,17 @@ end
 Create a predicate selecting triangles whose centroid is within `radius`
 of `center`.
 """
-function region_sphere(; center::Vec3, radius::Float64)
+function region_sphere(; center::Vec3, radius::Real)
     all(isfinite, center) ||
         throw(ArgumentError("sphere center must be finite, got $center"))
-    isfinite(radius) && radius >= 0.0 ||
+    limit = _float64(radius)
+    isfinite(limit) && limit >= 0.0 ||
         throw(ArgumentError(
             "sphere radius must be finite and nonnegative, got $radius"))
     exact_cache = Dict{NTuple{3,UInt64},Bool}()
     cache_lock = ReentrantLock()
     return c::Vec3 -> _patch_point_within_sphere(
-        c, center, radius, exact_cache, cache_lock)
+        c, center, limit, exact_cache, cache_lock)
 end
 
 @noinline function _patch_point_within_sphere_big(

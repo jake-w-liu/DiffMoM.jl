@@ -1055,12 +1055,13 @@ function assemble_Z_mfie(mesh::TriMesh, rwg::RWGData, k;
                          quad_order::Int=3,
                          near_quad_order::Int=7,
                          mesh_precheck::Bool=true,
-                         area_tol_rel::Float64=1e-12,
+                         area_tol_rel::Real=1e-12,
                          max_output_bytes::Integer=
                              _default_max_dense_payload_bytes(),
                          max_cache_bytes::Integer=
                              _default_max_dense_payload_bytes(),
                          singular_quad_points::Int=8)
+    area_tol_rel = _float64(area_tol_rel)
     _validate_mesh_rwg_pair(mesh, rwg)
     N = rwg.nedges
     matrix_bytes = _checked_array_payload_bytes(
@@ -1104,7 +1105,7 @@ function assemble_Z_cfie(mesh::TriMesh, rwg::RWGData, k;
                          quad_order::Int=3,
                          near_quad_order::Int=7,
                          mesh_precheck::Bool=true,
-                         area_tol_rel::Float64=1e-12,
+                         area_tol_rel::Real=1e-12,
                          max_output_bytes::Integer=
                              _default_max_dense_payload_bytes(),
                          max_cache_bytes::Integer=
@@ -1112,6 +1113,7 @@ function assemble_Z_cfie(mesh::TriMesh, rwg::RWGData, k;
                          max_adjacency_pairs::Integer=
                              _DEFAULT_MAX_EFIE_ADJACENCY_PAIRS,
                          singular_quad_points::Int=8)
+    area_tol_rel = _float64(area_tol_rel)
     _validate_mesh_rwg_pair(mesh, rwg)
     _validated_cfie_alpha(alpha)
     _validated_cfie_eta(eta0)
@@ -1207,7 +1209,7 @@ function assemble_Z_pec(mesh::TriMesh, rwg::RWGData, k;
                         quad_order::Int=3,
                         near_quad_order::Int=7,
                         mesh_precheck::Bool=true,
-                        area_tol_rel::Float64=1e-12,
+                        area_tol_rel::Real=1e-12,
                         max_output_bytes::Integer=
                             _default_max_dense_payload_bytes(),
                         max_cache_bytes::Integer=
@@ -1215,6 +1217,7 @@ function assemble_Z_pec(mesh::TriMesh, rwg::RWGData, k;
                         max_adjacency_pairs::Integer=
                             _DEFAULT_MAX_EFIE_ADJACENCY_PAIRS,
                         singular_quad_points::Int=8)
+    area_tol_rel = _float64(area_tol_rel)
     _validated_pec_formulation(formulation)
     if formulation === :efie
         return assemble_Z_efie(mesh, rwg, k;

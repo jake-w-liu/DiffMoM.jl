@@ -926,11 +926,12 @@ function solve_em_dda_3d(grid::VoxelGrid3D, k0::Real, eps_r, mu_r,
                          solver::Symbol=:direct,
                          max_matrix_bytes::Integer=
                              _default_max_dense_payload_bytes(),
-                         tol::Float64=1e-8,
+                         tol::Real=1e-8,
                          maxiter::Int=200,
                          memory::Int=20,
                          verbose::Bool=false,
                          check_gmres_convergence::Bool=true)
+    tol = _float64(tol)
     _validated_em_dda_public_solver(solver)
     solve_mode = solver == :fft_gmres ? :gmres : solver
     solve_mode == :direct && _enforce_payload_limit(
@@ -974,11 +975,12 @@ function solve_em_dda_3d(grid::VoxelGrid3D, k0::Real, alpha6,
                          solver::Symbol=:direct,
                          max_matrix_bytes::Integer=
                              _default_max_dense_payload_bytes(),
-                         tol::Float64=1e-8,
+                         tol::Real=1e-8,
                          maxiter::Int=200,
                          memory::Int=20,
                          verbose::Bool=false,
                          check_gmres_convergence::Bool=true)
+    tol = _float64(tol)
     _validated_em_dda_public_solver(solver)
     solve_mode = solver == :fft_gmres ? :gmres : solver
     solve_mode == :direct && _enforce_payload_limit(
@@ -1017,12 +1019,13 @@ function solve_em_dda_3d(grid::VoxelGrid3D, k0::Real,
                          solver::Symbol=:direct,
                          max_matrix_bytes::Integer=
                              _default_max_dense_payload_bytes(),
-                         tol::Float64=1e-8,
+                         tol::Real=1e-8,
                          maxiter::Int=200,
                          memory::Int=20,
                          verbose::Bool=false,
                          check_gmres_convergence::Bool=true,
                          eta0::Real=_ETA0_DDA)
+    tol = _float64(tol)
     _validated_em_dda_public_solver(solver)
     solve_mode = solver == :fft_gmres ? :gmres : solver
     solve_mode == :direct && _enforce_payload_limit(

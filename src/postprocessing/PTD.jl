@@ -384,8 +384,9 @@ Interior edges with dihedral angle above `min_dihedral_deg` are kept.
 Boundary edges (single adjacent face) are treated as half-planes (α = 2π).
 """
 function extract_diffraction_edges(mesh::TriMesh;
-                                    min_dihedral_deg::Float64=5.0,
+                                    min_dihedral_deg::Real=5.0,
                                     include_boundary::Bool=true)
+    min_dihedral_deg = _float64(min_dihedral_deg)
     min_dihedral = _validated_min_dihedral(min_dihedral_deg)
     _check_diffraction_mesh(mesh)
     return _extract_diffraction_edges_validated(
@@ -689,11 +690,12 @@ construction workspaces before either solver allocates its field arrays.
 """
 function solve_ptd(mesh::TriMesh, freq_hz::Real, excitation::PlaneWaveExcitation;
                    grid::SphGrid=make_sph_grid(36, 72),
-                   c0::Float64=299792458.0,
-                   eta0::Float64=376.730313668,
-                   min_dihedral_deg::Float64=5.0,
+                   c0::Real=299792458.0,
+                   eta0::Real=376.730313668,
+                   min_dihedral_deg::Real=5.0,
                    include_boundary::Bool=true,
                    max_work_bytes::Integer=_DEFAULT_MAX_PTD_WORK_BYTES)
+    c0, eta0, min_dihedral_deg = map(_float64, (c0, eta0, min_dihedral_deg))
     min_dihedral = _validated_min_dihedral(min_dihedral_deg)
 
     # Validate and reject unsupported interior wedges before the potentially

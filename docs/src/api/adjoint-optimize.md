@@ -64,12 +64,12 @@ where `Z'` is the conjugate transpose of the system matrix. The adjoint variable
 | `solver` | `Symbol` | `:direct` | `:direct` for a verified dense factorization, `:gmres` for GMRES. Same choice as the forward solve. |
 | `preconditioner` | `Nothing` or `AbstractPreconditionerData` | `nothing` | Near-field preconditioner for GMRES. When provided, the **adjoint** preconditioner `Z_nf^{-H}` is automatically applied. |
 | `gmres_precond_side` | `Symbol` | `:left` | Preconditioner application side (`:left` or `:right`). |
-| `gmres_tol` | `Float64` | `1e-8` | GMRES relative tolerance. |
+| `gmres_tol` | `Real` | `1e-8` | GMRES relative tolerance. |
 | `gmres_maxiter` | `Int` | `200` | Maximum GMRES iterations. |
 | `gmres_memory` | `Int` | `20` | Krylov restart/memory parameter for GMRES. |
 | `check_gmres_convergence` | `Bool` | `true` | If `true`, an unconverged GMRES solve throws instead of returning an unverified adjoint vector. |
 | `check_true_residual` | `Bool` | `true` | Verify the true relative residual after the GMRES solve without an absolute denominator floor. |
-| `true_residual_factor` | `Float64` | `100.0` | Allowed true-residual multiple of `gmres_tol` when `check_true_residual=true`. |
+| `true_residual_factor` | `Real` | `100.0` | Allowed true-residual multiple of `gmres_tol` when `check_true_residual=true`. |
 
 **Returns:** `Vector{ComplexF64}` adjoint variable `lambda`.
 
@@ -99,12 +99,12 @@ Unlike `solve_adjoint(Z, Q, I)` which internally computes `rhs = Q * I`, this fu
 | `solver` | `Symbol` | `:direct` | `:direct` for a verified dense factorization, `:gmres` for GMRES. |
 | `preconditioner` | `Nothing` or `AbstractPreconditionerData` | `nothing` | Near-field preconditioner for GMRES. |
 | `gmres_precond_side` | `Symbol` | `:left` | Preconditioner application side (`:left` or `:right`). |
-| `gmres_tol` | `Float64` | `1e-8` | GMRES relative tolerance. |
+| `gmres_tol` | `Real` | `1e-8` | GMRES relative tolerance. |
 | `gmres_maxiter` | `Int` | `200` | Maximum GMRES iterations. |
 | `gmres_memory` | `Int` | `20` | Krylov restart/memory parameter for GMRES. |
 | `check_gmres_convergence` | `Bool` | `true` | If `true`, an unconverged GMRES solve throws instead of returning an unverified adjoint vector. |
 | `check_true_residual` | `Bool` | `true` | Verify the true relative residual after the GMRES solve without an absolute denominator floor. |
-| `true_residual_factor` | `Float64` | `100.0` | Allowed true-residual multiple of `gmres_tol` when `check_true_residual=true`. |
+| `true_residual_factor` | `Real` | `100.0` | Allowed true-residual multiple of `gmres_tol` when `check_true_residual=true`. |
 
 **Returns:** `Vector{ComplexF64}` adjoint variable `lambda`.
 
@@ -170,7 +170,7 @@ Projected L-BFGS optimization for a single quadratic objective `J = Re(I' Q I)`.
 | `Mp` | `Vector{<:AbstractMatrix}` | Patch mass matrices from `precompute_patch_mass`. |
 | `v` | `Vector{ComplexF64}` | Excitation vector (from any excitation type). |
 | `Q` | `Matrix{ComplexF64}` | Objective matrix (Hermitian PSD, from `build_Q`). |
-| `theta0` | `Vector{Float64}` | Initial parameter vector (length P). |
+| `theta0` | `AbstractVector{<:Real}` | Initial parameter vector (length P). |
 
 **Optimization options:**
 
@@ -192,7 +192,7 @@ Projected L-BFGS optimization for a single quadratic objective `J = Re(I' Q I)`.
 |--------|------|---------|-------------|
 | `solver` | `Symbol` | `:direct` | `:direct` for a verified dense factorization (O(N^3) per factorization), `:gmres` for iterative GMRES. |
 | `nf_preconditioner` | `Nothing` or `AbstractPreconditionerData` | `nothing` | Near-field preconditioner for GMRES. Build once with `build_nearfield_preconditioner` and pass here. Ignored when `solver=:direct`. |
-| `gmres_tol` | `Float64` | `1e-8` | GMRES relative tolerance. |
+| `gmres_tol` | `Real` | `1e-8` | GMRES relative tolerance. |
 | `gmres_maxiter` | `Int` | `200` | Maximum GMRES iterations per solve. |
 | `gmres_memory` | `Int` | `20` | Krylov restart/memory parameter for GMRES. |
 | `max_workspace_bytes` | `Integer` | `Sys.free_memory()` | Aggregate raw-payload ceiling for optimizer-owned matrices, factors and pivots, field and objective buffers, parameter work vectors, and conditional exact direct solves. |
@@ -206,13 +206,13 @@ target problem.
 
 | Option | Type | Default | Description |
 |--------|------|---------|-------------|
-| `regularization_alpha` | `Float64` | `0.0` | Regularization coefficient. Subtracts `alpha * R` from the system matrix. With the default `R = sum(Mp)`, this adds a resistance of `alpha` ohms to every patch. |
+| `regularization_alpha` | `Real` | `0.0` | Regularization coefficient. Subtracts `alpha * R` from the system matrix. With the default `R = sum(Mp)`, this adds a resistance of `alpha` ohms to every patch. |
 | `regularization_R` | Matrix or `nothing` | `nothing` | Custom regularization matrix. Default: `sum(Mp)` when alpha > 0. |
 | `preconditioner_M` | Matrix or `nothing` | `nothing` | Explicit left preconditioner matrix. Takes precedence over `preconditioning` mode. |
 | `preconditioning` | `Symbol` | `:off` | `:off` (disabled), `:on` (always), or `:auto` (enable when `iterative_solver=true` or N reaches the configured threshold). |
 | `auto_precondition_n_threshold` | `Int` | `256` | System size threshold for `:auto` mode. |
 | `iterative_solver` | `Bool` | `false` | If `true`, enables preconditioning in `:auto` mode. |
-| `auto_precondition_eps_rel` | `Float64` | `1e-6` | Relative diagonal shift for auto-built preconditioner. |
+| `auto_precondition_eps_rel` | `Real` | `1e-6` | Relative diagonal shift for auto-built preconditioner. |
 
 **Returns:** Tuple `(theta_opt, trace)` where:
 - `theta_opt::Vector{Float64}`: Optimized parameter vector.
@@ -242,7 +242,7 @@ and `Q_total` represents total radiated power.
 | `v` | `Vector{ComplexF64}` | Excitation vector. |
 | `Q_target` | `Matrix{ComplexF64}` | Objective matrix for numerator (target region). |
 | `Q_total` | `Matrix{ComplexF64}` | Objective matrix for denominator (total radiated power). |
-| `theta0` | `Vector{Float64}` | Initial parameter vector. |
+| `theta0` | `AbstractVector{<:Real}` | Initial parameter vector. |
 
 **Options:** Same as `optimize_lbfgs` (including all solver, NF preconditioner,
 conditioning, and `max_workspace_bytes` options), except `maximize` is
@@ -276,7 +276,7 @@ Minimize total weighted backscatter RCS over multiple incidence angles using pro
 | `Z_base` | `AbstractMatrix{ComplexF64}` | Base EFIE operator (MLFMAOperator, ACAOperator, or dense Matrix). |
 | `Mp` | `Vector{<:AbstractMatrix}` | Patch mass matrices from `precompute_patch_mass`. |
 | `configs` | `Vector{AngleConfig}` | Per-angle configurations from `build_multiangle_configs`. |
-| `theta0` | `Vector{Float64}` | Initial parameter vector (length P). |
+| `theta0` | `AbstractVector{<:Real}` | Initial parameter vector (length P). |
 
 Every `Q` stored in an `AngleConfig` must be Hermitian. Built-in dense and
 matrix-free far-field Q builders satisfy this contract.
@@ -300,14 +300,14 @@ matrix-free far-field Q builders satisfy this contract.
 | `fallback_to_steepest` | `Bool` | `true` | Retry projected steepest descent after a failed L-BFGS line search before stopping. |
 | `lbfgs_line_search_maxiter` | `Int` | `20` | Max Armijo backtracking trials for the L-BFGS direction. |
 | `steepest_line_search_maxiter` | `Int` | `20` | Max Armijo backtracking trials for the fallback steepest direction. |
-| `gmres_tol` | `Float64` | `1e-6` | GMRES relative tolerance. |
+| `gmres_tol` | `Real` | `1e-6` | GMRES relative tolerance. |
 | `gmres_maxiter` | `Int` | `300` | Maximum GMRES iterations per solve. |
 | `gmres_memory` | `Int` | `20` | Krylov restart/memory parameter for GMRES. |
 | `check_gmres_true_residual` | `Bool` | `true` | Verify true physical residuals for GMRES solves. |
-| `gmres_true_residual_factor` | `Float64` | `100.0` | Allowed true-residual multiple of `gmres_tol`. |
+| `gmres_true_residual_factor` | `Real` | `100.0` | Allowed true-residual multiple of `gmres_tol`. |
 | `objective` | `Symbol` | `:linear` | Scalarization: `:linear` (Σ w_a J_a), `:sum_log` (Σ w_a log(J_a/J_ref,a)), or `:smoothmax_log` (smooth worst-angle normalized log). |
-| `reference_objectives` | `Vector{Float64}` or `nothing` | `nothing` | Positive per-angle reference values for normalized objectives, such as values computed for a PEC reference. |
-| `smooth_beta` | `Float64` | `8.0` | Sharpness parameter for `:smoothmax_log`. |
+| `reference_objectives` | `AbstractVector{<:Real}` or `nothing` | `nothing` | Positive per-angle reference values for normalized objectives, such as values computed for a PEC reference. |
+| `smooth_beta` | `Real` | `8.0` | Sharpness parameter for `:smoothmax_log`. |
 | `max_workspace_bytes` | `Integer` | `Sys.free_memory()` | Aggregate raw-payload ceiling for dense optimization, including factors and pivots, per-angle fields and objective buffers, parameter work vectors, and conditional exact solves. Matrix-free ACA/MLFMA paths do not allocate this dense workspace. |
 
 **Returns:** Tuple `(theta_opt, trace)` where:

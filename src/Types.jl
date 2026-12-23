@@ -196,6 +196,11 @@ end
     return _interval_spacing_bigfloat(lower, upper, count, label)
 end
 
+# Arguments accept every real number, and the solvers calculate in double precision.
+_float64(x::Real) = Float64(x)
+_float64(x::AbstractVector{<:Real}) = convert(Vector{Float64}, x)
+_float64(::Nothing) = nothing
+
 function _validated_resource_limit(
         name::AbstractString, value::Integer)
     limit = try

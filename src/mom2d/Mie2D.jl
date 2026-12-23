@@ -654,8 +654,9 @@ Arguments:
 Returns `(c, N)` where `c` is the coefficient vector indexed from -N:N
 (stored as c[n + N + 1]) and `N` is the (auto-selected) truncation order.
 """
-function mie_coefficients_2d(k0::Float64, a::Float64, eps_r::Float64;
+function mie_coefficients_2d(k0::Real, a::Real, eps_r::Real;
                               nmax::Union{Nothing,Int}=nothing, pec::Bool=false)
+    k0, a, eps_r = map(_float64, (k0, a, eps_r))
     k0 = _validated_mie2d_positive(k0, "k0")
     a = _validated_mie2d_positive(a, "a")
     k0a = k0 * a
@@ -810,14 +811,15 @@ Arguments:
 - `r_obs`: vector of observation positions (Vec2)
 - `phi_inc`: incident angle (0 = +x direction)
 """
-function mie_scattered_field_2d(k0::Float64, a::Float64, eps_r::Float64,
+function mie_scattered_field_2d(k0::Real, a::Real, eps_r::Real,
                                  r_obs::AbstractVector{Vec2};
-                                 phi_inc::Float64=0.0, nmax=nothing,
+                                 phi_inc::Real=0.0, nmax=nothing,
                                  pec::Bool=false,
                                  max_field_terms::Int=
                                      _DEFAULT_MAX_MIE2D_FIELD_TERMS,
                                  max_output_bytes::Integer=
                                      _default_max_dense_payload_bytes())
+    k0, a, eps_r, phi_inc = map(_float64, (k0, a, eps_r, phi_inc))
     k0 = _validated_mie2d_positive(k0, "k0")
     a = _validated_mie2d_positive(a, "a")
     if !pec
@@ -1159,14 +1161,15 @@ evaluated again in extended precision until a fixed amount of work is used up.
 Further points of this kind keep the ordinary sum, whose error is of the order
 of 1e-15 times the incident field.
 """
-function mie_total_field_2d(k0::Float64, a::Float64, eps_r::Float64,
+function mie_total_field_2d(k0::Real, a::Real, eps_r::Real,
                              r_obs::AbstractVector{Vec2};
-                             phi_inc::Float64=0.0, nmax=nothing,
+                             phi_inc::Real=0.0, nmax=nothing,
                              pec::Bool=false,
                              max_field_terms::Int=
                                  _DEFAULT_MAX_MIE2D_FIELD_TERMS,
                              max_output_bytes::Integer=
                                  _default_max_dense_payload_bytes())
+    k0, a, eps_r, phi_inc = map(_float64, (k0, a, eps_r, phi_inc))
     k0 = _validated_mie2d_positive(k0, "k0")
     a = _validated_mie2d_positive(a, "a")
     if !pec

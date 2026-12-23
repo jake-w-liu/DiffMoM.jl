@@ -261,8 +261,9 @@ Assemble VIE system matrix: Z[m,n] = δ[m,n] - k₀² χ[n] D[m,n]
 Returns (Z, D) where D is the Green's function integral matrix.
 """
 function assemble_vie_2d(
-        mesh::Mesh2D, k0::Float64, chi::AbstractVector{Float64};
+        mesh::Mesh2D, k0::Real, chi::AbstractVector{<:Real};
         max_output_bytes::Integer=_default_max_dense_payload_bytes())
+    k0, chi = map(_float64, (k0, chi))
     _validate_mesh_2d(mesh)
     _validate_positive_finite_2d(k0, "assemble_vie_2d wavenumber")
     length(chi) == mesh.ncells ||
@@ -355,9 +356,11 @@ limit is checked against its larger factor and solve workspace before
 allocating that factor.
 """
 function solve_vie_2d(
-        mesh::Mesh2D, k0::Float64, chi::AbstractVector{Float64},
-        E_inc::AbstractVector{ComplexF64};
+        mesh::Mesh2D, k0::Real, chi::AbstractVector{<:Real},
+        E_inc::AbstractVector{<:Number};
         max_output_bytes::Integer=_default_max_dense_payload_bytes())
+    k0, chi = map(_float64, (k0, chi))
+    E_inc = convert(Vector{ComplexF64}, E_inc)
     length(E_inc) == mesh.ncells ||
         throw(DimensionMismatch(
             "E_inc length $(length(E_inc)) must match $(mesh.ncells) mesh cells."))

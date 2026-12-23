@@ -685,14 +685,15 @@ Build `AngleConfig` entries for multi-angle monostatic RCS optimization.
 # Returns
 Vector of `AngleConfig`, one per incidence angle.
 """
-function build_multiangle_configs(mesh::TriMesh, rwg::RWGData, k::Float64,
+function build_multiangle_configs(mesh::TriMesh, rwg::RWGData, k::Real,
                                    angles::Vector{<:NamedTuple};
                                    grid::SphGrid,
-                                   backscatter_cone::Float64=15.0,
+                                   backscatter_cone::Real=15.0,
                                    matrix_free_Q::Bool=false,
                                    rcs_component::Symbol=:copol,
                                    max_work_bytes::Integer=
                                        _default_max_dense_payload_bytes())
+    k, backscatter_cone = map(_float64, (k, backscatter_cone))
     _validate_mesh_rwg_pair(mesh, rwg)
     (isfinite(k) && k > 0.0) ||
         throw(ArgumentError(
@@ -868,11 +869,11 @@ its record has `gnorm = NaN`.
 function optimize_multiangle_rcs(Z_base::AbstractMatrix{ComplexF64},
                                   Mp::Vector{<:AbstractMatrix},
                                   configs::Vector{AngleConfig},
-                                  theta0::Vector{Float64};
+                                  theta0::AbstractVector{<:Real};
                                   maxiter::Int=100,
-                                  tol::Union{Nothing,Float64}=nothing,
+                                  tol::Union{Nothing,Real}=nothing,
                                   m_lbfgs::Int=10,
-                                  alpha0::Union{Nothing,Float64}=nothing,
+                                  alpha0::Union{Nothing,Real}=nothing,
                                   verbose::Bool=true,
                                   reactive::Bool=false,
                                   lb=nothing,
@@ -884,16 +885,19 @@ function optimize_multiangle_rcs(Z_base::AbstractMatrix{ComplexF64},
                                   fallback_to_steepest::Bool=true,
                                   lbfgs_line_search_maxiter::Int=20,
                                   steepest_line_search_maxiter::Int=20,
-                                  gmres_tol::Float64=1e-6,
+                                  gmres_tol::Real=1e-6,
                                   gmres_maxiter::Int=300,
                                   gmres_memory::Int=20,
                                   check_gmres_true_residual::Bool=true,
-                                  gmres_true_residual_factor::Float64=100.0,
+                                  gmres_true_residual_factor::Real=100.0,
                                   objective::Symbol=:linear,
-                                  reference_objectives::Union{Nothing, Vector{Float64}}=nothing,
-                                  smooth_beta::Float64=8.0,
+                                  reference_objectives::Union{Nothing, AbstractVector{<:Real}}=nothing,
+                                  smooth_beta::Real=8.0,
                                   max_workspace_bytes::Integer=
                                       _default_max_dense_payload_bytes())
+    theta0, reference_objectives = map(_float64, (theta0, reference_objectives))
+    tol, alpha0, gmres_tol, gmres_true_residual_factor, smooth_beta =
+        map(_float64, (tol, alpha0, gmres_tol, gmres_true_residual_factor, smooth_beta))
     M = length(configs)    # number of angles
     P = length(theta0)     # number of design parameters
     M >= 1 ||

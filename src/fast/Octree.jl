@@ -173,10 +173,11 @@ Returns an `Octree` with BFs permuted for spatial locality.
 """
 function build_octree(
         centers::Vector{Vec3},
-        k::Float64;
-        leaf_lambda::Float64=0.25,
+        k::Real;
+        leaf_lambda::Real=0.25,
         max_boxes::Integer=_DEFAULT_MAX_OCTREE_BOXES,
         max_storage_bytes::Integer=_default_max_dense_payload_bytes())
+    k, leaf_lambda = map(_float64, (k, leaf_lambda))
     N = length(centers)
     N > 0 || throw(ArgumentError("build_octree: centers must not be empty"))
     leaf_edge = _validated_octree_leaf_edge(k, leaf_lambda)

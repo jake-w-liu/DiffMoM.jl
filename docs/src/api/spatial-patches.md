@@ -109,7 +109,7 @@ Create a predicate selecting triangles whose centroid satisfies `centroid[axis] 
 | Parameter | Type | Default | Description |
 |-----------|------|---------|-------------|
 | `axis` | `Symbol` | -- | `:x`, `:y`, or `:z`. |
-| `threshold` | `Float64` | -- | Coordinate threshold (meters). |
+| `threshold` | `Real` | -- | Coordinate threshold (meters). |
 | `above` | `Bool` | `true` | `true` = select triangles at or above threshold. |
 
 **Returns:** `Function` (predicate `Vec3 -> Bool`).
@@ -135,7 +135,7 @@ Create a predicate selecting triangles whose centroid is within `radius` of `cen
 | Parameter | Type | Description |
 |-----------|------|-------------|
 | `center` | `Vec3` | Center of the selection sphere (meters). |
-| `radius` | `Float64` | Selection radius (meters). |
+| `radius` | `Real` | Selection radius (meters). |
 
 **Returns:** `Function` (predicate `Vec3 -> Bool`).
 

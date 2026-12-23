@@ -17,6 +17,9 @@ using DiffMoM
           sinh(step) / step rtol=4eps(Float64)
     @test complex_step_grad(theta -> 1e-294 * theta[1], [1.0], 1) == 1e-294
     @test_throws ArgumentError complex_step_grad(_ -> 1.0, [1.0], 1)
+    # The error names the cause, although the enlarged steps overflow.
+    @test_throws "abs2" complex_step_grad(theta -> sum(abs2, theta), [1.0, 2.0], 1)
+    @test_throws "non-finite" complex_step_grad(theta -> 1 / (theta[1] - 1), [1.0], 1)
 
     row = only(verify_gradient(theta -> sin(theta[1]), [1.0], [0.0]))
     @test row.cs == 1.0

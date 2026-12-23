@@ -661,10 +661,11 @@ functions m and n is ≤ `cutoff`. The sparse matrix is then LU-factorized.
 A `NearFieldPreconditionerData` containing the factorized near-field matrix.
 """
 function build_nearfield_preconditioner(Z::Matrix{<:Number}, mesh::TriMesh,
-                                         rwg::RWGData, cutoff::Float64;
+                                         rwg::RWGData, cutoff::Real;
                                          neighbor_search::Symbol=:spatial,
                                          factorization::Symbol=:lu,
-                                         ilu_tau::Float64=1e-3)
+                                         ilu_tau::Real=1e-3)
+    cutoff, ilu_tau = map(_float64, (cutoff, ilu_tau))
     N = rwg.nedges
     _validate_nearfield_build_controls(
         cutoff, neighbor_search, factorization, ilu_tau)
@@ -687,10 +688,11 @@ Build a near-field sparse preconditioner directly from an operator `A`
 without allocating a full dense matrix.
 """
 function build_nearfield_preconditioner(A::AbstractMatrix{<:Number}, mesh::TriMesh,
-                                         rwg::RWGData, cutoff::Float64;
+                                         rwg::RWGData, cutoff::Real;
                                          neighbor_search::Symbol=:spatial,
                                          factorization::Symbol=:lu,
-                                         ilu_tau::Float64=1e-3)
+                                         ilu_tau::Real=1e-3)
+    cutoff, ilu_tau = map(_float64, (cutoff, ilu_tau))
     N = rwg.nedges
     _validate_nearfield_build_controls(
         cutoff, neighbor_search, factorization, ilu_tau)
@@ -716,10 +718,11 @@ function build_nearfield_preconditioner(
         A::MLFMAOperator,
         mesh::TriMesh,
         rwg::RWGData,
-        cutoff::Float64;
+        cutoff::Real;
         neighbor_search::Symbol=:spatial,
         factorization::Symbol=:lu,
-        ilu_tau::Float64=1e-3)
+        ilu_tau::Real=1e-3)
+    cutoff, ilu_tau = map(_float64, (cutoff, ilu_tau))
     N = rwg.nedges
     _validate_nearfield_build_controls(
         cutoff, neighbor_search, factorization, ilu_tau)
@@ -738,10 +741,11 @@ function build_nearfield_preconditioner(
         A::MLFMAAdjointOperator,
         mesh::TriMesh,
         rwg::RWGData,
-        cutoff::Float64;
+        cutoff::Real;
         neighbor_search::Symbol=:spatial,
         factorization::Symbol=:lu,
-        ilu_tau::Float64=1e-3)
+        ilu_tau::Real=1e-3)
+    cutoff, ilu_tau = map(_float64, (cutoff, ilu_tau))
     N = rwg.nedges
     _validate_nearfield_build_controls(
         cutoff, neighbor_search, factorization, ilu_tau)
@@ -764,14 +768,15 @@ a triangle pair are kept for all RWG pairs that share it, up to
 `max_green_cache_entries=250_000` pairs of 128 bytes each and
 `max_green_cache_bytes=268_435_456` in total.
 """
-function build_nearfield_preconditioner(A::MatrixFreeEFIEOperator, cutoff::Float64;
+function build_nearfield_preconditioner(A::MatrixFreeEFIEOperator, cutoff::Real;
                                          neighbor_search::Symbol=:spatial,
                                          factorization::Symbol=:lu,
-                                         ilu_tau::Float64=1e-3,
+                                         ilu_tau::Real=1e-3,
                                          max_green_cache_bytes::Integer=
                                              _DEFAULT_MAX_NEARFIELD_GREEN_WORKSPACE_BYTES,
                                          max_green_cache_entries::Integer=
                                              _DEFAULT_MAX_NEARFIELD_GREEN_CACHE_ENTRIES)
+    cutoff, ilu_tau = map(_float64, (cutoff, ilu_tau))
     cache = A.cache
     N = cache.rwg.nedges
     _validate_nearfield_build_controls(
@@ -815,15 +820,15 @@ end
 Build a near-field sparse preconditioner directly from EFIE geometry/physics
 inputs, without dense EFIE assembly.
 """
-function build_nearfield_preconditioner(mesh::TriMesh, rwg::RWGData, k, cutoff::Float64;
+function build_nearfield_preconditioner(mesh::TriMesh, rwg::RWGData, k, cutoff::Real;
                                          quad_order::Int=3,
-                                         eta0::Float64=376.730313668,
+                                         eta0::Real=376.730313668,
                                          mesh_precheck::Bool=true,
                                          allow_boundary::Bool=true,
                                          require_closed::Bool=false,
-                                         area_tol_rel::Float64=1e-12,
+                                         area_tol_rel::Real=1e-12,
                                          factorization::Symbol=:lu,
-                                         ilu_tau::Float64=1e-3,
+                                         ilu_tau::Real=1e-3,
                                          max_cache_bytes::Integer=
                                              _default_max_dense_payload_bytes(),
                                          max_adjacency_pairs::Integer=
@@ -832,6 +837,8 @@ function build_nearfield_preconditioner(mesh::TriMesh, rwg::RWGData, k, cutoff::
                                              _DEFAULT_MAX_NEARFIELD_GREEN_WORKSPACE_BYTES,
                                          max_green_cache_entries::Integer=
                                              _DEFAULT_MAX_NEARFIELD_GREEN_CACHE_ENTRIES)
+    cutoff, eta0, area_tol_rel, ilu_tau =
+        map(_float64, (cutoff, eta0, area_tol_rel, ilu_tau))
     _validate_mesh_rwg_pair(mesh, rwg)
     _validate_nearfield_build_controls(
         cutoff, :spatial, factorization, ilu_tau)
@@ -865,7 +872,8 @@ operator's assembly cache, so no sparse near-field matrix is materialized.
 """
 function build_nearfield_preconditioner(A_aca::ACAOperator;
                                          factorization::Symbol=:lu,
-                                         ilu_tau::Float64=1e-3)
+                                         ilu_tau::Real=1e-3)
+    ilu_tau = _float64(ilu_tau)
     _validate_preconditioner_factorization(factorization, ilu_tau)
     N = A_aca.N
     perm = A_aca.tree.perm   # tree-order → original index
@@ -928,7 +936,8 @@ already assembled with the correct sparsity pattern from the octree).
 """
 function build_nearfield_preconditioner(Z_nf::SparseMatrixCSC{ComplexF64,Int};
                                          factorization::Symbol=:lu,
-                                         ilu_tau::Float64=1e-3)
+                                         ilu_tau::Real=1e-3)
+    ilu_tau = _float64(ilu_tau)
     _validate_preconditioner_factorization(factorization, ilu_tau)
     N = _validate_sparse_preconditioner_matrix(Z_nf, "Z_nf")
     nnz_ratio = (Float64(nnz(Z_nf)) / Float64(N)) / Float64(N)
@@ -1865,7 +1874,8 @@ The resulting preconditioner handles the permutation automatically.
 """
 function build_mlfma_preconditioner(A_mlfma;
                                      factorization::Symbol=:ilu,
-                                     ilu_tau::Float64=1e-3)
+                                     ilu_tau::Real=1e-3)
+    ilu_tau = _float64(ilu_tau)
     _validate_preconditioner_factorization(
         factorization, ilu_tau; allow_diag=false)
     return _build_mlfma_preconditioner_from_nearfield(A_mlfma, A_mlfma.Z_near;
@@ -1889,11 +1899,12 @@ function build_mlfma_preconditioner(A_mlfma,
                                     theta::AbstractVector;
                                     reactive::Bool=false,
                                     factorization::Symbol=:ilu,
-                                    ilu_tau::Float64=1e-3,
+                                    ilu_tau::Real=1e-3,
                                     max_pattern_bytes::Integer=
                                         _DEFAULT_MAX_BLOCK_DIAG_STORAGE_BYTES,
                                     max_exact_work::Integer=
                                         _DEFAULT_MAX_BLOCK_DIAG_EXACT_WORK)
+    ilu_tau = _float64(ilu_tau)
     _validate_preconditioner_factorization(
         factorization, ilu_tau; allow_diag=false)
     Z_loaded = _loaded_nearfield_matrix(A_mlfma.Z_near, Mp, theta;

@@ -1878,14 +1878,15 @@ function solve_forward(Z::AbstractMatrix{<:Number}, v::AbstractVector{<:Number};
                        solver::Symbol=:direct,
                        preconditioner=nothing,
                        gmres_precond_side::Symbol=:left,
-                       gmres_tol::Float64=1e-8,
+                       gmres_tol::Real=1e-8,
                        gmres_maxiter::Int=200,
                        gmres_memory::Int=20,
                        verbose_gmres::Bool=false,
                        check_gmres_convergence::Bool=true,
                        check_true_residual::Bool=true,
-                       true_residual_factor::Float64=100.0,
+                       true_residual_factor::Real=100.0,
                        max_true_residual_exact_terms::Integer=_DEFAULT_MAX_TRUE_RESIDUAL_EXACT_TERMS)
+    gmres_tol, true_residual_factor = map(_float64, (gmres_tol, true_residual_factor))
     exact_term_limit = _validated_nonnegative_resource_limit(
         "max_true_residual_exact_terms", max_true_residual_exact_terms)
     solver in (:direct, :gmres) ||
@@ -1922,13 +1923,14 @@ function solve_system(Z::AbstractMatrix{<:Number}, rhs::AbstractVector{<:Number}
                       solver::Symbol=:direct,
                       preconditioner=nothing,
                       gmres_precond_side::Symbol=:left,
-                      gmres_tol::Float64=1e-8,
+                      gmres_tol::Real=1e-8,
                       gmres_maxiter::Int=200,
                       gmres_memory::Int=20,
                       check_gmres_convergence::Bool=true,
                       check_true_residual::Bool=true,
-                      true_residual_factor::Float64=100.0,
+                      true_residual_factor::Real=100.0,
                       max_true_residual_exact_terms::Integer=_DEFAULT_MAX_TRUE_RESIDUAL_EXACT_TERMS)
+    gmres_tol, true_residual_factor = map(_float64, (gmres_tol, true_residual_factor))
     return solve_forward(Z, rhs; solver=solver, preconditioner=preconditioner,
                           gmres_tol=gmres_tol, gmres_maxiter=gmres_maxiter,
                           gmres_precond_side=gmres_precond_side,
@@ -2184,8 +2186,9 @@ size of the mesh:
 or `eps_rel` itself if this product is not positive.
 """
 function make_left_preconditioner(Mp::Vector{<:AbstractMatrix};
-                                  eps_rel::Float64=1e-8,
+                                  eps_rel::Real=1e-8,
                                   max_output_bytes::Integer=_default_max_dense_payload_bytes())
+    eps_rel = _float64(eps_rel)
     (isfinite(eps_rel) && eps_rel > 0.0) ||
         throw(ArgumentError(
             "eps_rel must be finite and positive, got $eps_rel"))
@@ -2234,9 +2237,10 @@ function select_preconditioner(Mp::Vector{<:AbstractMatrix};
                                preconditioner_M=nothing,
                                n_threshold::Int=256,
                                iterative_solver::Bool=false,
-                               eps_rel::Float64=1e-6,
+                               eps_rel::Real=1e-6,
                                max_output_bytes::Integer=
                                    _default_max_dense_payload_bytes())
+    eps_rel = _float64(eps_rel)
     mode ∈ (:off, :on, :auto) ||
         throw(ArgumentError(
             "Invalid preconditioner mode: $mode (expected :off, :on, or :auto)"))
@@ -2390,11 +2394,12 @@ high-precision factor or solve is allocated.
 """
 function prepare_conditioned_system(Z_raw::Matrix{<:Number},
                                     rhs::Vector{<:Number};
-                                    regularization_alpha::Float64=0.0,
+                                    regularization_alpha::Real=0.0,
                                     regularization_R=nothing,
                                     preconditioner_M=nothing,
                                     preconditioner_factor=nothing,
                                     exact_fallback_check=nothing)
+    regularization_alpha = _float64(regularization_alpha)
     N = _validate_linear_system_inputs(
         Z_raw, rhs, "conditioned system")
     (isfinite(regularization_alpha) && regularization_alpha >= 0.0) ||

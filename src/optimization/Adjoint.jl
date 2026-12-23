@@ -1033,12 +1033,13 @@ function solve_adjoint(Z::AbstractMatrix{<:Number}, Q::Matrix{<:Number},
                        solver::Symbol=:direct,
                        preconditioner=nothing,
                        gmres_precond_side::Symbol=:left,
-                       gmres_tol::Float64=1e-8,
+                       gmres_tol::Real=1e-8,
                        gmres_maxiter::Int=200,
                        gmres_memory::Int=20,
                        check_gmres_convergence::Bool=true,
                        check_true_residual::Bool=true,
-                       true_residual_factor::Float64=100.0)
+                       true_residual_factor::Real=100.0)
+    gmres_tol, true_residual_factor = map(_float64, (gmres_tol, true_residual_factor))
     solver in (:direct, :gmres) ||
         throw(ArgumentError(
             "Unknown solver: $solver (expected :direct or :gmres)"))
@@ -1083,12 +1084,13 @@ function solve_adjoint_rhs(Z::AbstractMatrix{<:Number}, rhs::AbstractVector{<:Nu
                            solver::Symbol=:direct,
                            preconditioner=nothing,
                            gmres_precond_side::Symbol=:left,
-                           gmres_tol::Float64=1e-8,
+                           gmres_tol::Real=1e-8,
                            gmres_maxiter::Int=200,
                            gmres_memory::Int=20,
                            check_gmres_convergence::Bool=true,
                            check_true_residual::Bool=true,
-                           true_residual_factor::Float64=100.0)
+                           true_residual_factor::Real=100.0)
+    gmres_tol, true_residual_factor = map(_float64, (gmres_tol, true_residual_factor))
     solver in (:direct, :gmres) ||
         throw(ArgumentError(
             "Unknown solver: $solver (expected :direct or :gmres)"))

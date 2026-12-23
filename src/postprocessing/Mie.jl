@@ -1198,7 +1198,8 @@ Compute Mie scattering amplitudes `(S1, S2)` for a PEC sphere at size
 parameter `x = k a`, evaluated at `μ = cos(γ)` where `γ` is the scattering
 angle (angle between incident propagation direction and observation direction).
 """
-function mie_s1s2_pec(x::Float64, μ::Float64; nmax=nothing)
+function mie_s1s2_pec(x::Real, μ::Real; nmax=nothing)
+    x, μ = map(_float64, (x, μ))
     x = _validated_mie_positive(x, "x")
     μ = _validated_mie_cosine(μ, "μ")
     nstop = _validated_mie_order(nmax, x)
@@ -1290,8 +1291,9 @@ At angles where the series cancels, the sum is repeated in extended precision, u
 868 terms or `x` of about 830. A larger sphere keeps the ordinary sum there. Its
 error is then small against the size of the terms, but not against a deep null.
 """
-function mie_s1s2_dielectric(x::Float64, cosγ::Float64, eps_r;
+function mie_s1s2_dielectric(x::Real, cosγ::Real, eps_r;
                              mu_r=1.0 + 0im, nmax=nothing)
+    x, cosγ = map(_float64, (x, cosγ))
     x = _validated_mie_positive(x, "x")
     cosγ = _validated_mie_cosine(cosγ, "cosγ")
     epsc = _validated_mie_material(eps_r, "eps_r")
@@ -1476,9 +1478,10 @@ propagation direction `k_inc_hat` (unit vector), incident polarization
 `pol_inc` (unit vector orthogonal to `k_inc_hat`), and observation direction
 `rhat` (unit vector).
 """
-function mie_bistatic_rcs_pec(k::Float64, a::Float64,
+function mie_bistatic_rcs_pec(k::Real, a::Real,
                               k_inc_hat::Vec3, pol_inc::Vec3, rhat::Vec3;
                               nmax=nothing)
+    k, a = map(_float64, (k, a))
     k = _validated_mie_positive(k, "k")
     a = _validated_mie_positive(a, "a")
 
@@ -1539,10 +1542,11 @@ Compute exact homogeneous-sphere bistatic RCS (m²) from dielectric Mie theory.
 The exterior medium is vacuum and `pol_inc` must be transverse to
 `k_inc_hat`.
 """
-function mie_bistatic_rcs_dielectric(k::Float64, a::Float64,
+function mie_bistatic_rcs_dielectric(k::Real, a::Real,
                                      k_inc_hat::Vec3, pol_inc::Vec3,
                                      rhat::Vec3, eps_r;
                                      mu_r=1.0 + 0im, nmax=nothing)
+    k, a = map(_float64, (k, a))
     k = _validated_mie_positive(k, "k")
     a = _validated_mie_positive(a, "a")
 

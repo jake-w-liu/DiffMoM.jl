@@ -1915,15 +1915,16 @@ function compute_nearfield(mesh::TriMesh, rwg::RWGData,
                            I_coeffs::AbstractVector{<:Number},
                            observation_point::Vec3, k;
                            quad_order::Int=3,
-                           eta0::Float64=376.730313668,
+                           eta0::Real=376.730313668,
                            check_surface::Bool=true,
-                           surface_tol::Union{Nothing,Float64}=nothing,
+                           surface_tol::Union{Nothing,Real}=nothing,
                            max_work_bytes::Integer=
                                _DEFAULT_MAX_NEARFIELD_WORK_BYTES,
                            max_interaction_terms::Integer=
                                _DEFAULT_MAX_NEARFIELD_INTERACTION_TERMS,
                            max_exact_work::Integer=
                                _DEFAULT_MAX_NEARFIELD_EXACT_WORK)
+    eta0, surface_tol = map(_float64, (eta0, surface_tol))
     E = _compute_nearfield_matrix(mesh, rwg, I_coeffs, [observation_point], k;
                                   quad_order=quad_order,
                                   eta0=eta0,
@@ -1939,15 +1940,16 @@ function compute_nearfield(mesh::TriMesh, rwg::RWGData,
                            I_coeffs::AbstractVector{<:Number},
                            observation_points::AbstractVector{<:Vec3}, k;
                            quad_order::Int=3,
-                           eta0::Float64=376.730313668,
+                           eta0::Real=376.730313668,
                            check_surface::Bool=true,
-                           surface_tol::Union{Nothing,Float64}=nothing,
+                           surface_tol::Union{Nothing,Real}=nothing,
                            max_work_bytes::Integer=
                                _DEFAULT_MAX_NEARFIELD_WORK_BYTES,
                            max_interaction_terms::Integer=
                                _DEFAULT_MAX_NEARFIELD_INTERACTION_TERMS,
                            max_exact_work::Integer=
                                _DEFAULT_MAX_NEARFIELD_EXACT_WORK)
+    eta0, surface_tol = map(_float64, (eta0, surface_tol))
     _validate_mesh_rwg_pair(mesh, rwg)
     obs = _prepare_nearfield_observations(
         observation_points, max_work_bytes)
@@ -1965,15 +1967,16 @@ function compute_nearfield(mesh::TriMesh, rwg::RWGData,
                            I_coeffs::AbstractVector{<:Number},
                            observation_points::AbstractMatrix{<:Real}, k;
                            quad_order::Int=3,
-                           eta0::Float64=376.730313668,
+                           eta0::Real=376.730313668,
                            check_surface::Bool=true,
-                           surface_tol::Union{Nothing,Float64}=nothing,
+                           surface_tol::Union{Nothing,Real}=nothing,
                            max_work_bytes::Integer=
                                _DEFAULT_MAX_NEARFIELD_WORK_BYTES,
                            max_interaction_terms::Integer=
                                _DEFAULT_MAX_NEARFIELD_INTERACTION_TERMS,
                            max_exact_work::Integer=
                                _DEFAULT_MAX_NEARFIELD_EXACT_WORK)
+    eta0, surface_tol = map(_float64, (eta0, surface_tol))
     _validate_mesh_rwg_pair(mesh, rwg)
     obs = _prepare_nearfield_observations(
         observation_points, max_work_bytes)
@@ -2042,15 +2045,16 @@ function compute_total_field(mesh::TriMesh, rwg::RWGData,
                              excitation::AbstractExcitation,
                              observation_point::Vec3, k;
                              quad_order::Int=3,
-                             eta0::Float64=376.730313668,
+                             eta0::Real=376.730313668,
                              check_surface::Bool=true,
-                             surface_tol::Union{Nothing,Float64}=nothing,
+                             surface_tol::Union{Nothing,Real}=nothing,
                              max_work_bytes::Integer=
                                  _DEFAULT_MAX_NEARFIELD_WORK_BYTES,
                              max_interaction_terms::Integer=
                                  _DEFAULT_MAX_NEARFIELD_INTERACTION_TERMS,
                              max_exact_work::Integer=
                                  _DEFAULT_MAX_NEARFIELD_EXACT_WORK)
+    eta0, surface_tol = map(_float64, (eta0, surface_tol))
     E = _compute_total_field_matrix(mesh, rwg, I_coeffs, excitation, [observation_point], k;
                                     quad_order=quad_order,
                                     eta0=eta0,
@@ -2067,15 +2071,16 @@ function compute_total_field(mesh::TriMesh, rwg::RWGData,
                              excitation::AbstractExcitation,
                              observation_points::AbstractVector{<:Vec3}, k;
                              quad_order::Int=3,
-                             eta0::Float64=376.730313668,
+                             eta0::Real=376.730313668,
                              check_surface::Bool=true,
-                             surface_tol::Union{Nothing,Float64}=nothing,
+                             surface_tol::Union{Nothing,Real}=nothing,
                              max_work_bytes::Integer=
                                  _DEFAULT_MAX_NEARFIELD_WORK_BYTES,
                              max_interaction_terms::Integer=
                                  _DEFAULT_MAX_NEARFIELD_INTERACTION_TERMS,
                              max_exact_work::Integer=
                                  _DEFAULT_MAX_NEARFIELD_EXACT_WORK)
+    eta0, surface_tol = map(_float64, (eta0, surface_tol))
     _validate_mesh_rwg_pair(mesh, rwg)
     obs = _prepare_nearfield_observations(
         observation_points, max_work_bytes)
@@ -2094,15 +2099,16 @@ function compute_total_field(mesh::TriMesh, rwg::RWGData,
                              excitation::AbstractExcitation,
                              observation_points::AbstractMatrix{<:Real}, k;
                              quad_order::Int=3,
-                             eta0::Float64=376.730313668,
+                             eta0::Real=376.730313668,
                              check_surface::Bool=true,
-                             surface_tol::Union{Nothing,Float64}=nothing,
+                             surface_tol::Union{Nothing,Real}=nothing,
                              max_work_bytes::Integer=
                                  _DEFAULT_MAX_NEARFIELD_WORK_BYTES,
                              max_interaction_terms::Integer=
                                  _DEFAULT_MAX_NEARFIELD_INTERACTION_TERMS,
                              max_exact_work::Integer=
                                  _DEFAULT_MAX_NEARFIELD_EXACT_WORK)
+    eta0, surface_tol = map(_float64, (eta0, surface_tol))
     _validate_mesh_rwg_pair(mesh, rwg)
     obs = _prepare_nearfield_observations(
         observation_points, max_work_bytes)
@@ -2279,13 +2285,14 @@ function compute_nearfield_h(mesh::TriMesh, rwg::RWGData,
                              observation_points, k;
                              quad_order::Int=3,
                              check_surface::Bool=true,
-                             surface_tol::Union{Nothing,Float64}=nothing,
+                             surface_tol::Union{Nothing,Real}=nothing,
                              max_work_bytes::Integer=
                                  _DEFAULT_MAX_NEARFIELD_WORK_BYTES,
                              max_interaction_terms::Integer=
                                  _DEFAULT_MAX_NEARFIELD_INTERACTION_TERMS,
                              max_exact_work::Integer=
                                  _DEFAULT_MAX_NEARFIELD_EXACT_WORK)
+    surface_tol = _float64(surface_tol)
     single = observation_points isa Vec3
     observations = single ? [observation_points] :
         _prepare_nearfield_observations(observation_points, max_work_bytes)

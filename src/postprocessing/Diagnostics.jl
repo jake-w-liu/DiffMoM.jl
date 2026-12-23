@@ -279,7 +279,8 @@ The 1/(2η₀) factor converts the far-field electric field intensity to
 time-averaged Poynting flux (watts).
 """
 function radiated_power(E_ff::Matrix{<:Number}, grid::SphGrid;
-                        eta0::Float64=376.730313668)
+                        eta0::Real=376.730313668)
+    eta0 = _float64(eta0)
     NΩ = _validate_farfield_samples(E_ff, grid)
     isfinite(eta0) && eta0 > 0 ||
         throw(ArgumentError("eta0 must be finite and positive, got $eta0"))
@@ -488,7 +489,8 @@ For an impedance sheet with Re(Z_s) > 0, P_rad/P_in < 1 (absorbed power).
 """
 function energy_ratio(I::Vector{<:Number}, v::Vector{<:Number},
                       E_ff::Matrix{<:Number}, grid::SphGrid;
-                      eta0::Float64=376.730313668)
+                      eta0::Real=376.730313668)
+    eta0 = _float64(eta0)
     P_in  = input_power(I, v)
     P_rad = radiated_power(E_ff, grid; eta0=eta0)
     !iszero(P_in) ||

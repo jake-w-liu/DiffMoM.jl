@@ -333,12 +333,13 @@ The limits `max_vertices`, `max_triangles`, `max_raw_bytes` (output),
 configurable. Binary facet counts are validated before connectivity
 allocation; unique-vertex limits are enforced while records are streamed.
 """
-function read_stl_mesh(path::AbstractString; merge_tol::Float64=0.0,
+function read_stl_mesh(path::AbstractString; merge_tol::Real=0.0,
                        max_vertices::Integer=_DEFAULT_MESH_MAX_VERTICES,
                        max_triangles::Integer=_DEFAULT_MESH_MAX_TRIANGLES,
                        max_raw_bytes::Integer=_DEFAULT_MESH_MAX_RAW_BYTES,
                        max_input_bytes::Integer=_DEFAULT_MESH_MAX_INPUT_BYTES,
                        max_line_bytes::Integer=_DEFAULT_MESH_MAX_LINE_BYTES)
+    merge_tol = _float64(merge_tol)
     tolerance = _validated_stl_merge_tol(merge_tol)
     vertex_limit = _validated_mesh_resource_limit("max_vertices", max_vertices)
     triangle_limit = _validated_mesh_resource_limit("max_triangles", max_triangles)
@@ -1495,9 +1496,10 @@ mesh = convert_cad_to_mesh("model.step", "model.msh"; mesh_size=0.01)
 ```
 """
 function convert_cad_to_mesh(cad_path::AbstractString, output_path::AbstractString;
-                              mesh_size::Float64=0.0,
+                              mesh_size::Real=0.0,
                               gmsh_exe::AbstractString="gmsh",
                               reader_kwargs::NamedTuple=NamedTuple())
+    mesh_size = _float64(mesh_size)
     (isfinite(mesh_size) && mesh_size >= 0.0) ||
         throw(ArgumentError(
             "mesh_size must be finite and nonnegative, got $mesh_size."))

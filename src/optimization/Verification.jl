@@ -54,8 +54,10 @@ function _complex_step_grad_validated(f::Function,
     previous_derivative = nothing
     for attempt in 1:64
         theta_c[p] = ComplexF64(theta[p], trial_step)
-        perturbed = _validated_gradient_value(
-            f(theta_c), "complex-step objective")
+        value = f(theta_c)
+        # The function may overflow at the enlarged steps, which the caller did not choose.
+        attempt > 1 && value isa Number && !isfinite(value) && break
+        perturbed = _validated_gradient_value(value, "complex-step objective")
         signal = imag(perturbed)
         if !iszero(signal)
             derivative = signal / trial_step
@@ -83,7 +85,8 @@ function _complex_step_grad_validated(f::Function,
     throw(ArgumentError(
         "complex-step response remained exactly zero after adaptive " *
         "representable perturbations at parameter $p; the derivative is " *
-        "inconclusive"))
+        "inconclusive. The functions abs2, real and conj remove the imaginary " *
+        "part; use fd_grad for an objective that contains them."))
 end
 
 function _gradient_difference_quotient(first::Number, second::Number,
@@ -168,8 +171,9 @@ perturbed parameter, and is real when `θ` is real. For real-valued
 objectives involving complex conjugation, e.g. `I' * Q * I`, complex-step
 is not directly applicable.
 """
-function complex_step_grad(f::Function, theta::Vector{Float64}, p::Int;
-                           eps::Float64=1e-30)
+function complex_step_grad(f::Function, theta::AbstractVector{<:Real}, p::Int;
+                           eps::Real=1e-30)
+    theta, eps = map(_float64, (theta, eps))
     _validate_gradient_parameters(theta, p)
     _validate_gradient_step(eps, "eps")
     return _complex_step_grad_validated(f, theta, p, eps)
@@ -182,8 +186,9 @@ Finite-difference derivative of scalar function `f(θ)` with respect to
 `θ_p`. `h` must be finite, positive, and large enough to change `θ_p` in
 `Float64` arithmetic.
 """
-function fd_grad(f::Function, theta::Vector{Float64}, p::Int;
-                 h::Float64=1e-6, scheme::Symbol=:central)
+function fd_grad(f::Function, theta::AbstractVector{<:Real}, p::Int;
+                 h::Real=1e-6, scheme::Symbol=:central)
+    theta, h = map(_float64, (theta, h))
     _validate_gradient_parameters(theta, p)
     _validate_gradient_step(h, "h")
     return _fd_grad_validated(f, theta, p, h, scheme)
@@ -236,11 +241,12 @@ differences. Returns a vector of named tuples with fields `p`, `adj`, `cs`,
   indices: which parameters to check (default: all)
 """
 function verify_gradient(f_objective::Function,
-                         adjoint_grad::Vector{Float64},
-                         theta::Vector{Float64};
+                         adjoint_grad::AbstractVector{<:Real},
+                         theta::AbstractVector{<:Real};
                          indices=nothing,
-                         eps_cs::Float64=1e-30,
-                         h_fd::Float64=1e-6)
+                         eps_cs::Real=1e-30,
+                         h_fd::Real=1e-6)
+    adjoint_grad, theta, eps_cs, h_fd = map(_float64, (adjoint_grad, theta, eps_cs, h_fd))
     P = length(theta)
     length(adjoint_grad) == P ||
         throw(DimensionMismatch(

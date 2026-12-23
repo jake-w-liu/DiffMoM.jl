@@ -1083,30 +1083,33 @@ function optimize_lbfgs(Z_efie::Matrix{ComplexF64},
                         Mp::Vector{<:AbstractMatrix},
                         v::Vector{ComplexF64},
                         Q::Matrix{ComplexF64},
-                        theta0::Vector{Float64};
+                        theta0::AbstractVector{<:Real};
                         maxiter::Int=100,
-                        tol::Union{Nothing,Float64}=nothing,
+                        tol::Union{Nothing,Real}=nothing,
                         m_lbfgs::Int=10,
-                        alpha0::Union{Nothing,Float64}=nothing,
+                        alpha0::Union{Nothing,Real}=nothing,
                         verbose::Bool=true,
                         reactive::Bool=false,
                         maximize::Bool=false,
                         lb=nothing,
                         ub=nothing,
-                        regularization_alpha::Float64=0.0,
+                        regularization_alpha::Real=0.0,
                         regularization_R=nothing,
                         preconditioner_M=nothing,
                         preconditioning::Symbol=:off,
                         auto_precondition_n_threshold::Int=256,
                         iterative_solver::Bool=false,
-                        auto_precondition_eps_rel::Float64=1e-6,
+                        auto_precondition_eps_rel::Real=1e-6,
                         solver::Symbol=:direct,
                         nf_preconditioner::Union{Nothing, AbstractPreconditionerData}=nothing,
-                        gmres_tol::Float64=1e-8,
+                        gmres_tol::Real=1e-8,
                         gmres_maxiter::Int=200,
                         gmres_memory::Int=20,
                         max_workspace_bytes::Integer=
                             _default_max_dense_payload_bytes())
+    theta0, tol, alpha0 = map(_float64, (theta0, tol, alpha0))
+    regularization_alpha, auto_precondition_eps_rel, gmres_tol =
+        map(_float64, (regularization_alpha, auto_precondition_eps_rel, gmres_tol))
     _validate_optimizer_controls(
         maxiter=maxiter,
         tol=tol,
@@ -1523,29 +1526,32 @@ function optimize_directivity(Z_efie::Matrix{ComplexF64},
                               v::Vector{ComplexF64},
                               Q_target::Matrix{ComplexF64},
                               Q_total::Matrix{ComplexF64},
-                              theta0::Vector{Float64};
+                              theta0::AbstractVector{<:Real};
                               maxiter::Int=100,
-                              tol::Float64=1e-6,
+                              tol::Real=1e-6,
                               m_lbfgs::Int=10,
-                              alpha0::Union{Nothing,Float64}=nothing,
+                              alpha0::Union{Nothing,Real}=nothing,
                               verbose::Bool=true,
                               reactive::Bool=false,
                               lb=nothing,
                               ub=nothing,
-                              regularization_alpha::Float64=0.0,
+                              regularization_alpha::Real=0.0,
                               regularization_R=nothing,
                               preconditioner_M=nothing,
                               preconditioning::Symbol=:off,
                               auto_precondition_n_threshold::Int=256,
                               iterative_solver::Bool=false,
-                              auto_precondition_eps_rel::Float64=1e-6,
+                              auto_precondition_eps_rel::Real=1e-6,
                               solver::Symbol=:direct,
                               nf_preconditioner::Union{Nothing, AbstractPreconditionerData}=nothing,
-                              gmres_tol::Float64=1e-8,
+                              gmres_tol::Real=1e-8,
                               gmres_maxiter::Int=200,
                               gmres_memory::Int=20,
                               max_workspace_bytes::Integer=
                                   _default_max_dense_payload_bytes())
+    theta0, tol, alpha0 = map(_float64, (theta0, tol, alpha0))
+    regularization_alpha, auto_precondition_eps_rel, gmres_tol =
+        map(_float64, (regularization_alpha, auto_precondition_eps_rel, gmres_tol))
     _validate_optimizer_controls(
         maxiter=maxiter,
         tol=tol,

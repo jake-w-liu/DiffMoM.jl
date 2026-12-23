@@ -104,8 +104,8 @@ with `nx x ny` cells. Cell centers are placed at the midpoint of each cell.
 
 | Parameter | Type | Default | Description |
 |-----------|------|---------|-------------|
-| `x_range` | `Tuple{Float64,Float64}` | -- | Lower and upper x bounds of the domain (m). Must be increasing. |
-| `y_range` | `Tuple{Float64,Float64}` | -- | Lower and upper y bounds of the domain (m). Must be increasing. |
+| `x_range` | `Tuple{Real,Real}` | -- | Lower and upper x bounds of the domain (m). Must be increasing. |
+| `y_range` | `Tuple{Real,Real}` | -- | Lower and upper y bounds of the domain (m). Must be increasing. |
 | `nx` | `Int` | -- | Number of cells in x. Must be `>= 1`. |
 | `ny` | `Int` | -- | Number of cells in y. Must be `>= 1`. |
 | `max_cells` | `Integer` | `20_000_000` | Maximum accepted cell count, checked before allocation. |
@@ -206,7 +206,7 @@ use extended precision. The self-cell contribution is supplied separately by
 |-----------|------|---------|-------------|
 | `r` | `Vec2` | -- | Observation point (m). |
 | `rp` | `Vec2` | -- | Source point (m). |
-| `k` | `Float64` | -- | Wavenumber (rad/m). |
+| `k` | `Real` | -- | Wavenumber (rad/m). |
 
 **Returns:** `ComplexF64` value of `G_2D(r, rp)` (or `0 + 0im` for coincident points).
 
@@ -234,8 +234,8 @@ derived from `d/du [u H1(2)(u)] = u H0(2)(u)`.
 
 | Parameter | Type | Default | Description |
 |-----------|------|---------|-------------|
-| `k` | `Float64` | -- | Wavenumber (rad/m). Must be `> 0`. |
-| `a_eq` | `Float64` | -- | Equivalent cell radius (m). Must be `> 0`. Typically `equivalent_radius(mesh)`. |
+| `k` | `Real` | -- | Wavenumber (rad/m). Must be `> 0`. |
+| `a_eq` | `Real` | -- | Equivalent cell radius (m). Must be `> 0`. Typically `equivalent_radius(mesh)`. |
 
 **Returns:** `ComplexF64` value of the self-cell integral.
 
@@ -270,8 +270,8 @@ times its longer side away. For `chi = 0` (free space) the result is the identit
 | Parameter | Type | Default | Description |
 |-----------|------|---------|-------------|
 | `mesh` | `Mesh2D` | -- | The 2D grid. |
-| `k0` | `Float64` | -- | Free-space wavenumber (rad/m). |
-| `chi` | `AbstractVector{Float64}` | -- | Per-cell dielectric contrast `eps_r - 1` (length `ncells`). |
+| `k0` | `Real` | -- | Free-space wavenumber (rad/m). |
+| `chi` | `AbstractVector{<:Real}` | -- | Per-cell dielectric contrast `eps_r - 1` (length `ncells`). |
 | `max_output_bytes` | `Integer` | `Sys.free_memory()` | Maximum combined raw payload of the dense `Z` and `D` matrices, checked before allocation. |
 
 **Returns:** Tuple `(Z, D)` of `Matrix{ComplexF64}`, each of size `ncells x ncells`:
@@ -300,9 +300,9 @@ Jacobian evaluation.
 | Parameter | Type | Default | Description |
 |-----------|------|---------|-------------|
 | `mesh` | `Mesh2D` | -- | The 2D grid. |
-| `k0` | `Float64` | -- | Free-space wavenumber (rad/m). |
-| `chi` | `AbstractVector{Float64}` | -- | Per-cell dielectric contrast (length `ncells`). |
-| `E_inc` | `AbstractVector{ComplexF64}` | -- | Incident field at cell centers (length `ncells`), e.g. from `planewave_2d` or `linesource_2d`. |
+| `k0` | `Real` | -- | Free-space wavenumber (rad/m). |
+| `chi` | `AbstractVector{<:Real}` | -- | Per-cell dielectric contrast (length `ncells`). |
+| `E_inc` | `AbstractVector{<:Number}` | -- | Incident field at cell centers (length `ncells`), e.g. from `planewave_2d` or `linesource_2d`. |
 | `max_output_bytes` | `Integer` | `Sys.free_memory()` | Combined raw-payload ceiling for retained `D`, `Z`, LU factors/pivots, field vectors, and contrast. The two-matrix assembly/output limit is checked separately; a larger 4352-bit factor/solve estimate is enforced only when that exceptional path is required. |
 
 **Returns:** `VIEResult2D` with the total field `E_total`, the incident field, the
@@ -337,9 +337,9 @@ E_z_inc(r) = E0 exp(-i k0 k_hat . r)
 | Parameter | Type | Default | Description |
 |-----------|------|---------|-------------|
 | `mesh` | `Mesh2D` | -- | The 2D grid. |
-| `k0` | `Float64` | -- | Free-space wavenumber (rad/m). |
-| `phi_inc` | `Float64` | -- | Incidence angle (rad); `0` is propagation along +x. |
-| `E0` | `Float64` | `1.0` | Plane-wave amplitude. |
+| `k0` | `Real` | -- | Free-space wavenumber (rad/m). |
+| `phi_inc` | `Real` | -- | Incidence angle (rad); `0` is propagation along +x. |
+| `E0` | `Real` | `1.0` | Plane-wave amplitude. |
 | `max_exact_phase_work` | `Integer` | `2_000_000` | Maximum aggregate precision-bit work for cell phases that cannot be resolved safely in ordinary `Float64` arithmetic. |
 
 Finite phase products and cancellations that do not retain sufficient angular
@@ -375,7 +375,7 @@ scattering domain.
 | Parameter | Type | Default | Description |
 |-----------|------|---------|-------------|
 | `mesh` | `Mesh2D` | -- | The 2D grid. |
-| `k0` | `Float64` | -- | Free-space wavenumber (rad/m). |
+| `k0` | `Real` | -- | Free-space wavenumber (rad/m). |
 | `r_src` | `Vec2` | -- | Line-source position (m). |
 
 **Returns:** `Vector{ComplexF64}` of incident-field values at cell centers (length `ncells`).
@@ -403,7 +403,7 @@ be outside the scattering domain.
 |-----------|------|---------|-------------|
 | `r_obs` | `AbstractVector{Vec2}` | -- | Observation points (m), length M. |
 | `mesh` | `Mesh2D` | -- | The 2D grid. |
-| `k0` | `Float64` | -- | Free-space wavenumber (rad/m). |
+| `k0` | `Real` | -- | Free-space wavenumber (rad/m). |
 | `max_output_bytes` | `Integer` | `Sys.free_memory()` | Maximum raw payload of the returned observation matrix. |
 
 **Returns:** `Matrix{ComplexF64}` of size `M x ncells`.
@@ -503,9 +503,9 @@ are returned indexed from `-N:N`, stored at `c[n + N + 1]`.
 
 | Parameter | Type | Default | Description |
 |-----------|------|---------|-------------|
-| `k0` | `Float64` | -- | Free-space wavenumber (rad/m). Must be `> 0`; the product `k0*a` must be representable as `Float64`. |
-| `a` | `Float64` | -- | Cylinder radius (m). Must be `> 0`; the product `k0*a` must be representable as `Float64`. |
-| `eps_r` | `Float64` | -- | Relative permittivity (ignored when `pec=true`). |
+| `k0` | `Real` | -- | Free-space wavenumber (rad/m). Must be `> 0`; the product `k0*a` must be representable as `Float64`. |
+| `a` | `Real` | -- | Cylinder radius (m). Must be `> 0`; the product `k0*a` must be representable as `Float64`. |
+| `eps_r` | `Real` | -- | Relative permittivity (ignored when `pec=true`). |
 | `nmax` | `Union{Nothing,Int}` | `nothing` | Maximum order N (hard limit 100,000). Auto-determined from `k0 a` when `nothing`. |
 | `pec` | `Bool` | `false` | If `true`, compute PEC cylinder coefficients. |
 
@@ -545,11 +545,11 @@ evaluated with unit incident amplitude.
 
 | Parameter | Type | Default | Description |
 |-----------|------|---------|-------------|
-| `k0` | `Float64` | -- | Free-space wavenumber (rad/m). |
-| `a` | `Float64` | -- | Cylinder radius (m). |
-| `eps_r` | `Float64` | -- | Relative permittivity (ignored when `pec=true`). |
+| `k0` | `Real` | -- | Free-space wavenumber (rad/m). |
+| `a` | `Real` | -- | Cylinder radius (m). |
+| `eps_r` | `Real` | -- | Relative permittivity (ignored when `pec=true`). |
 | `r_obs` | `AbstractVector{Vec2}` | -- | Observation positions (m), length M. |
-| `phi_inc` | `Float64` | `0.0` | Incidence angle (rad); `0` is +x. |
+| `phi_inc` | `Real` | `0.0` | Incidence angle (rad); `0` is +x. |
 | `nmax` | `Nothing` or `Int` | `nothing` | Maximum Mie order (auto if `nothing`). |
 | `pec` | `Bool` | `false` | If `true`, treat as a PEC cylinder. |
 | `max_field_terms` | `Int` | `50_000_000` | Maximum aggregate ordinary partial-wave terms across all observation points: `N + 1` per point, because the orders `n` and `-n` form one term. |

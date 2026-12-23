@@ -86,10 +86,11 @@ end
 Create a uniform rectangular grid over [x_range[1], x_range[2]] × [y_range[1], y_range[2]]
 with `nx × ny` cells.
 """
-function Mesh2D(x_range::Tuple{Float64,Float64}, y_range::Tuple{Float64,Float64},
+function Mesh2D(x_range::Tuple{Real,Real}, y_range::Tuple{Real,Real},
                 nx::Int, ny::Int;
                 max_cells::Integer=_DEFAULT_MAX_MESH2D_CELLS,
                 max_raw_bytes::Integer=_DEFAULT_MAX_MESH2D_RAW_BYTES)
+    x_range, y_range = map(_float64, x_range), map(_float64, y_range)
     nx >= 1 && ny >= 1 ||
         throw(ArgumentError(
             "Grid must have at least 1 cell in each direction, got nx=$nx, ny=$ny."))

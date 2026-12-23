@@ -1462,7 +1462,7 @@ Raising this work budget does not relax accuracy checks.
 function solve_gmres(Z::AbstractMatrix{<:Number}, rhs::AbstractVector{<:Number};
                      preconditioner::Union{Nothing, AbstractPreconditionerData}=nothing,
                      precond_side::Symbol=:left,
-                     tol::Float64=1e-8,
+                     tol::Real=1e-8,
                      maxiter::Int=200,
                      memory::Int=20,
                      max_workspace_bytes::Integer=
@@ -1470,8 +1470,9 @@ function solve_gmres(Z::AbstractMatrix{<:Number}, rhs::AbstractVector{<:Number};
                      verbose::Bool=false,
                      check_gmres_convergence::Bool=true,
                      check_true_residual::Bool=true,
-                     true_residual_factor::Float64=100.0,
+                     true_residual_factor::Real=100.0,
                      max_true_residual_exact_terms::Integer=_DEFAULT_MAX_TRUE_RESIDUAL_EXACT_TERMS)
+    tol, true_residual_factor = map(_float64, (tol, true_residual_factor))
     exact_term_limit = _validated_nonnegative_resource_limit(
         "max_true_residual_exact_terms", max_true_residual_exact_terms)
     _validate_gmres_options(tol, maxiter, memory, precond_side)
@@ -1561,7 +1562,7 @@ inspecting a partial iterate and its `stats`.
 function solve_gmres_adjoint(Z::AbstractMatrix{<:Number}, rhs::AbstractVector{<:Number};
                               preconditioner::Union{Nothing, AbstractPreconditionerData}=nothing,
                               precond_side::Symbol=:left,
-                              tol::Float64=1e-8,
+                              tol::Real=1e-8,
                               maxiter::Int=200,
                               memory::Int=20,
                               max_workspace_bytes::Integer=
@@ -1569,8 +1570,9 @@ function solve_gmres_adjoint(Z::AbstractMatrix{<:Number}, rhs::AbstractVector{<:
                               verbose::Bool=false,
                               check_gmres_convergence::Bool=true,
                               check_true_residual::Bool=true,
-                              true_residual_factor::Float64=100.0,
+                              true_residual_factor::Real=100.0,
                               max_true_residual_exact_terms::Integer=_DEFAULT_MAX_TRUE_RESIDUAL_EXACT_TERMS)
+    tol, true_residual_factor = map(_float64, (tol, true_residual_factor))
     exact_term_limit = _validated_nonnegative_resource_limit(
         "max_true_residual_exact_terms", max_true_residual_exact_terms)
     _validate_gmres_options(tol, maxiter, memory, precond_side)

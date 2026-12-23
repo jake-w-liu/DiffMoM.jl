@@ -436,10 +436,11 @@ is reached before the tolerance `tol`. `max_output_bytes` limits the size of bot
 function aca_lowrank(cache::_PECKernelCache,
                      row_indices::AbstractVector{Int},
                      col_indices::AbstractVector{Int};
-                     tol::Float64=1e-6,
+                     tol::Real=1e-6,
                      max_rank::Int=50,
                      max_output_bytes::Integer=
                          _default_max_dense_payload_bytes())
+    tol = _float64(tol)
     U, V, remainder = _aca_lowrank(
         cache, row_indices, col_indices, tol, max_rank, max_output_bytes)
     remainder > 0.0 && @warn _aca_rank_limit_message(1, 1, remainder, tol, max_rank)
@@ -838,15 +839,15 @@ Block construction is parallelized with @threads.
 """
 function build_aca_operator(mesh::TriMesh, rwg::RWGData, k;
                             leaf_size::Int=64,
-                            eta::Float64=1.5,
-                            aca_tol::Float64=1e-6,
+                            eta::Real=1.5,
+                            aca_tol::Real=1e-6,
                             max_rank::Int=50,
                             quad_order::Int=3,
-                            eta0::Float64=376.730313668,
+                            eta0::Real=376.730313668,
                             mesh_precheck::Bool=true,
                             allow_boundary::Bool=true,
                             require_closed::Bool=false,
-                            area_tol_rel::Float64=1e-12,
+                            area_tol_rel::Real=1e-12,
                             max_block_tasks::Int=_DEFAULT_MAX_ACA_BLOCK_TASKS,
                             max_storage_bytes::Int=_default_max_dense_payload_bytes(),
                             max_cache_bytes::Integer=
@@ -861,6 +862,7 @@ function build_aca_operator(mesh::TriMesh, rwg::RWGData, k;
                             cfie_alpha::Real=_DEFAULT_CFIE_ALPHA,
                             near_quad_order::Int=7,
                             singular_quad_points::Int=8)
+    eta, aca_tol, eta0, area_tol_rel = map(_float64, (eta, aca_tol, eta0, area_tol_rel))
     _validate_mesh_rwg_pair(mesh, rwg)
     _validated_pec_formulation(formulation)
     formulation === :cfie && _validated_cfie_alpha(cfie_alpha)

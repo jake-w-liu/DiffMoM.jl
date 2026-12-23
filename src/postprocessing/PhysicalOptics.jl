@@ -536,9 +536,10 @@ over each triangle (exact for the linear phase exp(jk δk·r')).
 """
 function solve_po(mesh::TriMesh, freq_hz::Real, excitation::PlaneWaveExcitation;
                   grid::SphGrid=make_sph_grid(36, 72),
-                  c0::Float64=299792458.0,
-                  eta0::Float64=376.730313668,
+                  c0::Real=299792458.0,
+                  eta0::Real=376.730313668,
                   max_work_bytes::Integer=_DEFAULT_MAX_PO_WORK_BYTES)
+    c0, eta0 = map(_float64, (c0, eta0))
     NΩ, frequency, k, k_hat =
         _validate_po_inputs(grid, freq_hz, excitation, c0, eta0)
     assert_mesh_quality(

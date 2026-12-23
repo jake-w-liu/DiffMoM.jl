@@ -69,3 +69,23 @@ misplaced_docstrings = [
        Base.isexported(DiffMoM, Symbol(signature[1]))
 ]
 @test isempty(misplaced_docstrings)
+# An integer such as `aca_eta=2` is a number, too. No argument or keyword of a public
+# function is declared as `Float64` alone.
+narrow_arguments = String[]
+for name in names(DiffMoM)
+    public_function = getglobal(DiffMoM, name)
+    public_function isa Function || continue
+    for method in methods(public_function)
+        method.module === DiffMoM || continue
+        # The declared types of keywords belong to a function of their own.
+        body = isempty(Base.kwarg_decl(method)) ? () : methods(Base.bodyfunction(method))
+        for definition in (method, body...)
+            types = Base.unwrap_unionall(definition.sig).parameters[2:end]
+            for (argument, type) in zip(Base.method_argnames(definition)[2:end], types)
+                type in (Float64, Union{Nothing,Float64}) &&
+                    push!(narrow_arguments, "$name: $argument")
+            end
+        end
+    end
+end
+@test isempty(narrow_arguments)

@@ -51,12 +51,13 @@ E_z^inc(r) = E₀ exp(-ik₀ k̂·r)
 """
 function planewave_2d(
     mesh::Mesh2D,
-    k0::Float64,
-    phi_inc::Float64;
-    E0::Float64=1.0,
+    k0::Real,
+    phi_inc::Real;
+    E0::Real=1.0,
     max_exact_phase_work::Integer=
         _DEFAULT_MAX_PLANEWAVE_EXACT_PHASE_WORK_2D,
 )
+    k0, phi_inc, E0 = map(_float64, (k0, phi_inc, E0))
     _validate_mesh_2d(mesh)
     _validate_positive_finite_2d(k0, "planewave_2d wavenumber")
     isfinite(phi_inc) ||
@@ -115,7 +116,8 @@ end
 Generate incident field from a 2D line source at position `r_src`.
 E_z^inc(r) = (-i/4) H₀⁽²⁾(k₀|r - r_src|) (unit amplitude)
 """
-function linesource_2d(mesh::Mesh2D, k0::Float64, r_src::Vec2)
+function linesource_2d(mesh::Mesh2D, k0::Real, r_src::Vec2)
+    k0 = _float64(k0)
     _validate_mesh_2d(mesh)
     _validate_positive_finite_2d(k0, "linesource_2d wavenumber")
     _validate_finite_vec2_2d(r_src, "linesource_2d source point")

@@ -238,7 +238,7 @@ function plot_mesh_comparison(mesh_a::TriMesh, mesh_b::TriMesh;
                               color_b=:darkorange,
                               camera::Tuple{Real,Real}=(30, 30),
                               size::Tuple{Int,Int}=(1200, 520),
-                              pad_frac::Float64=0.04,
+                              pad_frac::Real=0.04,
                               linewidth::Real=0.7,
                               guidefontsize::Int=10,
                               tickfontsize::Int=8,
@@ -248,6 +248,7 @@ function plot_mesh_comparison(mesh_a::TriMesh, mesh_b::TriMesh;
                               max_output_bytes::Integer=
                                   _DEFAULT_MAX_MESH_EDGE_OUTPUT_BYTES,
                               kwargs...)
+    pad_frac = _float64(pad_frac)
     xlims, ylims, zlims = _realistic_axis_limits([mesh_a, mesh_b]; pad_frac=pad_frac)
     segment_limit = _validated_resource_limit(
         "max_output_bytes", max_output_bytes)

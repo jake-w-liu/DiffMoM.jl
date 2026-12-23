@@ -109,8 +109,8 @@ Build an octree over RWG basis function centers for MLFMA.
 | Parameter | Type | Default | Description |
 |-----------|------|---------|-------------|
 | `centers` | `Vector{Vec3}` | -- | BF center positions (from `rwg_centers`). |
-| `k` | `Float64` | -- | Wavenumber (rad/m). |
-| `leaf_lambda` | `Float64` | `0.25` | Leaf box edge length in wavelengths. |
+| `k` | `Real` | -- | Wavenumber (rad/m). |
+| `leaf_lambda` | `Real` | `0.25` | Leaf box edge length in wavelengths. |
 | `max_boxes` | `Integer` | `30_000_000` | Maximum conservative count of nonempty boxes across all levels. |
 | `max_storage_bytes` | `Integer` | `Sys.free_memory()` | Maximum conservative octree payload and construction-workspace estimate. |
 

@@ -151,7 +151,7 @@ weights above 1 are scaled down.
 | Parameter | Type | Description |
 |-----------|------|-------------|
 | `mesh` | `TriMesh` | Mesh with `Nt` triangles. |
-| `r_min` | `Float64` | Filter radius (meters). |
+| `r_min` | `Real` | Filter radius (meters). |
 | `max_triplet_bytes` | `Integer` | Maximum raw payload of the temporary row, column, and value triplet arrays. The exact triplet count is checked before those arrays are allocated. |
 
 **Returns:** Tuple `(W, w_sum)` where:

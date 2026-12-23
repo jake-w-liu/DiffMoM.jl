@@ -243,8 +243,9 @@ identical sparsity pattern and values as the brute-force double loop.
 """
 function build_filter_weights(
         mesh::TriMesh,
-        r_min::Float64;
+        r_min::Real;
         max_triplet_bytes::Integer=_DEFAULT_MAX_FILTER_TRIPLET_BYTES)
+    r_min = _float64(r_min)
     isfinite(r_min) && r_min > 0 ||
         throw(ArgumentError(
             "r_min must be finite and positive, got $r_min"))

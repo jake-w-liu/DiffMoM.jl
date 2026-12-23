@@ -511,13 +511,14 @@ function assemble_Z_efie(mesh::TriMesh, rwg::RWGData, k;
                          mesh_precheck::Bool=true,
                          allow_boundary::Bool=true,
                          require_closed::Bool=false,
-                         area_tol_rel::Float64=1e-12,
+                         area_tol_rel::Real=1e-12,
                          max_output_bytes::Integer=
                              _default_max_dense_payload_bytes(),
                          max_cache_bytes::Integer=
                              _default_max_dense_payload_bytes(),
                          max_adjacency_pairs::Integer=
                              _DEFAULT_MAX_EFIE_ADJACENCY_PAIRS)
+    area_tol_rel = _float64(area_tol_rel)
     _validate_mesh_rwg_pair(mesh, rwg)
     N = rwg.nedges
     matrix_bytes = _checked_array_payload_bytes(
@@ -1172,11 +1173,12 @@ function matrixfree_efie_operator(mesh::TriMesh, rwg::RWGData, k;
                                   mesh_precheck::Bool=true,
                                   allow_boundary::Bool=true,
                                   require_closed::Bool=false,
-                                  area_tol_rel::Float64=1e-12,
+                                  area_tol_rel::Real=1e-12,
                                   max_cache_bytes::Integer=
                                       _default_max_dense_payload_bytes(),
                                   max_adjacency_pairs::Integer=
                                       _DEFAULT_MAX_EFIE_ADJACENCY_PAIRS)
+    area_tol_rel = _float64(area_tol_rel)
     _validate_mesh_rwg_pair(mesh, rwg)
     if mesh_precheck
         assert_mesh_quality(mesh;

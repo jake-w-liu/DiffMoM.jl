@@ -54,7 +54,7 @@ closer to the ground than one triangle size use the integrals for close triangle
 """
 function assemble_Z_efie_grounded(mesh::TriMesh, rwg::RWGData, k,
                                   lattice::PeriodicLattice; height::Real,
-                                  quad_order::Int=3, eta0::Float64=376.730313668,
+                                  quad_order::Int=3, eta0::Real=376.730313668,
                                   max_work_bytes::Integer=_default_max_dense_payload_bytes(),
                                   max_cache_bytes::Integer=
                                       _default_max_dense_payload_bytes(),
@@ -62,6 +62,7 @@ function assemble_Z_efie_grounded(mesh::TriMesh, rwg::RWGData, k,
                                       _DEFAULT_MAX_EFIE_ADJACENCY_PAIRS,
                                   max_green_terms::Integer=
                                       _DEFAULT_MAX_PERIODIC_GREEN_TERMS)
+    eta0 = _float64(eta0)
     _validate_mesh_rwg_pair(mesh, rwg)
     work_bytes = _checked_array_payload_bytes(
         ComplexF64, 3, rwg.nedges, rwg.nedges;

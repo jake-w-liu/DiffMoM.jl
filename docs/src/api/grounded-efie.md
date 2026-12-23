@@ -60,7 +60,7 @@ does not matter. Only `height` sets the distance to the ground.
 | `lattice` | `PeriodicLattice` | -- | Unit-cell periodic setup. |
 | `height` | `Real` | -- | Finite positive distance `h` above the PEC ground plane (meters). |
 | `quad_order` | `Int` | `3` | Triangle quadrature order. |
-| `eta0` | `Float64` | `376.730313668` | Free-space impedance (Ohm). |
+| `eta0` | `Real` | `376.730313668` | Free-space impedance (Ohm). |
 | `max_work_bytes` | `Integer` | `Sys.free_memory()` | Maximum combined raw payload of the three simultaneously resident dense matrices, checked before assembly. |
 | `max_cache_bytes` | `Integer` | `Sys.free_memory()` | Estimated peak ceiling for each sequential direct/image auxiliary cache, including quadrature geometry, the lists of images and Floquet orders with their transforms, incidence storage, row locks, and task scratch. |
 | `max_adjacency_pairs` | `Integer` | `20_000_000` | Maximum edge-derived triangle-pair records in the free-space EFIE cache. |

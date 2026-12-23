@@ -677,12 +677,13 @@ function assemble_magnetic_field_operator_3d(mesh::TriMesh, rwg::RWGData, k;
                                              quad_order::Int=3,
                                              singular_quad_order::Int=7,
                                              mesh_precheck::Bool=true,
-                                             area_tol_rel::Float64=1e-12,
+                                             area_tol_rel::Real=1e-12,
                                              max_output_bytes::Integer=_default_max_dense_payload_bytes(),
                                              max_cache_bytes::Integer=
                                                  _default_max_dense_payload_bytes(),
                                              max_near_pairs::Integer=
                                                  _DEFAULT_MAX_SURFACE_NEAR_PAIRS_3D)
+    area_tol_rel = _float64(area_tol_rel)
     kc = _validated_surface_wavenumber_3d(k)
     output_bytes = _checked_array_payload_bytes(
         ComplexF64, rwg.nedges, rwg.nedges;
@@ -737,11 +738,12 @@ function matrixfree_magnetic_field_operator_3d(mesh::TriMesh, rwg::RWGData, k;
                                                quad_order::Int=3,
                                                singular_quad_order::Int=7,
                                                mesh_precheck::Bool=true,
-                                               area_tol_rel::Float64=1e-12,
+                                               area_tol_rel::Real=1e-12,
                                                max_cache_bytes::Integer=
                                                    _default_max_dense_payload_bytes(),
                                                max_near_pairs::Integer=
                                                    _DEFAULT_MAX_SURFACE_NEAR_PAIRS_3D)
+    area_tol_rel = _float64(area_tol_rel)
     kc = _validated_surface_wavenumber_3d(k)
     _assert_closed_surface_sie_3d(mesh, rwg;
                                   mesh_precheck=mesh_precheck,
@@ -1152,7 +1154,7 @@ function matrixfree_dielectric_sie_operator_3d(mesh::TriMesh, rwg::RWGData,
                                                singular_quad_order::Int=7,
                                                eta0::Real=_ETA0_DDA,
                                                mesh_precheck::Bool=true,
-                                               area_tol_rel::Float64=1e-12,
+                                               area_tol_rel::Real=1e-12,
                                                max_gram_storage_bytes::Integer=_default_max_dense_payload_bytes(),
                                                max_cache_bytes::Integer=
                                                    _default_max_dense_payload_bytes(),
@@ -1160,6 +1162,7 @@ function matrixfree_dielectric_sie_operator_3d(mesh::TriMesh, rwg::RWGData,
                                                    _DEFAULT_MAX_EFIE_ADJACENCY_PAIRS,
                                                max_near_pairs::Integer=
                                                    _DEFAULT_MAX_SURFACE_NEAR_PAIRS_3D)
+    area_tol_rel = _float64(area_tol_rel)
     _validated_surface_sie_formulation_3d(formulation)
     _assert_closed_surface_sie_3d(mesh, rwg;
                                   mesh_precheck=mesh_precheck,
@@ -2070,7 +2073,7 @@ function assemble_dielectric_sie_3d(mesh::TriMesh, rwg::RWGData, k0::Real,
                                     singular_quad_order::Int=7,
                                     eta0::Real=_ETA0_DDA,
                                     mesh_precheck::Bool=true,
-                                    area_tol_rel::Float64=1e-12,
+                                    area_tol_rel::Real=1e-12,
                                     max_work_bytes::Integer=_default_max_dense_payload_bytes(),
                                     max_cache_bytes::Integer=
                                         _default_max_dense_payload_bytes(),
@@ -2078,6 +2081,7 @@ function assemble_dielectric_sie_3d(mesh::TriMesh, rwg::RWGData, k0::Real,
                                         _DEFAULT_MAX_EFIE_ADJACENCY_PAIRS,
                                     max_near_pairs::Integer=
                                         _DEFAULT_MAX_SURFACE_NEAR_PAIRS_3D)
+    area_tol_rel = _float64(area_tol_rel)
     A, _, _ = _surface_sie_blocks_3d(
         mesh, rwg, k0, epsr_in, mur_in, epsr_ext, mur_ext;
         formulation=formulation,
@@ -2139,8 +2143,8 @@ function solve_dielectric_sie_3d(mesh::TriMesh, rwg::RWGData, k0::Real,
                                  singular_quad_order::Int=7,
                                  eta0::Real=_ETA0_DDA,
                                  mesh_precheck::Bool=true,
-                                 area_tol_rel::Float64=1e-12,
-                                 tol::Float64=1e-8,
+                                 area_tol_rel::Real=1e-12,
+                                 tol::Real=1e-8,
                                  maxiter::Int=200,
                                  memory::Int=100,
                                  verbose::Bool=false,
@@ -2153,6 +2157,7 @@ function solve_dielectric_sie_3d(mesh::TriMesh, rwg::RWGData, k0::Real,
                                      _DEFAULT_MAX_EFIE_ADJACENCY_PAIRS,
                                  max_near_pairs::Integer=
                                      _DEFAULT_MAX_SURFACE_NEAR_PAIRS_3D)
+    area_tol_rel, tol = map(_float64, (area_tol_rel, tol))
     solver in (:direct, :gmres) ||
         error("Unsupported dielectric SIE solver: $solver (expected :direct or :gmres).")
     _validated_surface_sie_formulation_3d(formulation)
@@ -2238,8 +2243,8 @@ function solve_dielectric_sie_3d(mesh::TriMesh, rwg::RWGData, k0::Real,
                                  singular_quad_order::Int=7,
                                  eta0::Real=_ETA0_DDA,
                                  mesh_precheck::Bool=true,
-                                 area_tol_rel::Float64=1e-12,
-                                 tol::Float64=1e-8,
+                                 area_tol_rel::Real=1e-12,
+                                 tol::Real=1e-8,
                                  maxiter::Int=200,
                                  memory::Int=100,
                                  verbose::Bool=false,
@@ -2252,6 +2257,7 @@ function solve_dielectric_sie_3d(mesh::TriMesh, rwg::RWGData, k0::Real,
                                      _DEFAULT_MAX_EFIE_ADJACENCY_PAIRS,
                                  max_near_pairs::Integer=
                                      _DEFAULT_MAX_SURFACE_NEAR_PAIRS_3D)
+    area_tol_rel, tol = map(_float64, (area_tol_rel, tol))
     solver in (:direct, :gmres) ||
         error("Unsupported dielectric SIE solver: $solver (expected :direct or :gmres).")
     _validated_surface_sie_formulation_3d(formulation)

@@ -60,8 +60,8 @@ Compute the Physical Optics scattered far-field for a PEC body.
 | `freq_hz` | `Real` | -- | Frequency in Hz (must be > 0). |
 | `excitation` | `PlaneWaveExcitation` | -- | Incident plane wave. |
 | `grid` | `SphGrid` | `make_sph_grid(36, 72)` | Spherical observation grid. |
-| `c0` | `Float64` | `299792458.0` | Speed of light (m/s). |
-| `eta0` | `Float64` | `376.730313668` | Free-space impedance (ohms). |
+| `c0` | `Real` | `299792458.0` | Speed of light (m/s). |
+| `eta0` | `Real` | `376.730313668` | Free-space impedance (ohms). |
 | `max_work_bytes` | `Integer` | `536_870_912` | Maximum raw payload of solver-owned outputs and construction workspaces, checked before allocation. |
 
 **Returns:** `POResult`.
@@ -237,7 +237,7 @@ face (boundary edges) are treated as half-planes (`α = 2π`).
 | Parameter | Type | Default | Description |
 |-----------|------|---------|-------------|
 | `mesh` | `TriMesh` | -- | Triangle mesh of the scatterer. |
-| `min_dihedral_deg` | `Float64` | `5.0` | Minimum dihedral angle (degrees) for an interior edge to be kept. |
+| `min_dihedral_deg` | `Real` | `5.0` | Minimum dihedral angle (degrees) for an interior edge to be kept. |
 | `include_boundary` | `Bool` | `true` | If `true`, keep boundary (open) edges as half-planes. |
 
 **Returns:** `Vector{DiffractionEdge}`.
@@ -254,9 +254,9 @@ Compute the PO+PTD scattered far-field for a PEC sheet or body.
 | `freq_hz` | `Real` | -- | Frequency in Hz. |
 | `excitation` | `PlaneWaveExcitation` | -- | Incident plane wave. |
 | `grid` | `SphGrid` | `make_sph_grid(36, 72)` | Spherical observation grid. |
-| `c0` | `Float64` | `299792458.0` | Speed of light (m/s). |
-| `eta0` | `Float64` | `376.730313668` | Free-space impedance (ohms). |
-| `min_dihedral_deg` | `Float64` | `5.0` | Passed to `extract_diffraction_edges`. Set it above the facet angle of curved surfaces. |
+| `c0` | `Real` | `299792458.0` | Speed of light (m/s). |
+| `eta0` | `Real` | `376.730313668` | Free-space impedance (ohms). |
+| `min_dihedral_deg` | `Real` | `5.0` | Passed to `extract_diffraction_edges`. Set it above the facet angle of curved surfaces. |
 | `include_boundary` | `Bool` | `true` | Passed to `extract_diffraction_edges`. |
 | `max_work_bytes` | `Integer` | `536_870_912` | Maximum combined raw payload of the PO and PTD outputs and construction workspaces, checked before field allocation. |
 

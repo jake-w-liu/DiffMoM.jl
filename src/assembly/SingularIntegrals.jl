@@ -440,7 +440,7 @@ function self_cell_contribution(
     rwg_vals_m::Vector{<:SVector{3,<:Number}},
     rwg_vals_n::Vector{<:SVector{3,<:Number}},
     div_m::Number, div_n::Number,
-    Am::Float64, wq, k,
+    Am::Real, wq, k,
     wq_hi=wq, quad_pts_tm_hi::Vector{Vec3}=quad_pts_tm)
 
     return adjacent_cell_contribution(
@@ -518,9 +518,10 @@ function adjacent_cell_contribution(
     rwg_vals_m::Vector{<:SVector{3,<:Number}},
     rwg_vals_n::Vector{<:SVector{3,<:Number}},
     div_m::Number, div_n::Number,
-    Am::Float64, An::Float64,
+    Am::Real, An::Real,
     wq, k,
     wq_hi, quad_pts_tm_hi::Vector{Vec3}, quad_pts_tn_hi::Vector{Vec3})
+    Am, An = map(_float64, (Am, An))
 
     _validate_mesh_rwg_pair(mesh, rwg)
     a = ntuple(i -> _mesh_vertex(mesh, mesh.tri[i, tm]), 3)

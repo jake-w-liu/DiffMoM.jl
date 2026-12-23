@@ -1111,9 +1111,9 @@ column-major order without a triplet intermediate.
 The exact entry count and raw CSC payload are capped before the EFIE
 cache or output arrays are allocated.
 """
-function assemble_mlfma_nearfield(octree::Octree, mesh::TriMesh, rwg::RWGData, k::Float64;
+function assemble_mlfma_nearfield(octree::Octree, mesh::TriMesh, rwg::RWGData, k::Real;
                                    quad_order::Int=3,
-                                   eta0::Float64=376.730313668,
+                                   eta0::Real=376.730313668,
                                    max_nearfield_entries::Int=
                                        _DEFAULT_MAX_MLFMA_NEARFIELD_ENTRIES,
                                    max_nearfield_bytes::Int=
@@ -1126,6 +1126,7 @@ function assemble_mlfma_nearfield(octree::Octree, mesh::TriMesh, rwg::RWGData, k
                                    cfie_alpha::Real=_DEFAULT_CFIE_ALPHA,
                                    near_quad_order::Int=7,
                                    singular_quad_points::Int=8)
+    k, eta0 = map(_float64, (k, eta0))
     _validate_mesh_rwg_pair(mesh, rwg)
     _validated_pec_formulation(formulation)
     N = rwg.nedges
@@ -1694,11 +1695,11 @@ closed surface and store a second leaf-pattern array.
 - `cfie_alpha=0.5`: CFIE weight `α` in `α Z^E + (1-α) η Z^M`
 - `near_quad_order=7`, `singular_quad_points=8`: MFIE near-field rules
 """
-function build_mlfma_operator(mesh::TriMesh, rwg::RWGData, k::Float64;
-                               leaf_lambda::Float64=0.25,
+function build_mlfma_operator(mesh::TriMesh, rwg::RWGData, k::Real;
+                               leaf_lambda::Real=0.25,
                                quad_order::Int=3,
                                precision::Int=3,
-                               eta0::Float64=376.730313668,
+                               eta0::Real=376.730313668,
                                max_sampling_points::Int=
                                    _DEFAULT_MAX_SPHERE_SAMPLING_POINTS,
                                max_setup_bytes::Int=
@@ -1720,6 +1721,7 @@ function build_mlfma_operator(mesh::TriMesh, rwg::RWGData, k::Float64;
                                cfie_alpha::Real=_DEFAULT_CFIE_ALPHA,
                                near_quad_order::Int=7,
                                singular_quad_points::Int=8)
+    k, leaf_lambda, eta0 = map(_float64, (k, leaf_lambda, eta0))
     _validate_mesh_rwg_pair(mesh, rwg)
     _validated_pec_formulation(formulation)
     alpha_value = formulation === :cfie ?

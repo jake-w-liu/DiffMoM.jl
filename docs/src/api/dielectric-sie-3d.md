@@ -97,7 +97,7 @@ where `G` is the homogeneous-medium Green function at wavenumber `k`. This is th
 | `quad_order` | `Int` | `3` | Quadrature order for separated triangle pairs. |
 | `singular_quad_order` | `Int` | `7` | Order of the rule on both triangles for the smooth part of the kernel of touching and close pairs. |
 | `mesh_precheck` | `Bool` | `true` | If `true`, assert mesh quality with `allow_boundary=false, require_closed=true`. |
-| `area_tol_rel` | `Float64` | `1e-12` | Relative tolerance for degenerate-triangle detection in the precheck. |
+| `area_tol_rel` | `Real` | `1e-12` | Relative tolerance for degenerate-triangle detection in the precheck. |
 | `max_output_bytes` | `Integer` | `Sys.free_memory()` | Raw-payload ceiling for the dense `N x N` result, checked before mesh and quadrature work. |
 | `max_cache_bytes` | `Integer` | `Sys.free_memory()` | Estimated peak ceiling for quadrature and near-pair cache construction. |
 | `max_near_pairs` | `Integer` | `20_000_000` | Maximum vertex-derived triangle-pair records before deduplication. |
@@ -237,7 +237,7 @@ where `A11`/`A22` are the (row-weighted) EFIE `T` blocks for the electric/magnet
 | `singular_quad_order` | `Int` | `7` | Rule on both triangles for the smooth part of `grad(G)` of touching and close pairs. |
 | `eta0` | `Real` | `376.730313668` | Free-space impedance (Ohm). |
 | `mesh_precheck` | `Bool` | `true` | Assert closed-surface mesh quality before assembly. |
-| `area_tol_rel` | `Float64` | `1e-12` | Relative degenerate-triangle tolerance. |
+| `area_tol_rel` | `Real` | `1e-12` | Relative degenerate-triangle tolerance. |
 | `max_work_bytes` | `Integer` | `Sys.free_memory()` | Raw-payload ceiling for the returned `2N x 2N` matrix and one regional `N x N` matrix at a time (`5 N^2` complex numbers), checked before assembly. |
 | `max_cache_bytes` | `Integer` | `Sys.free_memory()` | Estimated per-cache peak ceiling for regional EFIE and magnetic-field quadrature caches. |
 | `max_adjacency_pairs` | `Integer` | `20_000_000` | Maximum edge-derived EFIE triangle-pair records. |
@@ -402,8 +402,8 @@ A `rhs` vector belongs to one formulation, because the two use different test fu
 | `singular_quad_order` | `Int` | `7` | Rule on both triangles for the smooth part of `grad(G)` of touching and close pairs. |
 | `eta0` | `Real` | `376.730313668` | Free-space impedance (Ohm). |
 | `mesh_precheck` | `Bool` | `true` | Assert closed-surface mesh quality before assembly. |
-| `area_tol_rel` | `Float64` | `1e-12` | Relative degenerate-triangle tolerance. |
-| `tol` | `Float64` | `1e-8` | GMRES relative tolerance (`rtol`); used only for `solver=:gmres`. |
+| `area_tol_rel` | `Real` | `1e-12` | Relative degenerate-triangle tolerance. |
+| `tol` | `Real` | `1e-8` | GMRES relative tolerance (`rtol`); used only for `solver=:gmres`. |
 | `maxiter` | `Int` | `200` | GMRES maximum iterations (`itmax`); used only for `solver=:gmres`. |
 | `memory` | `Int` | `100` | GMRES restart memory; used only for `solver=:gmres`. |
 | `verbose` | `Bool` | `false` | If `true`, print GMRES progress; used only for `solver=:gmres`. |

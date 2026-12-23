@@ -91,7 +91,7 @@ mask = direction_mask(grid, direction; half_angle=pi/18)
 |-----------|------|---------|-------------|
 | `grid` | `SphGrid` | -- | Spherical grid. |
 | `direction` | `Vec3` | -- | Center direction of the cone (will be normalized). |
-| `half_angle` | `Float64` | `pi/18` (~10 deg) | Half-angle of the cone in radians. |
+| `half_angle` | `Real` | `pi/18` (~10 deg) | Half-angle of the cone in radians. |
 
 **Returns:** `BitVector` of length `N_omega` with `true` where `dot(rhat_q, direction) >= cos(half_angle)`.
 
@@ -146,10 +146,10 @@ configs = build_multiangle_configs(mesh, rwg, k, angles;
 |-----------|------|---------|-------------|
 | `mesh` | `TriMesh` | -- | Triangle mesh. |
 | `rwg` | `RWGData` | -- | RWG basis data. |
-| `k` | `Float64` | -- | Wavenumber (rad/m). |
+| `k` | `Real` | -- | Wavenumber (rad/m). |
 | `angles` | `Vector{<:NamedTuple}` | -- | Incidence angle specifications (see below). |
 | `grid` | `SphGrid` | -- | Spherical grid (keyword argument, shared across all angles). Only its directions inside the backscatter cones take time and memory. |
-| `backscatter_cone` | `Float64` | `15.0` | Half-angle of backscatter mask in degrees. The cone of every angle must hold at least one direction of the grid. |
+| `backscatter_cone` | `Real` | `15.0` | Half-angle of backscatter mask in degrees. The cone of every angle must hold at least one direction of the grid. |
 | `matrix_free_Q` | `Bool` | `false` | Store a `FarFieldQMatrix` instead of a dense `N x N` matrix for each angle. |
 | `rcs_component` | `Symbol` | `:copol` | Field component that counts: `:copol` along the incident polarization, `:crosspol` across it, or `:total` for both. `pol_copolar` carries the directions from the backscatter direction to the rest of the cone. |
 | `max_work_bytes` | `Integer` | `Sys.free_memory()` | Ceiling for simultaneously live raw payload owned by the batch build, including shared radiation data, excitation quadrature, returned configurations, and dense-Q workspace. |
@@ -199,7 +199,7 @@ Minimize total weighted backscatter RCS using projected L-BFGS with adjoint grad
 | `Z_base` | `AbstractMatrix{ComplexF64}` | Base EFIE operator (MLFMA, ACA, or dense). |
 | `Mp` | `Vector{<:AbstractMatrix}` | Patch mass matrices from `precompute_patch_mass`. |
 | `configs` | `Vector{AngleConfig}` | From `build_multiangle_configs`. |
-| `theta0` | `Vector{Float64}` | Initial impedance parameter vector (length P). |
+| `theta0` | `AbstractVector{<:Real}` | Initial impedance parameter vector (length P). |
 
 **Keyword arguments:**
 
@@ -214,7 +214,7 @@ Minimize total weighted backscatter RCS using projected L-BFGS with adjoint grad
 | `lb` | real scalar, real vector, or `nothing` | `nothing` | Lower bounds on theta. A scalar applies to every parameter. |
 | `ub` | real scalar, real vector, or `nothing` | `nothing` | Upper bounds on theta. A scalar applies to every parameter. |
 | `preconditioner` | `AbstractPreconditionerData` or `nothing` | `nothing` | GMRES preconditioner; compare iteration count and true residual for the target system. |
-| `gmres_tol` | `Float64` | `1e-6` | GMRES relative tolerance. |
+| `gmres_tol` | `Real` | `1e-6` | GMRES relative tolerance. |
 | `gmres_maxiter` | `Int` | `300` | Maximum GMRES iterations per solve. |
 | `max_workspace_bytes` | `Integer` | `Sys.free_memory()` | Aggregate raw-payload ceiling for dense optimization, including factors and pivots, per-angle fields and objective buffers, parameter work vectors, and conditional exact solves. Matrix-free ACA/MLFMA paths do not allocate this dense workspace. |
 

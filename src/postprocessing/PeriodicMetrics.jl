@@ -1455,15 +1455,16 @@ function reflection_coefficients(mesh::TriMesh, rwg::RWGData,
                                  I_coeffs::Vector{<:Number},
                                  k::Real, lattice::PeriodicLattice;
                                  quad_order::Int=3, N_orders::Int=3,
-                                 E0::Float64=1.0,
+                                 E0::Real=1.0,
                                  pol::SVector{3,Float64}=SVector(1.0, 0.0, 0.0),
-                                 eta0::Float64=376.730313668,
+                                 eta0::Real=376.730313668,
                                  max_work_bytes::Integer=
                                      _DEFAULT_MAX_PERIODIC_REFLECTION_WORK_BYTES,
                                  max_fourier_terms::Integer=
                                      _DEFAULT_MAX_PERIODIC_FOURIER_TERMS,
                                  max_exact_fourier_terms::Integer=
                                      _DEFAULT_MAX_PERIODIC_EXACT_FOURIER_TERMS)
+    E0, eta0 = map(_float64, (E0, eta0))
     kw = _validated_lattice_wavenumber(k, lattice)
     _validate_periodic_field_normalization(E0, eta0)
     _validate_periodic_polarization(pol)
@@ -1524,14 +1525,15 @@ function reflection_coefficient_vectors(mesh::TriMesh, rwg::RWGData,
                                         I_coeffs::Vector{<:Number},
                                         k::Real, lattice::PeriodicLattice;
                                         quad_order::Int=3, N_orders::Int=3,
-                                        E0::Float64=1.0,
-                                        eta0::Float64=376.730313668,
+                                        E0::Real=1.0,
+                                        eta0::Real=376.730313668,
                                         max_work_bytes::Integer=
                                             _DEFAULT_MAX_PERIODIC_REFLECTION_WORK_BYTES,
                                         max_fourier_terms::Integer=
                                             _DEFAULT_MAX_PERIODIC_FOURIER_TERMS,
                                         max_exact_fourier_terms::Integer=
                                             _DEFAULT_MAX_PERIODIC_EXACT_FOURIER_TERMS)
+    E0, eta0 = map(_float64, (E0, eta0))
     kw = _validated_lattice_wavenumber(k, lattice)
     _validate_periodic_field_normalization(E0, eta0)
     _preflight_periodic_reflection_base(N_orders, max_work_bytes)
@@ -1725,12 +1727,13 @@ function power_balance(I_coeffs::Vector{<:Number},
                        k::Real,
                        modes::Vector{FloquetMode},
                        R_coeffs::_PeriodicAmplitudes;
-                       eta0::Float64=376.730313668,
-                       E0::Float64=1.0,
+                       eta0::Real=376.730313668,
+                       E0::Real=1.0,
                        transmission::Symbol=:none,
                        T_coeffs::Union{Nothing,_PeriodicAmplitudes}=nothing,
                        incident_order::Tuple{Int,Int}=(0, 0),
                        pol::SVector{3,Float64}=SVector(1.0, 0.0, 0.0))
+    eta0, E0 = map(_float64, (eta0, E0))
     transmission in (:none, :closure, :floquet) ||
         throw(ArgumentError(
             "Unknown transmission mode: $transmission (expected :none, :closure, or :floquet)"
@@ -1865,8 +1868,9 @@ function specular_rcs_objective(mesh::TriMesh, rwg::RWGData,
                                 grid::SphGrid, k::Real,
                                 lattice::PeriodicLattice;
                                 quad_order::Int=3,
-                                half_angle::Float64=π/18,
+                                half_angle::Real=π/18,
                                 polarization=:x)
+    half_angle = _float64(half_angle)
     _validate_mesh_rwg_pair(mesh, rwg)
     kw = _validated_lattice_wavenumber(k, lattice)
     # Specular (0,0) reflected order keeps the incident transverse wavevector and

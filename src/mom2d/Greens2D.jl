@@ -250,7 +250,8 @@ end
 
 Uses exp(+iωt) convention with outgoing H₀⁽²⁾.
 """
-function greens_2d(r::Vec2, rp::Vec2, k::Float64)
+function greens_2d(r::Vec2, rp::Vec2, k::Real)
+    k = _float64(k)
     _validate_finite_vec2_2d(r, "greens_2d observation point")
     _validate_finite_vec2_2d(rp, "greens_2d source point")
     _validate_positive_finite_2d(k, "greens_2d wavenumber")
@@ -289,7 +290,8 @@ Analytical integral of G₂D over a circular cell of radius `a_eq`:
 
 Derived from: d/du[u H₁⁽²⁾(u)] = u H₀⁽²⁾(u).
 """
-function self_cell_integral_2d(k::Float64, a_eq::Float64)
+function self_cell_integral_2d(k::Real, a_eq::Real)
+    k, a_eq = map(_float64, (k, a_eq))
     _validate_positive_finite_2d(k, "self-cell wavenumber")
     _validate_positive_finite_2d(a_eq, "self-cell equivalent radius")
     ka = k * a_eq

@@ -24,7 +24,7 @@ Constructs `RWGData` from the interior edges of a triangle mesh. Each interior e
 | `precheck` | `Bool` | `true` | Run mesh quality checks before basis construction. Keep this enabled for imported meshes unless they were checked separately. |
 | `allow_boundary` | `Bool` | `true` | Allow boundary edges (edges belonging to only one triangle). These edges do not generate RWG basis functions. Set to `true` for open surfaces (plates, reflectors). |
 | `require_closed` | `Bool` | `false` | Require that the surface is closed (zero boundary edges). Set to `true` for enclosed PEC bodies where boundary edges indicate a mesh defect. |
-| `area_tol_rel` | `Float64` | `1e-12` | Relative tolerance for degenerate triangle detection during precheck. |
+| `area_tol_rel` | `Real` | `1e-12` | Relative tolerance for degenerate triangle detection during precheck. |
 | `allow_junctions` | `Bool` | `false` | Accept edges with three or more triangles. Only the EFIE solvers take such functions (dense, matrix-free, ACA and MLFMA, `solve_scattering(...; allow_junctions=true)`). The MFIE, CFIE and dielectric solvers reject them. |
 
 The precheck warns when surfaces touch without a common edge, for example along

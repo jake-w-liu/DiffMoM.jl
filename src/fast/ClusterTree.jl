@@ -233,7 +233,8 @@ Test the standard H-matrix admissibility condition:
 
 Returns `true` if the block (i, j) can be approximated as low-rank.
 """
-function is_admissible(tree::ClusterTree, i::Int, j::Int; eta::Float64=1.5)
+function is_admissible(tree::ClusterTree, i::Int, j::Int; eta::Real=1.5)
+    eta = _float64(eta)
     (isfinite(eta) && eta > 0.0) ||
         throw(ArgumentError(
             "eta must be finite and positive, got $eta"))

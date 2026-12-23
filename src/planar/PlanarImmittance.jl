@@ -208,7 +208,8 @@ Per-mode transmission-line state for transverse cutoff `kc2 = kx^2 + ky^2`
 [m^-2] at angular frequency `omega` and polarization `pol`.
 """
 function planar_mode_cascade(stack::PlanarStackup{T}, omega::Number,
-        kc2::Float64, pol::PlanarPol) where {T<:Number}
+        kc2::Real, pol::PlanarPol) where {T<:Number}
+    kc2 = _float64(kc2)
     planar_validate(stack)
     isfinite(omega) && real(omega) > 0 ||
         throw(ArgumentError("omega must be finite with Re > 0"))

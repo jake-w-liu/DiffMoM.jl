@@ -250,11 +250,12 @@ inside the material, `E = reduce(vcat, total_field_dda_3d(res))`, use
 function solve_dda_adjoint_3d(res::DDAResult3D, grad_E_flat;
                               field::Symbol=:exciting,
                               solver::Symbol=:direct,
-                              tol::Float64=1e-8,
+                              tol::Real=1e-8,
                               maxiter::Int=200,
                               memory::Int=20,
                               verbose::Bool=false,
                               check_gmres_convergence::Bool=true)
+    tol = _float64(tol)
     solver in (:direct, :gmres) ||
         throw(ArgumentError(
             "Unsupported DDA adjoint solver: $solver " *

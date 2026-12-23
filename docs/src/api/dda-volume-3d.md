@@ -411,7 +411,7 @@ the material.
 | `radiative_correction` | `Bool` | `false` | Apply the radiation-reaction correction. |
 | `solver` | `Symbol` | `:direct` | `:direct` (dense LU), `:gmres` (matrix-free) or `:fft_gmres` (uses the FFT operator; the choice for more than a few hundred voxels). |
 | `max_matrix_bytes` | `Integer` | `Sys.free_memory()` | Combined raw-payload ceiling for the direct solver's retained dense matrix, LU factors/pivots, worst-case material vectors, and simultaneous field buffers. A larger 4352-bit factor/solve estimate is checked if that exceptional path is required. Ignored by the iterative solvers. |
-| `tol` | `Float64` | `1e-8` | GMRES relative tolerance (`rtol`). |
+| `tol` | `Real` | `1e-8` | GMRES relative tolerance (`rtol`). |
 | `maxiter` | `Int` | `200` | Maximum GMRES iterations. |
 | `memory` | `Int` | `20` | GMRES restart memory. |
 | `verbose` | `Bool` | `false` | Print GMRES progress. |
@@ -720,7 +720,7 @@ scattered-field and far-field post-processing.
 | `radiative_correction` | `Bool` | `false` | Apply the radiation-reaction correction. |
 | `solver` | `Symbol` | `:direct` | `:direct`, `:gmres`, or `:fft_gmres` (uses the FFT operator). |
 | `max_matrix_bytes` | `Integer` | `Sys.free_memory()` | Combined raw-payload ceiling for the direct solver's retained dense matrix, LU factors/pivots, polarizability vector, and simultaneous electric/magnetic field buffers. A larger 4352-bit factor/solve estimate is checked if that exceptional path is required. Ignored by iterative solvers. |
-| `tol` | `Float64` | `1e-8` | GMRES relative tolerance. |
+| `tol` | `Real` | `1e-8` | GMRES relative tolerance. |
 | `maxiter` | `Int` | `200` | Maximum GMRES iterations. |
 | `memory` | `Int` | `20` | GMRES restart memory. |
 | `verbose` | `Bool` | `false` | Print GMRES progress. |
@@ -1030,7 +1030,7 @@ use the FFT if the forward solve did.
 | `grad_E_flat` | `AbstractVector` | -- | Adjoint RHS, length `nvoxels` (of `CVec3`) or `3*nvoxels` (flat). |
 | `field` | `Symbol` | `:exciting` | Field of the objective: `:exciting` (`result.E_exc`) or `:total` (`total_field_dda_3d(result)`). |
 | `solver` | `Symbol` | `:direct` | `:direct` (LU/adjoint solve) or `:gmres`. |
-| `tol` | `Float64` | `1e-8` | GMRES relative tolerance. |
+| `tol` | `Real` | `1e-8` | GMRES relative tolerance. |
 | `maxiter` | `Int` | `200` | Maximum GMRES iterations. |
 | `memory` | `Int` | `20` | GMRES restart memory. |
 | `verbose` | `Bool` | `false` | Print GMRES progress. |

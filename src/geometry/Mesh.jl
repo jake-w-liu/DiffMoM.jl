@@ -1314,9 +1314,10 @@ The report includes:
   Two surfaces touch there without a common edge, so no basis function carries
   current from one to the other. `check_contacts=false` skips this search.
 """
-function mesh_quality_report(mesh::TriMesh; area_tol_rel::Float64=1e-12,
+function mesh_quality_report(mesh::TriMesh; area_tol_rel::Real=1e-12,
                              check_orientation::Bool=true,
                              check_contacts::Bool=true)
+    area_tol_rel = _float64(area_tol_rel)
     Nv = nvertices(mesh)
     Nt = ntriangles(mesh)
 
@@ -1486,9 +1487,10 @@ edges with three or more triangles.
 function assert_mesh_quality(mesh::TriMesh;
                              allow_boundary::Bool=true,
                              require_closed::Bool=false,
-                             area_tol_rel::Float64=1e-12,
+                             area_tol_rel::Real=1e-12,
                              allow_junctions::Bool=false,
                              check_contacts::Bool=true)
+    area_tol_rel = _float64(area_tol_rel)
     report = mesh_quality_report(
         mesh; area_tol_rel=area_tol_rel, check_orientation=true,
         check_contacts=check_contacts)
@@ -2256,11 +2258,12 @@ of a thin plate. Use `coarsen_mesh_to_target_rwg` to reduce a mesh; it keeps
 closed surfaces closed.
 """
 function cluster_mesh_vertices(
-        mesh::TriMesh, h::Float64;
+        mesh::TriMesh, h::Real;
         max_exact_cell_indices::Integer=
             _DEFAULT_CLUSTER_MAX_EXACT_CELL_INDICES,
         max_exact_area_checks::Integer=
             _DEFAULT_CLUSTER_MAX_EXACT_AREA_CHECKS)
+    h = _float64(h)
     return _cluster_mesh_vertices(
         mesh, h, nothing; max_exact_cell_indices, max_exact_area_checks)
 end
@@ -2487,8 +2490,9 @@ function coarsen_mesh_to_target_rwg(mesh::TriMesh, target_rwg::Int;
                                     max_iters::Int=10,
                                     allow_boundary::Bool=true,
                                     require_closed::Bool=false,
-                                    area_tol_rel::Float64=1e-12,
+                                    area_tol_rel::Real=1e-12,
                                     strict_nonmanifold::Bool=true)
+    area_tol_rel = _float64(area_tol_rel)
     target_rwg > 0 ||
         throw(ArgumentError("coarsen_mesh_to_target_rwg: target_rwg must be positive, got $target_rwg"))
     max_iters >= 1 ||
@@ -3255,12 +3259,13 @@ Returns a named tuple containing the repaired mesh and before/after reports.
 function repair_mesh_for_simulation(mesh::TriMesh;
                                     allow_boundary::Bool=true,
                                     require_closed::Bool=false,
-                                    area_tol_rel::Float64=1e-12,
+                                    area_tol_rel::Real=1e-12,
                                     drop_invalid::Bool=true,
                                     drop_degenerate::Bool=true,
                                     fix_orientation::Bool=true,
                                     strict_nonmanifold::Bool=true,
                                     auto_drop_nonmanifold::Bool=true)
+    area_tol_rel = _float64(area_tol_rel)
     report_before = mesh_quality_report(mesh; area_tol_rel=area_tol_rel, check_orientation=true)
 
     cleaned_mesh,

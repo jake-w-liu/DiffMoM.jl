@@ -120,7 +120,7 @@ where:
 | `k` | Real | -- | Positive wavenumber (rad/m); must match `lattice.k`. |
 | `lattice` | `PeriodicLattice` | -- | Unit-cell periodic setup. |
 | `quad_order` | `Int` | `3` | Triangle quadrature order. |
-| `eta0` | `Float64` | `376.730313668` | Free-space impedance. |
+| `eta0` | `Real` | `376.730313668` | Free-space impedance. |
 | `max_work_bytes` | `Integer` | `Sys.free_memory()` | Maximum combined raw payload of the free-space matrix, correction matrix, and returned sum, checked before assembly. |
 | `max_cache_bytes` | `Integer` | `Sys.free_memory()` | Estimated peak ceiling for boundary-edge validation, EFIE quadrature/adjacency data, the lists of images and Floquet orders with their transforms, periodic quadrature data, row locks, and per-task scratch. The dense matrices are governed separately by `max_work_bytes`. |
 | `max_adjacency_pairs` | `Integer` | `20_000_000` | Maximum edge-derived triangle-pair records while constructing the free-space EFIE cache. |
@@ -200,9 +200,9 @@ Orders beyond `N_orders` are left out. A warning appears if one of them propagat
 | `lattice` | `PeriodicLattice` | -- | Periodic setup. |
 | `quad_order` | `Int` | `3` | Quadrature order for current integration. |
 | `N_orders` | `Int` | `3` | Floquet order truncation. |
-| `E0` | `Float64` | `1.0` | Incident field amplitude. |
+| `E0` | `Real` | `1.0` | Incident field amplitude. |
 | `pol` | `SVector{3,Float64}` | `SVector(1.0, 0.0, 0.0)` | Polarization of the incident wave. |
-| `eta0` | `Float64` | `376.730313668` | Free-space impedance. |
+| `eta0` | `Real` | `376.730313668` | Free-space impedance. |
 | `max_work_bytes` | `Integer` | `536_870_912` | Maximum raw payload for modes, outputs, and retained Fourier-integration workspaces. |
 | `max_fourier_terms` | `Integer` | `200_000_000` | Maximum ordinary current-integration terms, including current samples and all propagating modes. |
 | `max_exact_fourier_terms` | `Integer` | `2_000_000` | Maximum terms of an exact current-integration retry. Beyond it, components that cancel to rounding level keep their double-precision value. |
@@ -235,8 +235,8 @@ direction.
 | `lattice` | `PeriodicLattice` | -- | Periodic setup. |
 | `quad_order` | `Int` | `3` | Quadrature order for current integration. |
 | `N_orders` | `Int` | `3` | Floquet order truncation. |
-| `E0` | `Float64` | `1.0` | Incident field amplitude. |
-| `eta0` | `Float64` | `376.730313668` | Free-space impedance. |
+| `E0` | `Real` | `1.0` | Incident field amplitude. |
+| `eta0` | `Real` | `376.730313668` | Free-space impedance. |
 | `max_work_bytes` | `Integer` | `536_870_912` | Maximum raw payload for modes, outputs, and retained Fourier-integration workspaces. |
 | `max_fourier_terms` | `Integer` | `200_000_000` | Maximum ordinary current-integration terms, including current samples and all propagating modes. |
 | `max_exact_fourier_terms` | `Integer` | `2_000_000` | Maximum terms of an exact current-integration retry. Beyond it, components that cancel to rounding level keep their double-precision value. |
